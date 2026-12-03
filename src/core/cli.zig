@@ -2,9 +2,11 @@
 //! Supports `serve` (default), `migrate`, `migrate:rollback`, `worker`, `routes`, and `new`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const config = @import("config.zig");
 const server = @import("server.zig");
 const router_mod = @import("router.zig");
+const templates = @import("templates.zig");
 const db_pool = @import("../db/pool.zig");
 const migrate = @import("../db/migrate.zig");
 const redis = @import("../jobs/redis.zig");
@@ -90,72 +92,35 @@ pub fn scaffoldAppWithTemplate(
         if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidAppName;
     }
 
-    // Step 2: Write shared root files (build.zig, .gitignore, .env.example).
-    try writeFileRel(io, allocator, &.{ app_name, "src" }, null, null);
-    const build_zig = try std.fmt.allocPrint(
-        allocator,
-        \\const std = @import("std");
-        \\
-        \\pub fn build(b: *std.Build) void {{
-        \\    const target = b.standardTargetOptions(.{{}});
-        \\    const optimize = b.standardOptimizeOption(.{{}});
-        \\
-        \\    const korent_dep = b.dependency("korent", .{{
-        \\        .target = target,
-        \\        .optimize = optimize,
-        \\    }});
-        \\
-        \\    const exe_mod = b.createModule(.{{
-        \\        .root_source_file = b.path("src/main.zig"),
-        \\        .target = target,
-        \\        .optimize = optimize,
-        \\        .imports = &.{{
-        \\            .{{ .name = "korent", .module = korent_dep.module("korent") }},
-        \\        }},
-        \\    }});
-        \\
-        \\    const exe = b.addExecutable(.{{
-        \\        .name = "{s}",
-        \\        .root_module = exe_mod,
-        \\    }});
-        \\    b.installArtifact(exe);
-        \\
-        \\    const run_cmd = b.addRunArtifact(exe);
-        \\    run_cmd.step.dependOn(b.getInstallStep());
-        \\    if (b.args) |a| run_cmd.addArgs(a);
-        \\    b.step("run", "Run {s}").dependOn(&run_cmd.step);
-        \\}}
-        \\
-    ,
-        .{ app_name, app_name },
-    );
+    // Step 2: Write shared root files (build.zig, .gitignore).
+    const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ app_name, app_name });
     defer allocator.free(build_zig);
 
     try writeFileRel(io, allocator, &.{app_name}, "build.zig", build_zig);
-    try writeFileRel(io, allocator, &.{app_name}, ".gitignore", ".zig-cache/\nzig-out/\nzig-pkg/\n.env\nuploads/\n");
+    try writeFileRel(io, allocator, &.{app_name}, ".gitignore", templates.gitignore);
 
     // Step 3: Write either the minimal single-file starter or the full scalable layout.
     switch (template) {
         .simple => {
-            try writeFileRel(io, allocator, &.{app_name}, ".env.example", "PORT=8080\nJWT_SECRET=change-me\n");
-            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", simple_main_zig);
-            if (!@import("builtin").is_test) {
+            try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.simple_env_example);
+            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.simple_main_zig);
+            if (!builtin.is_test) {
                 std.debug.print("Scaffolded simple Korent app in ./{s}/\n", .{app_name});
             }
         },
         .full => {
-            try writeFileRel(io, allocator, &.{app_name}, ".env.example", full_env_example);
-            try writeFileRel(io, allocator, &.{app_name}, "docker-compose.yml", full_docker_compose);
-            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", full_main_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "models" }, "user.zig", full_user_model_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "migrations" }, "mod.zig", full_migrations_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "services" }, "auth_service.zig", full_auth_service_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "middleware" }, "mod.zig", full_middleware_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "health.zig", full_health_route_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "users.zig", full_users_route_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "mod.zig", full_routes_mod_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", full_test_zig);
-            if (!@import("builtin").is_test) {
+            try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.full_env_example);
+            try writeFileRel(io, allocator, &.{app_name}, "docker-compose.yml", templates.full_docker_compose);
+            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.full_main_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "models" }, "user.zig", templates.full_user_model_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "migrations" }, "mod.zig", templates.full_migrations_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "services" }, "auth_service.zig", templates.full_auth_service_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "middleware" }, "mod.zig", templates.full_middleware_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "health.zig", templates.full_health_route_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "users.zig", templates.full_users_route_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "mod.zig", templates.full_routes_mod_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", templates.full_test_zig);
+            if (!builtin.is_test) {
                 std.debug.print("Scaffolded full scalable Korent app in ./{s}/\n", .{app_name});
             }
         },
@@ -166,18 +131,16 @@ fn writeFileRel(
     io: std.Io,
     allocator: std.mem.Allocator,
     dir_parts: []const []const u8,
-    filename: ?[]const u8,
-    content: ?[]const u8,
+    filename: []const u8,
+    content: []const u8,
 ) !void {
     const dir_path = try std.fs.path.join(allocator, dir_parts);
     defer allocator.free(dir_path);
     try std.Io.Dir.cwd().createDirPath(io, dir_path);
 
-    if (filename) |fname| {
-        const file_path = try std.fs.path.join(allocator, &.{ dir_path, fname });
-        defer allocator.free(file_path);
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = content orelse "" });
-    }
+    const file_path = try std.fs.path.join(allocator, &.{ dir_path, filename });
+    defer allocator.free(file_path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = content });
 }
 
 fn printRoutes(prefix: []const u8, routes: []const router_mod.Route) void {
@@ -192,232 +155,3 @@ fn printRoutes(prefix: []const u8, routes: []const router_mod.Route) void {
         }
     }
 }
-
-const simple_main_zig =
-    \\const std = @import("std");
-    \\const korent = @import("korent");
-    \\
-    \\fn hello(ctx: *korent.Context) !void {
-    \\    try ctx.ok(.{ .message = "Hello from Korent!" });
-    \\}
-    \\
-    \\pub fn main(init: std.process.Init) !void {
-    \\    var env = try korent.Env.load(init, ".env");
-    \\    defer env.deinit();
-    \\
-    \\    var app = korent.Korent(.{
-    \\        .port = env.getInt(u16, "PORT", 8080),
-    \\        .cors = korent.Cors(.{}),
-    \\        .docs = korent.Docs(.{ .title = "My Korent API" }),
-    \\        .routes = &.{
-    \\            korent.Get("/", hello),
-    \\        },
-    \\    });
-    \\    defer app.deinit();
-    \\    try app.run(init);
-    \\}
-    \\
-;
-
-const full_env_example =
-    \\PORT=8080
-    \\JWT_SECRET=change-me-in-production
-    \\DB_HOST=127.0.0.1
-    \\DB_PORT=5432
-    \\DB_USER=postgres
-    \\DB_PASS=postgres
-    \\DB_NAME=app_db
-    \\REDIS_HOST=127.0.0.1
-    \\REDIS_PORT=6379
-    \\UPLOAD_DIR=./uploads
-    \\
-;
-
-const full_docker_compose =
-    \\services:
-    \\  postgres:
-    \\    image: postgres:16-alpine
-    \\    environment:
-    \\      POSTGRES_USER: postgres
-    \\      POSTGRES_PASSWORD: postgres
-    \\      POSTGRES_DB: app_db
-    \\    ports:
-    \\      - "5432:5432"
-    \\  redis:
-    \\    image: redis:7-alpine
-    \\    ports:
-    \\      - "6379:6379"
-    \\
-;
-
-const full_main_zig =
-    \\const std = @import("std");
-    \\const korent = @import("korent");
-    \\const routes = @import("routes/mod.zig");
-    \\const migrations = @import("migrations/mod.zig");
-    \\const middleware = @import("middleware/mod.zig");
-    \\
-    \\pub const std_options: std.Options = .{
-    \\    .logFn = korent.jsonLogFn,
-    \\};
-    \\
-    \\pub fn main(init: std.process.Init) !void {
-    \\    var env = try korent.Env.load(init, ".env");
-    \\    defer env.deinit();
-    \\
-    \\    var app = korent.Korent(.{
-    \\        .port = env.getInt(u16, "PORT", 8080),
-    \\        .cors = korent.Cors(.{}),
-    \\        .docs = korent.Docs(.{ .title = "Korent API", .version = "0.1.0" }),
-    \\        .auth = korent.Auth(.{
-    \\            .jwt_secret = env.get("JWT_SECRET", "change-me-in-production"),
-    \\            .token_ttl_seconds = 3600,
-    \\        }),
-    \\        .db = korent.Database(.{
-    \\            .host = env.get("DB_HOST", "127.0.0.1"),
-    \\            .port = env.getInt(u16, "DB_PORT", 5432),
-    \\            .username = env.get("DB_USER", "postgres"),
-    \\            .password = env.get("DB_PASS", "postgres"),
-    \\            .database = env.get("DB_NAME", "app_db"),
-    \\        }),
-    \\        .storage = korent.LocalStorage(.{
-    \\            .dir = env.get("UPLOAD_DIR", "./uploads"),
-    \\        }),
-    \\        .middleware = &.{middleware.requestAudit},
-    \\        .migrations = migrations.all,
-    \\        .routes = routes.all,
-    \\    });
-    \\    defer app.deinit();
-    \\    try app.run(init);
-    \\}
-    \\
-;
-
-const full_user_model_zig =
-    \\const korent = @import("korent");
-    \\const m = korent.models;
-    \\
-    \\pub const User = struct {
-    \\    pub const table_name = "users";
-    \\    pub const hidden = &.{"password_hash"};
-    \\
-    \\    id: m.UuidField(.{ .primary_key = true }),
-    \\    username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
-    \\    email: m.EmailField(.{ .unique = true }),
-    \\    password_hash: m.TextField(.{}),
-    \\    is_active: m.BoolField(.{ .default = true }),
-    \\};
-    \\
-;
-
-const full_migrations_zig =
-    \\const korent = @import("korent");
-    \\const User = @import("../models/user.zig").User;
-    \\
-    \\pub const all = &[_]korent.Migration{
-    \\    korent.autoMigration(1, "init_schema", .{User}),
-    \\};
-    \\
-;
-
-const full_auth_service_zig =
-    \\const std = @import("std");
-    \\const korent = @import("korent");
-    \\
-    \\pub fn hashPassword(ctx: *korent.Context, plaintext: []const u8) ![]u8 {
-    \\    return korent.password.hash(ctx.arena, ctx.io, plaintext);
-    \\}
-    \\
-    \\pub fn verifyPassword(ctx: *korent.Context, encoded: []const u8, plaintext: []const u8) bool {
-    \\    return korent.password.verify(ctx.arena, ctx.io, encoded, plaintext);
-    \\}
-    \\
-;
-
-const full_middleware_zig =
-    \\const korent = @import("korent");
-    \\
-    \\pub fn requestAudit(_: *korent.Context) !bool {
-    \\    return true;
-    \\}
-    \\
-;
-
-const full_health_route_zig =
-    \\const korent = @import("korent");
-    \\
-    \\pub fn index(ctx: *korent.Context) !void {
-    \\    try ctx.ok(.{ .status = "ok" });
-    \\}
-    \\
-;
-
-const full_users_route_zig =
-    \\const korent = @import("korent");
-    \\const v = korent.validation;
-    \\const User = @import("../models/user.zig").User;
-    \\const auth_service = @import("../services/auth_service.zig");
-    \\
-    \\const RegisterReq = struct {
-    \\    username: v.StringField(.{ .min_len = 3, .max_len = 30, .alphanumeric = true }),
-    \\    email: v.EmailField,
-    \\    password: v.PasswordField(.{ .min_len = 8 }),
-    \\};
-    \\
-    \\pub fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !void {
-    \\    const db = ctx.db orelse return ctx.serverError("Database not configured");
-    \\    if (try korent.Model(User).findBy(db, ctx.arena, .email, body.data.email)) |_| {
-    \\        return ctx.conflict("Email already registered");
-    \\    }
-    \\    const hash = try auth_service.hashPassword(ctx, body.data.password.value);
-    \\    const user = try korent.Model(User).create(db, ctx.arena, .{
-    \\        .id = .{ .value = korent.Uuid.v4(ctx.io) },
-    \\        .username = .{ .value = body.data.username.value },
-    \\        .email = .{ .value = body.data.email.value },
-    \\        .password_hash = .{ .value = hash },
-    \\        .is_active = .{ .value = true },
-    \\    });
-    \\    try ctx.created(user);
-    \\}
-    \\
-    \\pub fn getById(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    \\    const db = ctx.db orelse return ctx.serverError("Database not configured");
-    \\    const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(db, ctx.arena, user_id)) orelse {
-    \\        return ctx.notFound("User not found");
-    \\    };
-    \\    try ctx.ok(user);
-    \\}
-    \\
-    \\pub const routes = &[_]korent.Route{
-    \\    korent.Post("/register", register),
-    \\    korent.Get("/:user_id", getById),
-    \\};
-    \\
-;
-
-const full_routes_mod_zig =
-    \\const korent = @import("korent");
-    \\const health = @import("health.zig");
-    \\const users = @import("users.zig");
-    \\
-    \\pub const all = &[_]korent.Route{
-    \\    korent.Get("/", health.index),
-    \\    korent.Include("/api/v1/users", users.routes),
-    \\};
-    \\
-;
-
-const full_test_zig =
-    \\const std = @import("std");
-    \\const korent = @import("korent");
-    \\const health = @import("../src/routes/health.zig");
-    \\
-    \\test "GET / returns 200 ok" {
-    \\    const allocator = std.testing.allocator;
-    \\    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
-    \\    const res = try client.call(korent.Get("/", health.index), .{});
-    \\    defer allocator.free(res.body);
-    \\    try std.testing.expectEqual(korent.status.OK, res.status);
-    \\}
-    \\
-;
