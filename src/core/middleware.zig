@@ -76,20 +76,26 @@ pub fn beforeRequest(
         }
     }
 
-    // Step 4: Enforce fixed-window Redis rate limiting per client IP and path.
+    // Step 4: Enforce fixed-window Redis rate limiting per socket peer.
     if (rl_cfg) |rl| {
-        if (redis_client) |rc| {
-            const raw_xff = req.header("x-forwarded-for") orelse "unknown";
-            const first_ip = std.mem.trim(u8, std.mem.sliceTo(raw_xff, ','), " \t");
-            const ip = first_ip[0..@min(first_ip.len, 64)];
-            const key = try std.fmt.allocPrint(req.arena, "rl:{s}:{s}", .{ ip, req.url.path });
-            const count = rc.incrWithExpiry(req.arena, key, rl.window_seconds) catch 0;
+        const rc = redis_client orelse {
+            res.status = 503;
+            try res.json(.{ .detail = "Rate limiting is unavailable" }, .{});
+            return false;
+        };
+        var client_address = req.address;
+        client_address.setPort(0);
+        const key = try std.fmt.allocPrint(req.arena, "rl:{f}", .{client_address});
+        const count = rc.incrWithExpiry(req.arena, key, rl.window_seconds) catch {
+            res.status = 503;
+            try res.json(.{ .detail = "Rate limiting is unavailable" }, .{});
+            return false;
+        };
 
-            if (count > rl.max_requests) {
-                res.status = 429;
-                try res.json(.{ .detail = "Too Many Requests" }, .{});
-                return false;
-            }
+        if (count > rl.max_requests) {
+            res.status = 429;
+            try res.json(.{ .detail = "Too Many Requests" }, .{});
+            return false;
         }
     }
 

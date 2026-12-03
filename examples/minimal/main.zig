@@ -101,23 +101,23 @@ pub fn main(init: std.process.Init) !void {
             .version = "0.1.0",
         }),
         .auth = korent.Auth(.{
-            .jwt_secret = env.get("JWT_SECRET", "super-secret-key"),
+            .jwt_secret = env.get("JWT_SECRET", ""),
             .token_ttl_seconds = 3600,
         }),
         .migrations = &.{
             korent.autoMigration(1, "init_schema", .{ User, Post }),
         },
-        .routes = &.{
+        .routes = korent.Routes(.{
             korent.Get("/", welcome),
             korent.Post("/login", login),
             korent.Get("/me", me),
             korent.Ws("/ws/:room", onChatMessage),
-            korent.Include("/users", &.{
+            korent.Include("/users", korent.Routes(.{
                 korent.Get("/:user_id", getUser),
                 korent.Get("/:user_id/posts", getUserWithPosts),
                 korent.Post("", createUser),
-            }),
-        },
+            })),
+        }),
     });
     defer app.deinit();
 

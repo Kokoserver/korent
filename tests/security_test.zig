@@ -60,6 +60,43 @@ test "jwt rejects empty secret and oversized tokens" {
     try std.testing.expectError(error.InvalidFormat, korent.jwt.verifyAt(allocator, "secret", huge, 100));
 }
 
+test "AuthConfig rejects JWT secrets shorter than 32 bytes" {
+    try std.testing.expectError(
+        error.WeakJwtSecret,
+        (korent.Auth(.{ .jwt_secret = "short" })).validate(),
+    );
+    try (korent.Auth(.{ .jwt_secret = "a" ** 32 })).validate();
+}
+
+test "jwt revocation lookup propagates Redis failures" {
+    const BrokenRedis = struct {
+        pub fn get(_: *@This(), _: std.mem.Allocator, _: []const u8) error{Unavailable}!?[]u8 {
+            return error.Unavailable;
+        }
+    };
+    var rc = BrokenRedis{};
+    try std.testing.expectError(
+        error.Unavailable,
+        korent.jwt.isRevoked(std.testing.allocator, &rc, "token-id"),
+    );
+}
+
+test "configured rate limiting fails closed when Redis is unavailable" {
+    var ht = httpz.testing.init(.{});
+    defer ht.deinit();
+
+    const continued = try korent.middleware.beforeRequest(
+        std.testing.io,
+        ht.req,
+        ht.res,
+        null,
+        .{ .max_requests = 10, .window_seconds = 60 },
+        null,
+    );
+    try std.testing.expect(!continued);
+    try std.testing.expectEqual(@as(u16, 503), ht.res.status);
+}
+
 test "Blueprint rejects SQL injection in table and column identifiers" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

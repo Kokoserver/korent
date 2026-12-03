@@ -22,6 +22,7 @@ pub const SameSite = enum { strict, lax, none };
 
 /// HS256 JWT authentication settings (supports both HttpOnly cookies and Bearer headers).
 pub const AuthConfig = struct {
+    /// Use a randomly generated secret with at least 32 bytes; the minimum length is enforced at startup.
     jwt_secret: []const u8,
     token_ttl_seconds: u64 = 3600,
     refresh_ttl_seconds: u64 = 60 * 60 * 24 * 7,
@@ -33,6 +34,10 @@ pub const AuthConfig = struct {
     cookie_secure: ?bool = null,
     cookie_same_site: SameSite = .lax,
     cookie_path: []const u8 = "/",
+
+    pub fn validate(self: AuthConfig) error{WeakJwtSecret}!void {
+        if (self.jwt_secret.len < 32) return error.WeakJwtSecret;
+    }
 };
 
 /// PostgreSQL connection pool settings for `pg.zig`.

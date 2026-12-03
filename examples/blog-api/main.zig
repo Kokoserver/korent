@@ -251,7 +251,7 @@ pub fn main(init: std.process.Init) !void {
             .version = "0.1.0",
         }),
         .auth = korent.Auth(.{
-            .jwt_secret = env.get("JWT_SECRET", "dev-blog-secret-change-me"),
+            .jwt_secret = env.get("JWT_SECRET", ""),
             .token_ttl_seconds = 3600,
         }),
         .db = korent.Database(.{
@@ -273,25 +273,25 @@ pub fn main(init: std.process.Init) !void {
         },
         .worker_queue = "notifications",
         .worker_handler = processNotificationJob,
-        .routes = &.{
-            korent.Include("/auth", &.{
+        .routes = korent.Routes(.{
+            korent.Include("/auth", korent.Routes(.{
                 korent.Post("/register", register),
                 korent.Post("/login", login),
                 korent.Get("/me", me),
-            }),
-            korent.Include("/posts", &.{
+            })),
+            korent.Include("/posts", korent.Routes(.{
                 korent.Get("", listPosts),
                 korent.Post("", createPost),
                 korent.Get("/:post_id", getPost),
                 korent.Put("/:post_id", updatePost),
                 korent.Delete("/:post_id", deletePost),
-            }),
-            korent.Include("/users", &.{
+            })),
+            korent.Include("/users", korent.Routes(.{
                 korent.Get("/:user_id/posts", getAuthorPosts),
                 korent.Post("/avatar", uploadAvatar),
-            }),
+            })),
             korent.Ws("/ws/:room", onFeedMessage),
-        },
+        }),
     });
     defer app.deinit();
 

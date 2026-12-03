@@ -105,7 +105,7 @@ pub fn loadUser(comptime UserT: type) config.MiddlewareFn {
             if (!std.mem.eql(u8, claims.token_type, "access")) return true;
             if (ctx.redis) |rc| {
                 if (claims.jti) |jti| {
-                    if (jwt.isRevoked(ctx.arena, rc, jti)) return true;
+                    if (try jwt.isRevoked(ctx.arena, rc, jti)) return true;
                 }
             }
 
@@ -239,6 +239,28 @@ fn methodRoute(comptime method: httpz.Method, comptime pattern: []const u8, comp
     } };
 }
 
+/// Converts a tuple of routes into a slice, making reusable route groups easier to declare.
+pub fn Routes(comptime routes: anytype) []const Route {
+    const fields = switch (@typeInfo(@TypeOf(routes))) {
+        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Routes() expects a tuple literal"),
+        else => @compileError("Routes() expects a tuple literal"),
+    };
+
+    const RouteStorage = struct {
+        const items: [fields.len]Route = blk: {
+            var result: [fields.len]Route = undefined;
+            for (fields, 0..) |field, i| {
+                if (field.type != Route) @compileError("Routes() items must be Route values");
+                result[i] = @field(routes, field.name);
+            }
+            break :blk result;
+        };
+    };
+
+    return &RouteStorage.items;
+}
+
+/// Includes a route slice under `prefix`.
 pub fn Include(prefix: []const u8, routes: []const Route) Route {
     return .{ .include = .{ .prefix = prefix, .routes = routes } };
 }
@@ -367,7 +389,10 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     }
                     if (h.redis) |rc| {
                         if (claims.jti) |jti| {
-                            if (jwt.isRevoked(req.arena, rc, jti)) {
+                            const revoked = jwt.isRevoked(req.arena, rc, jti) catch {
+                                return ctx.status(503, .{ .detail = "Authentication status unavailable" });
+                            };
+                            if (revoked) {
                                 return ctx.status(401, .{ .detail = "Token has been revoked" });
                             }
                         }

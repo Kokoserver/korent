@@ -175,6 +175,8 @@ fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
 
 /// Initializes all configured subsystems, mounts routes, and starts the blocking HTTP server.
 pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
+    if (cfg.auth) |auth_cfg| try auth_cfg.validate();
+
     // Step 1: Pre-generate OpenAPI spec and docs HTML once at startup if enabled.
     var openapi_json: ?[]u8 = null;
     defer if (openapi_json) |buf| allocator.free(buf);

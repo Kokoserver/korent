@@ -44,6 +44,7 @@ pub const Post = router.Post;
 pub const Put = router.Put;
 pub const Patch = router.Patch;
 pub const Delete = router.Delete;
+pub const Routes = router.Routes;
 pub const Include = router.Include;
 pub const Guard = router.Guard;
 pub const Ws = router.Ws;
