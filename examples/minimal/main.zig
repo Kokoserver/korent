@@ -55,12 +55,10 @@ fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
-    const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
+    const Relations = korent.ModelRegistry(.{ User, Post });
+    const user_with_posts = try Relations.Model(User).load(Post, ctx.db, user);
 
-    try ctx.ok(.{
-        .user = user,
-        .posts = posts,
-    });
+    try ctx.ok(.{ .user = user_with_posts });
 }
 
 fn createUser(ctx: *korent.Context, body: korent.Body(CreateUser)) !void {
