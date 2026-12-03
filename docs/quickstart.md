@@ -36,9 +36,9 @@ pub fn main(init: std.process.Init) !void {
         .port = env.getInt(u16, "PORT", 8080),
         .cors = korent.Cors(.{}),
         .docs = korent.Docs(.{ .title = "My API" }),
-        .routes = &.{
+        .routes = korent.Routes(.{
             korent.Get("/", hello),
-        },
+        }),
     });
     defer app.deinit();
     try app.run(init);

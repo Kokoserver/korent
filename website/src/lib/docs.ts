@@ -79,9 +79,9 @@ pub fn main(init: std.process.Init) !void {
         .port = env.getInt(u16, "PORT", 8080),
         .cors = korent.Cors(.{}),
         .docs = korent.Docs(.{ .title = "My API", .version = "0.1.0" }),
-        .routes = &.{
+        .routes = korent.Routes(.{
             korent.Get("/", hello),
-        },
+        }),
     });
     defer app.deinit();
 
@@ -122,26 +122,47 @@ zig build run -- new my-service    # Scaffold a new Korent project`
 				id: 'routes',
 				heading: 'Route Builders & Grouping',
 				paragraphs: [
-					'Mount HTTP handlers with Get, Post, Put, Patch, and Delete. Group related endpoints under a shared prefix using Include, serve files with Static, and upgrade connections with Ws.'
+					'Mount HTTP handlers with Get, Post, Put, Patch, and Delete. Group related endpoints under a shared prefix using Include, serve files with Static, and upgrade connections with Ws. Routes(.{ ... }) converts a tuple into the route slice expected by the app and is convenient for both top-level configurations and reusable modules.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Declarative route tree',
-						code: `.routes = &.{
+						title: 'Compose a route tree',
+						code: `.routes = korent.Routes(.{
     korent.Get("/", welcome),
-    korent.Include("/api/v1/users", &.{
+    korent.Include("/api/v1/users", korent.Routes(.{
         korent.Get("", listUsers),
         korent.Post("", createUser),
         korent.Get("/:user_id", getUser),
         korent.Patch("/:user_id", updateUser),
         korent.Delete("/:user_id", deleteUser),
-    }),
+    })),
     korent.Static("/static", "./public"),
     korent.Ws("/ws/:room", onChatMessage),
-},`
+}),`
+					},
+					{
+						lang: 'zig',
+						title: 'Export routes from a local module',
+						code: `// src/routes/posts.zig
+const korent = @import("korent");
+const handlers = @import("../handlers/posts.zig");
+
+pub const routes = korent.Routes(.{
+    korent.Get("", handlers.list),
+    korent.Post("", handlers.create),
+    korent.Get("/:post_id", handlers.get),
+});
+
+// src/main.zig
+const posts = @import("routes/posts.zig");
+
+.routes = korent.Routes(.{
+    korent.Include("/posts", posts.routes),
+}),`
 					}
-				]
+				],
+				note: '@import is resolved by Zig at compile time from source modules or configured package imports; it does not fetch executable route code from an HTTP URL.'
 			},
 			{
 				id: 'extractors',
@@ -154,7 +175,7 @@ zig build run -- new my-service    # Scaffold a new Korent project`
 					'Typed path params — u64, i64, bool, []const u8, or korent.Uuid matched positionally against :param segments (automatic 400 on bad format).',
 					'korent.Body(T) — JSON payload parser + recursive validator (400 on invalid JSON, 422 with dotted error paths).',
 					'korent.QueryParams(T) — typed URL query string with defaults and ?T optionals, automatically documented in OpenAPI.',
-					'korent.AuthUser & korent.RequireRole("admin") — HS256 Bearer JWT guards (401/403).'
+					'korent.AuthUser, korent.RequireRole("admin"), and korent.RequirePermission("posts:write") — HS256 guards using a Bearer token or configured auth cookie (401/403).'
 				],
 				code: [
 					{
@@ -202,7 +223,9 @@ fn updatePrefs(ctx: *korent.Context) !void {
 				id: 'middleware',
 				heading: 'Built-in & Custom Middleware',
 				paragraphs: [
-					'Every request automatically gets a sanitized X-Request-ID, OWASP security headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy), optional CORS preflight, and optional Redis rate limiting. Add custom middleware globally via Config.middleware or per route via korent.Guard.'
+					'Every request automatically gets a sanitized X-Request-ID and baseline security headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy). Add custom middleware globally via Config.middleware or per route via korent.Guard.',
+					'Use an exact CORS origin allowlist when credentials are enabled. CORS controls browser cross-origin access; it does not replace CSRF checks for cookie-authenticated writes.',
+					'Redis rate limiting is fixed-window and keyed by the TCP socket peer IP across the app, not by a client-controlled path or X-Forwarded-For value. If enabled without Redis, or if Redis fails, requests receive 503 rather than silently bypassing the limit.'
 				],
 				code: [
 					{
@@ -222,8 +245,26 @@ fn updatePrefs(ctx: *korent.Context) !void {
 
 // Mount with Guard:
 korent.Guard(requireApiKey, korent.Get("/metrics", metricsHandler))`
+					},
+					{
+						lang: 'zig',
+						title: 'Credentialed CORS, CSRF, and Redis rate limiting',
+						code: `const app_origin = "https://app.example.com";
+
+const app = korent.Korent(.{
+    .cors = korent.Cors(.{
+        .allow_origins = &.{app_origin},
+        .allow_credentials = true,
+    }),
+    .redis = korent.Redis(.{}),
+    .rate_limit = korent.RateLimit(.{ .max_requests = 120, .window_seconds = 60 }),
+    .middleware = &.{
+        korent.csrfProtect(&.{app_origin}),
+    },
+});`
 					}
-				]
+				],
+				note: 'Behind a reverse proxy, all users may share the proxy IP bucket. Korent currently ignores X-Forwarded-For intentionally because clients can spoof it.'
 			}
 		]
 	},
@@ -338,7 +379,8 @@ const Post = struct {
 				id: 'crud-projections',
 				heading: 'CRUD, Column Exclusion & Relationships',
 				paragraphs: [
-					'Model and Query reads omit hidden fields by default. Use includeAll() to opt into every column, excludeFields(...) for an explicit projection, or select(&.{ .id, .username }) to choose columns.'
+					'Model and Query reads omit fields declared in Model.hidden from the SQL projection by default. Use includeAll() when trusted application code needs hidden values, excludeFields(...) for a custom projection, or select(&.{ .id, .username }) to choose fields. Create and update behavior is unchanged.',
+					'includeAll() controls what the query fetches; it does not disable hidden-field filtering when the model is serialized through ctx.ok. This lets authentication code compare a password hash without accidentally returning it in JSON.'
 				],
 				code: [
 					{
@@ -348,12 +390,32 @@ const Post = struct {
     const db = ctx.db orelse return ctx.serverError("Database not configured");
 
     // SQL: SELECT id, username, email, bio, is_active FROM users WHERE id = $1 LIMIT 1
-    const user = (try korent.Model(User)
-        .findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
+    const user = (try korent.Model(User).findById(db, user_id)) orelse return ctx.notFound("User not found");
 
-    const posts = try korent.Model(User).hasMany(db, ctx.arena, Post, .user_id, user_id);
+    const posts = try korent.Model(User).hasMany(db, Post, .user_id, user_id);
     try ctx.ok(.{ .user = user, .posts = posts });
 }`
+					},
+					{
+						lang: 'zig',
+						title: 'Read a hidden password hash for verification',
+						code: `const user = (try korent.Model(User)
+    .includeAll()
+    .findBy(ctx.db, .email, body.data.email.value)) orelse {
+    return ctx.unauthorized("Invalid credentials");
+};
+
+const valid = korent.password.verify(ctx.arena, ctx.io, user.password_hash.value, body.data.password.value);`
+					},
+					{
+						lang: 'zig',
+						title: 'Batch-load relations without N+1 queries',
+						code: `const Relations = korent.ModelRegistry(.{ User, Post });
+const users = try korent.Model(User).all(ctx.db);
+
+// One related-row query for the entire parent batch.
+const users_with_posts = try Relations.Model(User).loadMany(Post, ctx.db, users);
+try ctx.ok(users_with_posts);`
 					}
 				]
 			},
@@ -382,23 +444,29 @@ try ctx.ok(page);`
 		slug: 'auth',
 		title: 'Authentication & Security',
 		group: 'Batteries',
-		description: 'Argon2id password hashing, HS256 access and refresh tokens, Redis token revocation, and role guards.',
+		description: 'Argon2id password hashing, strong HS256 signing keys, cookie and bearer authentication, Redis revocation, CSRF protection, and role guards.',
 		sections: [
 			{
 				id: 'passwords-jwt',
 				heading: 'Argon2id & HS256 JWT',
 				paragraphs: [
-					'Korent hashes passwords with std.crypto.pwhash.argon2 (Argon2id PHC format) and verifies HS256 tokens using constant-time HMAC-SHA256 comparison with built-in size limits and expiration checks.'
+					'Korent hashes passwords with std.crypto.pwhash.argon2 (Argon2id PHC format) and verifies HS256 tokens using constant-time HMAC-SHA256 comparison, an 8 KiB token size limit, and expiration checks.',
+					'The server rejects JWT secrets shorter than 32 bytes at startup. Use a cryptographically random secret from an environment variable; do not commit it or use a source-code fallback. The `korent new` scaffolder writes a random 256-bit secret to the generated .env file.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Register, login & refresh tokens',
+						title: 'Hash passwords and issue tokens',
 						code: `const hash = try korent.password.hash(ctx.arena, ctx.io, plaintext);
 const ok = korent.password.verify(ctx.arena, ctx.io, hash, plaintext);
 
 const access = try ctx.signToken(user_id_str, "member");
 const refresh = try ctx.signRefreshToken(user_id_str, "member", 7 * 86400);`
+					},
+					{
+						lang: 'bash',
+						title: 'Generate a secret for JWT_SECRET',
+						code: `openssl rand -hex 32`
 					}
 				]
 			},
@@ -406,7 +474,8 @@ const refresh = try ctx.signRefreshToken(user_id_str, "member", 7 * 86400);`
 				id: 'guards-revocation',
 				heading: 'Route Guards & Token Revocation',
 				paragraphs: [
-					'Add AuthUser or RequireRole("admin") to any handler. When Redis is configured, calling ctx.revokeToken(user.jti.?, ttl) immediately invalidates that token across all server instances.'
+					'Add AuthUser, RequireRole("admin"), RequirePermission("posts:write"), or CurrentUser(User) to a handler. Korent verifies the signature, token type, and expiration before calling the handler.',
+					'When Redis is configured, ctx.revokeToken(jti, ttl) invalidates a token across server instances. Protected requests fail closed with 503 if Redis cannot check revocation; without Redis, revocation checks are inactive.'
 				],
 				code: [
 					{
@@ -422,6 +491,33 @@ fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
 }`
 					}
 				]
+			},
+			{
+				id: 'cookies-csrf',
+				heading: 'Cookie Security & CSRF',
+				paragraphs: [
+					'Auth cookie helpers set HttpOnly cookies and use the configured SameSite policy; Secure defaults on outside debug mode. For browser apps that authenticate with cookies, install csrfProtect with the exact frontend origins on every state-changing request. Safe GET, HEAD, and OPTIONS requests are not blocked.',
+					'Pair credentialed CORS with an explicit allow_origins list. CORS is not a CSRF defense: a cross-site form can send a request even when the browser prevents the attacker from reading its response.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Allow one frontend origin and protect cookie writes',
+						code: `const app_origin = "https://app.example.com";
+
+const app = korent.Korent(.{
+    .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "") }),
+    .cors = korent.Cors(.{
+        .allow_origins = &.{app_origin},
+        .allow_credentials = true,
+    }),
+    .middleware = &.{
+        korent.csrfProtect(&.{app_origin}),
+    },
+});`
+					}
+				],
+				note: 'The application must still authorize each action and resource. A valid JWT proves identity; it does not by itself grant access to every user or object.'
 			}
 		]
 	},
