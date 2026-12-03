@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
-import { base } from '$app/paths';
+import { resolve } from '$app/paths';
 
 export function load() {
-	redirect(307, `${base}/docs/quickstart`);
+	redirect(307, resolve('/docs/[slug]', { slug: 'quickstart' }));
 }

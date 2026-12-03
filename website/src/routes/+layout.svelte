@@ -2,7 +2,7 @@
 	import '../app.css';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { base } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import { docs } from '$lib/docs';
 
 	let { children } = $props();
@@ -64,7 +64,7 @@
 	function jumpTo(slug: string, hash: string) {
 		searchOpen = false;
 		query = '';
-		goto(`${base}/docs/${slug}${hash}`);
+		goto(`${resolve('/docs/[slug]', { slug })}${hash}`);
 	}
 </script>
 
@@ -73,16 +73,16 @@
 <header class="navbar">
 	<div class="nav-inner">
 		<div class="nav-left">
-			<a href={`${base}/`} class="brand">
+			<a href={resolve('/')} class="brand">
 				<span class="brand-mark">K</span>
 				<span class="brand-name">Korent</span>
 				<span class="version-pill">v0.3.0</span>
 			</a>
 			<nav class="nav-links">
-				<a href={`${base}/docs/quickstart`} class:active={page.url.pathname.startsWith(`${base}/docs`)}>Docs</a>
-				<a href={`${base}/docs/routing`} class:active={page.url.pathname === `${base}/docs/routing`}>Routing</a>
-				<a href={`${base}/docs/orm`} class:active={page.url.pathname === `${base}/docs/orm`}>ORM</a>
-				<a href={`${base}/docs/deployment`} class:active={page.url.pathname === `${base}/docs/deployment`}>Deploy</a>
+				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')}>Docs</a>
+				<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')}>Routing</a>
+				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')}>ORM</a>
+				<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
 			</nav>
 		</div>
 

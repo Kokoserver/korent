@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { base } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 
 	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.3.0"';
@@ -39,32 +39,32 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 		{
 			title: 'Comptime Routing & Extractors',
 			desc: 'Path params, Body(T), QueryParams(T), AuthUser, and RequireRole("admin") parsed and validated at zero reflection cost.',
-			href: '/docs/routing'
+			slug: 'routing'
 		},
 		{
 			title: 'Django-Style Models & ORM',
 			desc: 'Auto-generate PostgreSQL DDL from Zig structs, exclude sensitive columns at SQL level, paginate, and query relations.',
-			href: '/docs/orm'
+			slug: 'orm'
 		},
 		{
 			title: 'Auto OpenAPI 3.1 & /docs',
 			desc: 'Every route, path param, query param, nested validation schema, and Bearer lock icon is documented automatically.',
-			href: '/docs/quickstart'
+			slug: 'quickstart'
 		},
 		{
 			title: 'Argon2id + HS256 JWT Auth',
 			desc: 'Built-in password hashing, access & refresh tokens, Redis revocation, and secure HttpOnly cookies.',
-			href: '/docs/auth'
+			slug: 'auth'
 		},
 		{
 			title: 'Storage, Jobs, WebSockets & SSE',
 			desc: 'Local disk + pure-Zig SigV4 S3, pure-Zig RESP2 Redis worker queues, WebSocket rooms, and Server-Sent Events.',
-			href: '/docs/storage-jobs-realtime'
+			slug: 'storage-jobs-realtime'
 		},
 		{
 			title: 'Single-Binary Operations',
 			desc: 'In-memory TestClient, .env loader, /health & /ready probes, JSON logs, and a ~12 MB static musl Docker image.',
-			href: '/docs/deployment'
+			slug: 'deployment'
 		}
 	];
 </script>
@@ -80,8 +80,8 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 			</p>
 
 			<div class="cta-row">
-				<a href={`${base}/docs/quickstart`} class="btn-primary">Read the Docs</a>
-				<a href={`${base}/docs/orm`} class="btn-secondary">Explore ORM</a>
+				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class="btn-primary">Read the Docs</a>
+				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class="btn-secondary">Explore ORM</a>
 			</div>
 
 			<div class="install-bar">
@@ -103,7 +103,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 
 		<div class="feature-grid">
 			{#each features as f}
-				<a href={`${base}${f.href}`} class="feature-card">
+				<a href={resolve('/docs/[slug]', { slug: f.slug })} class="feature-card">
 					<h3>{f.title}</h3>
 					<p>{f.desc}</p>
 					<span class="card-link">Read guide &rarr;</span>

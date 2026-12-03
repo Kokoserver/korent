@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { base } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 
 	let { data } = $props();
@@ -51,7 +51,7 @@
 
 		<footer class="pager">
 			{#if data.prev}
-				<a href={`${base}/docs/${data.prev.slug}`} class="pager-card">
+				<a href={resolve('/docs/[slug]', { slug: data.prev.slug })} class="pager-card">
 					<span class="pager-label">&larr; Previous</span>
 					<span class="pager-title">{data.prev.title}</span>
 				</a>
@@ -60,7 +60,7 @@
 			{/if}
 
 			{#if data.next}
-				<a href={`${base}/docs/${data.next.slug}`} class="pager-card right">
+				<a href={resolve('/docs/[slug]', { slug: data.next.slug })} class="pager-card right">
 					<span class="pager-label">Next &rarr;</span>
 					<span class="pager-title">{data.next.title}</span>
 				</a>
