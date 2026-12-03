@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0
+
+### Added
+- JWT `jti` + `token_type` claims, `signRefreshToken`, and Redis-backed token revocation (`ctx.revokeToken`, automatic revocation checks in `AuthUser` and `RequireRole`).
+- Server-Sent Events (`korent.sse.Stream`, `ctx.sseStream`, `ctx.sendSse`) for `text/event-stream` streaming.
+- Project scaffolder CLI subcommand (`korent new <app-name>`).
+- Documentation guides in `docs/` (`quickstart.md`, `routing.md`, `orm.md`, `auth.md`, `deployment.md`).
+
 ## v0.2.0
 
 ### Added
