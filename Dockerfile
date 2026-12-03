@@ -1,0 +1,15 @@
+FROM alpine:3.21 AS builder
+WORKDIR /app
+RUN apk add --no-cache curl tar xz ca-certificates
+RUN curl -L https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz | tar -xJ -C /usr/local
+ENV PATH="/usr/local/zig-x86_64-linux-0.16.0:${PATH}"
+
+COPY . .
+RUN zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /app/zig-out/bin/minimal /korent
+EXPOSE 8080
+ENTRYPOINT ["/korent"]
+CMD ["serve"]

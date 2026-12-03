@@ -1,0 +1,15 @@
+[Unit]
+Description=Korent API Server
+After=network.target postgresql.service redis.service
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/korent
+EnvironmentFile=/srv/korent/.env
+ExecStartPre=/srv/korent/korent migrate
+ExecStart=/srv/korent/korent serve
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
