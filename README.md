@@ -178,14 +178,12 @@ const Post = struct {
 // .migrations = &.{ korent.autoMigration(1, "init_schema", .{ User, Post }) },
 
 fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    const db = ctx.db orelse return ctx.serverError(null);
-
     // SQL: SELECT id, username, email, bio FROM users WHERE id = $1 LIMIT 1
     const user = (try korent.Model(User)
         .exclude(&.{.password_hash})
-        .findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
+        .findById(ctx.db, user_id)) orelse return ctx.notFound("User not found");
 
-    const posts = try korent.Model(User).hasMany(db, ctx.arena, Post, .user_id, user_id);
+    const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
     try ctx.ok(.{ .user = user, .posts = posts });
 }
 ```
