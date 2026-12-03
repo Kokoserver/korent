@@ -477,6 +477,59 @@ pub fn validateIdentifier(ident: []const u8) !void {
         try buf.appendSlice(a, "\n);");
         return buf.toOwnedSlice(a);
     }
+    /// Generates `ALTER TABLE <table> ADD COLUMN IF NOT EXISTS ...` SQL for every column in this Blueprint.
+    pub fn toAlterAddSql(self: *const Blueprint) ![]u8 {
+        try validateIdentifier(self.table_name);
+        var buf: std.ArrayList(u8) = .empty;
+        const a = self.allocator;
+
+        for (self.columns.items, 0..) |col, i| {
+            try validateIdentifier(col.name);
+            if (i > 0) try buf.append(a, '\n');
+            try buf.appendSlice(a, "ALTER TABLE ");
+            try buf.appendSlice(a, self.table_name);
+            try buf.appendSlice(a, " ADD COLUMN IF NOT EXISTS ");
+            try buf.appendSlice(a, col.name);
+            try buf.append(a, ' ');
+            try buf.appendSlice(a, col.sql_type);
+            if (!col.is_nullable and !col.is_primary) try buf.appendSlice(a, " NOT NULL");
+            if (col.is_unique) try buf.appendSlice(a, " UNIQUE");
+            if (col.default_expr) |def| {
+                try buf.appendSlice(a, " DEFAULT ");
+                try buf.appendSlice(a, def);
+            }
+            try buf.append(a, ';');
+        }
+        return buf.toOwnedSlice(a);
+    }
+
+    /// Generates `CREATE [UNIQUE] INDEX IF NOT EXISTS <name> ON <table> (<cols>);`.
+    pub fn buildIndexSql(
+        allocator: std.mem.Allocator,
+        table_name: []const u8,
+        index_name: []const u8,
+        columns: []const []const u8,
+        unique_idx: bool,
+    ) ![]u8 {
+        try validateIdentifier(table_name);
+        try validateIdentifier(index_name);
+        if (columns.len == 0) return error.InvalidSqlIdentifier;
+
+        var buf: std.ArrayList(u8) = .empty;
+        errdefer buf.deinit(allocator);
+        try buf.appendSlice(allocator, if (unique_idx) "CREATE UNIQUE INDEX IF NOT EXISTS " else "CREATE INDEX IF NOT EXISTS ");
+        try buf.appendSlice(allocator, index_name);
+        try buf.appendSlice(allocator, " ON ");
+        try buf.appendSlice(allocator, table_name);
+        try buf.appendSlice(allocator, " (");
+        for (columns, 0..) |col, i| {
+            try validateIdentifier(col);
+            if (i > 0) try buf.appendSlice(allocator, ", ");
+            try buf.appendSlice(allocator, col);
+        }
+        try buf.appendSlice(allocator, ");");
+        return buf.toOwnedSlice(allocator);
+    }
 };
 
 pub const Schema = struct {
@@ -498,6 +551,45 @@ pub const Schema = struct {
         var bp = Blueprint.init(self.allocator, table_name);
         try build_fn(&bp);
         const sql = try bp.toCreateSql();
+        _ = try self.conn.exec(sql, .{});
+    }
+
+    /// Adds new columns to an existing table using a Blueprint closure.
+    pub fn alter(
+        self: *Schema,
+        table_name: []const u8,
+        comptime build_fn: *const fn (*Blueprint) anyerror!void,
+    ) !void {
+        var bp = Blueprint.init(self.allocator, table_name);
+        try build_fn(&bp);
+        const sql = try bp.toAlterAddSql();
+        if (sql.len > 0) _ = try self.conn.exec(sql, .{});
+    }
+
+    /// Drops a single column if it exists.
+    pub fn dropColumn(self: *Schema, table_name: []const u8, column_name: []const u8) !void {
+        try Blueprint.validateIdentifier(table_name);
+        try Blueprint.validateIdentifier(column_name);
+        const sql = try std.fmt.allocPrint(self.allocator, "ALTER TABLE {s} DROP COLUMN IF EXISTS {s};", .{ table_name, column_name });
+        _ = try self.conn.exec(sql, .{});
+    }
+
+    /// Creates an index (or unique index) on `table_name(columns...)`.
+    pub fn createIndex(
+        self: *Schema,
+        table_name: []const u8,
+        index_name: []const u8,
+        columns: []const []const u8,
+        unique_idx: bool,
+    ) !void {
+        const sql = try Blueprint.buildIndexSql(self.allocator, table_name, index_name, columns, unique_idx);
+        _ = try self.conn.exec(sql, .{});
+    }
+
+    /// Drops an index if it exists.
+    pub fn dropIndex(self: *Schema, index_name: []const u8) !void {
+        try Blueprint.validateIdentifier(index_name);
+        const sql = try std.fmt.allocPrint(self.allocator, "DROP INDEX IF EXISTS {s};", .{index_name});
         _ = try self.conn.exec(sql, .{});
     }
 

@@ -148,3 +148,26 @@ test "Django-style declarative models auto-generate CREATE TABLE DDL at comptime
     ;
     try std.testing.expectEqualStrings(expected_posts, m.createTableSql(Post));
 }
+
+test "Blueprint generates ALTER TABLE ADD COLUMN and CREATE INDEX SQL" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    var bp = korent.Blueprint.init(alloc, "users");
+    _ = (try bp.string("phone", 32)).nullable();
+    _ = (try bp.boolean("verified")).default("false");
+
+    const alter_sql = try bp.toAlterAddSql();
+    try std.testing.expectEqualStrings(
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(32);\n" ++
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT false;",
+        alter_sql,
+    );
+
+    const idx_sql = try korent.Blueprint.buildIndexSql(alloc, "posts", "idx_posts_user_slug", &.{ "user_id", "slug" }, true);
+    try std.testing.expectEqualStrings(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_user_slug ON posts (user_id, slug);",
+        idx_sql,
+    );
+}
