@@ -202,7 +202,8 @@ zig build run -- routes            # List all mounted routes
 zig build run -- migrate           # Apply pending SQL migrations (advisory-locked)
 zig build run -- migrate:rollback  # Roll back the most recent migration
 zig build run -- worker            # Start Redis background job worker
-zig build run -- new my-api        # Scaffold a new Korent app
+zig build run -- new my-api        # Scaffold a full scalable codebase (models/routes/services/migrations/tests)
+zig build run -- new my-api --simple  # Scaffold a minimal single-file starter
 ```
 
 Build a static Linux release binary (~10–15 MB inside `FROM scratch`):

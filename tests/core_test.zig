@@ -315,7 +315,30 @@ test "Guard and global middleware short-circuit unauthorized requests and pass v
     try std.testing.expectEqual(korent.status.FORBIDDEN, g_denied.status);
 }
 
-test "cli.scaffoldApp rejects unsafe app names" {
-    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(std.testing.io, std.testing.allocator, "../evil"));
-    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(std.testing.io, std.testing.allocator, ""));
+test "cli.scaffoldApp rejects unsafe app names and supports full + simple templates" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(io, allocator, "../evil"));
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(io, allocator, ""));
+
+    // Simple template
+    const simple_name = "korent_tmp_simple_app";
+    defer std.Io.Dir.cwd().deleteTree(io, simple_name) catch {};
+    try korent.cli.scaffoldAppWithTemplate(io, allocator, simple_name, .simple);
+    const simple_main = try std.Io.Dir.cwd().readFileAlloc(io, simple_name ++ "/src/main.zig", allocator, .limited(64 * 1024));
+    defer allocator.free(simple_main);
+    try std.testing.expect(std.mem.indexOf(u8, simple_main, "Hello from Korent!") != null);
+
+    // Full scalable template
+    const full_name = "korent_tmp_full_app";
+    defer std.Io.Dir.cwd().deleteTree(io, full_name) catch {};
+    try korent.cli.scaffoldAppWithTemplate(io, allocator, full_name, .full);
+    const full_model = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/models/user.zig", allocator, .limited(64 * 1024));
+    defer allocator.free(full_model);
+    try std.testing.expect(std.mem.indexOf(u8, full_model, "pub const hidden") != null);
+
+    const full_routes = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/routes/mod.zig", allocator, .limited(64 * 1024));
+    defer allocator.free(full_routes);
+    try std.testing.expect(std.mem.indexOf(u8, full_routes, "/api/v1/users") != null);
 }
