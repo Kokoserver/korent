@@ -79,6 +79,10 @@ test "Route.returns(T) emits OpenAPI response schema, omits hidden fields, and g
     try std.testing.expect(std.mem.indexOf(u8, ts, "postUsers(body: PostUsersBody): Promise<PostUsersResponse>") != null);
     try std.testing.expect(std.mem.indexOf(u8, ts, "getUsersById(params: GetUsersByIdParams): Promise<GetUsersByIdResponse>") != null);
     try std.testing.expect(std.mem.indexOf(u8, ts, "credentials = opts.credentials ?? 'include'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "refreshPath?: string;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "onAuthFailure?: () => void;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "let refreshInFlight: Promise<boolean> | null = null;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "res.status === 401 && !retried && path !== refreshPath") != null);
     try std.testing.expect(std.mem.indexOf(u8, ts, "password_hash") == null);
 }
 

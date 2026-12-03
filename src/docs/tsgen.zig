@@ -68,6 +68,10 @@ pub fn generateTsClient(
         \\  fetch?: typeof globalThis.fetch;
         \\  headers?: Record<string, string>;
         \\  credentials?: RequestCredentials;
+        \\  /** Opt-in silent refresh: path called once on 401 (e.g. '/auth/refresh'), then the request is retried. */
+        \\  refreshPath?: string;
+        \\  /** Called when refresh fails (or no refreshPath is set) after a 401, e.g. redirect to /login. */
+        \\  onAuthFailure?: () => void;
         \\}
         \\
     );
@@ -134,8 +138,28 @@ pub fn generateTsClient(
         \\  const fetchImpl = opts.fetch ?? globalThis.fetch;
         \\  const defaultHeaders = opts.headers ?? {};
         \\  const credentials = opts.credentials ?? 'include';
+        \\  const refreshPath = opts.refreshPath;
+        \\  let refreshInFlight: Promise<boolean> | null = null;
         \\
-        \\  async function request<T>(method: string, path: string, body?: unknown, query?: Record<string, unknown>): Promise<T> {
+        \\  /** Single-flight refresh: concurrent 401s share one refresh call. */
+        \\  function refreshSession(): Promise<boolean> {
+        \\    if (!refreshPath) return Promise.resolve(false);
+        \\    if (!refreshInFlight) {
+        \\      refreshInFlight = fetchImpl(`${baseUrl}${refreshPath}`, {
+        \\        method: 'POST',
+        \\        credentials,
+        \\        headers: { ...defaultHeaders },
+        \\      })
+        \\        .then((r) => r.ok)
+        \\        .catch(() => false)
+        \\        .finally(() => {
+        \\          refreshInFlight = null;
+        \\        });
+        \\    }
+        \\    return refreshInFlight;
+        \\  }
+        \\
+        \\  async function request<T>(method: string, path: string, body?: unknown, query?: Record<string, unknown>, retried = false): Promise<T> {
         \\    let url = `${baseUrl}${path}`;
         \\    if (query) {
         \\      const qs = new URLSearchParams();
@@ -153,6 +177,12 @@ pub fn generateTsClient(
         \\      headers,
         \\      body: body !== undefined ? JSON.stringify(body) : undefined,
         \\    });
+        \\    if (res.status === 401 && !retried && path !== refreshPath) {
+        \\      if (await refreshSession()) {
+        \\        return request<T>(method, path, body, query, true);
+        \\      }
+        \\      opts.onAuthFailure?.();
+        \\    }
         \\    if (!res.ok) {
         \\      const errData = await res.json().catch(() => ({ detail: res.statusText }));
         \\      throw new KorentError(res.status, errData.detail ?? res.statusText, errData.errors ?? []);

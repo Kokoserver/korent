@@ -68,7 +68,62 @@ const app = korent.Korent(.{
 });
 ```
 
-## 4. Using the Generated TypeScript Client & SvelteKit Remote Functions (Valibot)
+## 5. Auth Lifecycle: Login, Silent Refresh, Logout
+
+Backend (`/api/auth/*`):
+
+```zig
+fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
+    const user = try verifyCredentials(ctx, body.data);
+    _ = try ctx.setAuthCookie(user.id_str, user.role);    // korent_session (1h)
+    _ = try ctx.setRefreshCookie(user.id_str, user.role); // korent_refresh (7d)
+    try ctx.ok(user);
+}
+
+fn refresh(ctx: *korent.Context) !void {
+    const claims = ctx.verifyRefreshCookie() catch return ctx.unauthorized("Session expired");
+    _ = try ctx.setAuthCookie(claims.sub, claims.role);
+    try ctx.ok(.{ .ok = true });
+}
+
+fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
+    if (user.jti) |jti| ctx.revokeToken(jti, 3600) catch {};
+    try ctx.clearAuthCookies();
+    ctx.noContent();
+}
+```
+
+Frontend (opt-in silent refresh with single-flight deduplication):
+
+```ts
+const api = createApiClient({
+  baseUrl: '/api',
+  refreshPath: '/auth/refresh',
+  onAuthFailure: () => { window.location.href = '/login'; },
+});
+```
+
+- On a `401`, the client calls `POST /api/auth/refresh` once (shared across concurrent requests) and retries the original request a single time.
+- If refresh fails, `onAuthFailure` runs and the original `KorentError(401)` is thrown.
+- Requests to `refreshPath` itself never trigger a refresh (no infinite loops).
+
+### Server-side calls (SvelteKit Remote Functions / Next.js Server Actions)
+
+Forward the browser's cookies to Korent:
+
+```ts
+import { getRequestEvent } from '$app/server';
+
+const { request } = getRequestEvent();
+const api = createApiClient({
+  baseUrl: 'http://127.0.0.1:8080',
+  headers: { cookie: request.headers.get('cookie') ?? '' },
+});
+```
+
+Call `/login`, `/refresh`, and `/logout` from the browser so `Set-Cookie` lands directly in the user's cookie jar.
+
+## 6. Using the Generated TypeScript Client & SvelteKit Remote Functions (Valibot)
 
 Generate Valibot v1 schemas directly from your Zig validation fields (or keep both in sync automatically with `korent dev`):
 
