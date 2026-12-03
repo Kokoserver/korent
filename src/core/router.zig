@@ -137,6 +137,9 @@ pub const FieldSchema = struct {
     format: ?[]const u8 = null,
     min_len: ?usize = null,
     max_len: ?usize = null,
+    min_val: ?i64 = null,
+    max_val: ?i64 = null,
+    choices: []const []const u8 = &.{},
     required: bool = true,
     is_array: bool = false,
     nested: []const FieldSchema = &.{},
@@ -577,6 +580,9 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                 if (@hasDecl(BaseT, "is_validated_field")) {
                     const min_l: ?usize = if (@hasDecl(BaseT, "min_len") and BaseT.min_len > 0) BaseT.min_len else null;
                     const max_l: ?usize = if (@hasDecl(BaseT, "max_len") and BaseT.max_len < std.math.maxInt(usize)) BaseT.max_len else null;
+                    const min_v: ?i64 = if (@hasDecl(BaseT, "has_int_bounds") and BaseT.min_val > std.math.minInt(i64)) BaseT.min_val else null;
+                    const max_v: ?i64 = if (@hasDecl(BaseT, "has_int_bounds") and BaseT.max_val < std.math.maxInt(i64)) BaseT.max_val else null;
+                    const choice_list: []const []const u8 = if (@hasDecl(BaseT, "allowed_choices")) BaseT.allowed_choices else &.{};
                     const oa_type: []const u8 = if (@hasDecl(BaseT, "openapi_type")) BaseT.openapi_type else "string";
                     out = out ++ &[_]FieldSchema{.{
                         .name = f.name,
@@ -584,6 +590,9 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                         .format = jsonFormatFor(BaseT),
                         .min_len = min_l,
                         .max_len = max_l,
+                        .min_val = min_v,
+                        .max_val = max_v,
+                        .choices = choice_list,
                         .required = required,
                     }};
                 } else if (@hasDecl(BaseT, "is_db_field")) {

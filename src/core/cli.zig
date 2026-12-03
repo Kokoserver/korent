@@ -9,6 +9,7 @@ const router_mod = @import("router.zig");
 const templates = @import("templates.zig");
 const dev = @import("dev.zig");
 const tsgen = @import("../docs/tsgen.zig");
+const valibot = @import("../docs/valibot.zig");
 const db_pool = @import("../db/pool.zig");
 const migrate = @import("../db/migrate.zig");
 const redis = @import("../jobs/redis.zig");
@@ -72,14 +73,30 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         } else {
             std.debug.print("{s}", .{ts_code});
         }
+    } else if (std.mem.eql(u8, cmd, "gen:valibot")) {
+        const out_path = args.next();
+        const code = try valibot.generateValibotSchemas(allocator, cfg.routes);
+        defer allocator.free(code);
+
+        if (out_path) |path| {
+            var file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+            defer file.close(io);
+            try file.writeStreamingAll(io, code);
+            std.debug.print("Generated Valibot schemas at {s}\n", .{path});
+        } else {
+            std.debug.print("{s}", .{code});
+        }
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
+        var valibot_out: ?[]const u8 = null;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
+            } else if (std.mem.eql(u8, arg, "--valibot")) {
+                valibot_out = args.next();
             }
         }
-        try dev.run(io, allocator, .{ .ts_out = ts_out });
+        try dev.run(io, allocator, .{ .ts_out = ts_out, .valibot_out = valibot_out });
     } else if (std.mem.eql(u8, cmd, "new")) {
         var app_name: ?[]const u8 = null;
         var template: ScaffoldTemplate = .full;
@@ -96,7 +113,7 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         };
         try scaffoldAppWithTemplate(io, allocator, name, template);
     } else {
-        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | new <name> [--simple]]\n", .{});
+        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
     }
 }
 

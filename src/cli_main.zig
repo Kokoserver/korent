@@ -38,12 +38,15 @@ pub fn main(init: std.process.Init) !void {
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
+        var valibot_out: ?[]const u8 = null;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
+            } else if (std.mem.eql(u8, arg, "--valibot")) {
+                valibot_out = args.next();
             }
         }
-        try korent.dev.run(io, allocator, .{ .ts_out = ts_out });
+        try korent.dev.run(io, allocator, .{ .ts_out = ts_out, .valibot_out = valibot_out });
     } else if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-v") or std.mem.eql(u8, cmd, "version")) {
         std.debug.print("korent {s}\n", .{version});
     } else if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
@@ -61,12 +64,12 @@ fn printUsage() void {
         \\Usage:
         \\  korent new <app-name>                 Scaffold a full modular Korent project
         \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
-        \\  korent dev [--ts <out.ts>]            Watch src/ and auto-reload (+ optional TS client sync)
+        \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>]  Watch src/ & auto-reload
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message
         \\
         \\App binaries compiled with Korent also support:
-        \\  serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | dev
+        \\  serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev
         \\
     , .{version});
 }

@@ -211,6 +211,9 @@ pub fn IntField(comptime opts: anytype) type {
         pub const is_db_field = true;
         pub const is_validated_field = true;
         pub const ValueType = T;
+        pub const has_int_bounds = true;
+        pub const min_val: i64 = @intCast(min_bound);
+        pub const max_val: i64 = @intCast(max_bound);
         pub const sql_type: []const u8 = pgIntSqlType(T);
         pub const is_primary: bool = primary_key_val;
         pub const is_unique: bool = unique_val;

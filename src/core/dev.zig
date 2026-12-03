@@ -7,6 +7,7 @@ const std = @import("std");
 pub const DevOptions = struct {
     watch_dir: []const u8 = "src",
     ts_out: ?[]const u8 = null,
+    valibot_out: ?[]const u8 = null,
     poll_ms: i64 = 500,
 };
 
@@ -61,9 +62,12 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
     if (opts.ts_out) |ts_path| {
         std.debug.print("[korent dev] Auto-generating TypeScript client -> {s}\n", .{ts_path});
     }
+    if (opts.valibot_out) |vb_path| {
+        std.debug.print("[korent dev] Auto-generating Valibot schemas -> {s}\n", .{vb_path});
+    }
 
     var last_fp = try fingerprintWorkspace(io, allocator, opts.watch_dir);
-    var child: ?std.process.Child = try startApp(io, opts.ts_out);
+    var child: ?std.process.Child = try startApp(io, opts.ts_out, opts.valibot_out);
     defer if (child) |*c| c.kill(io);
 
     while (true) {
@@ -78,19 +82,25 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
             c.kill(io);
             child = null;
         }
-        child = startApp(io, opts.ts_out) catch |err| blk: {
+        child = startApp(io, opts.ts_out, opts.valibot_out) catch |err| blk: {
             std.debug.print("[korent dev] Failed to restart: {}\n", .{err});
             break :blk null;
         };
     }
 }
 
-fn startApp(io: std.Io, ts_out: ?[]const u8) !std.process.Child {
+fn startApp(io: std.Io, ts_out: ?[]const u8, valibot_out: ?[]const u8) !std.process.Child {
     if (ts_out) |ts_path| {
         var gen = try std.process.spawn(io, .{
             .argv = &.{ "zig", "build", "run", "--", "gen:ts", ts_path },
         });
         _ = gen.wait(io) catch {};
+    }
+    if (valibot_out) |vb_path| {
+        var gen_vb = try std.process.spawn(io, .{
+            .argv = &.{ "zig", "build", "run", "--", "gen:valibot", vb_path },
+        });
+        _ = gen_vb.wait(io) catch {};
     }
     return try std.process.spawn(io, .{
         .argv = &.{ "zig", "build", "run" },

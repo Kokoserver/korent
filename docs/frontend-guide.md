@@ -68,7 +68,29 @@ const app = korent.Korent(.{
 });
 ```
 
-## 4. Using the Generated TypeScript Client
+## 4. Using the Generated TypeScript Client & SvelteKit Remote Functions (Valibot)
+
+Generate Valibot v1 schemas directly from your Zig validation fields (or keep both in sync automatically with `korent dev`):
+
+```bash
+korent dev --ts frontend/src/lib/api.ts --valibot frontend/src/lib/schemas.ts
+```
+
+Use the generated Valibot schema directly in SvelteKit Remote Functions (`src/routes/users/data.remote.ts`):
+
+```ts
+import { form } from '$app/server';
+import { PostUsersBodySchema } from '$lib/schemas';
+import { createApiClient } from '$lib/api';
+
+const api = createApiClient({ baseUrl: 'http://127.0.0.1:8080' });
+
+export const createUser = form(PostUsersBodySchema, async (data) => {
+  return await api.postUsers(data);
+});
+```
+
+Or call the generated client directly in any SPA / SSR loader:
 
 ```ts
 import { createApiClient, toFieldErrors } from '$lib/api';

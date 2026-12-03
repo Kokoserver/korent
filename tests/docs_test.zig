@@ -81,3 +81,45 @@ test "Route.returns(T) emits OpenAPI response schema, omits hidden fields, and g
     try std.testing.expect(std.mem.indexOf(u8, ts, "credentials = opts.credentials ?? 'include'") != null);
     try std.testing.expect(std.mem.indexOf(u8, ts, "password_hash") == null);
 }
+
+test "valibot.generateValibotSchemas emits Valibot v1 schemas for SvelteKit Remote Functions" {
+    const allocator = std.testing.allocator;
+    const v = korent.validation;
+
+    const CreateProfileReq = struct {
+        email: v.EmailField,
+        username: v.StringField(.{ .min_len = 3, .max_len = 30 }),
+        age: v.IntField(.{ .min = 18, .max = 120, .type = u8 }),
+        role: v.ChoiceField(&.{ "user", "admin" }),
+        website: ?v.UrlField = null,
+    };
+
+    const ProfileResp = struct {
+        pub const hidden = &.{"secret_key"};
+        id: korent.Uuid,
+        username: []const u8,
+        secret_key: []const u8,
+    };
+
+    const H = struct {
+        fn create(_: *korent.Context, _: korent.Body(CreateProfileReq)) !void {}
+    };
+
+    const routes = &[_]korent.Route{
+        korent.Post("/profiles", H.create).returns(ProfileResp),
+    };
+
+    const code = try korent.valibot.generateValibotSchemas(allocator, routes);
+    defer allocator.free(code);
+
+    try std.testing.expect(std.mem.indexOf(u8, code, "import * as v from 'valibot';") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "export const PostProfilesBodySchema = v.object({") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "email: v.pipe(v.string(), v.email(), v.maxLength(254)),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "username: v.pipe(v.string(), v.minLength(3), v.maxLength(30)),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "age: v.pipe(v.number(), v.integer(), v.minValue(18), v.maxValue(120)),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "role: v.picklist(['user', 'admin']),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "website: v.optional(v.pipe(v.string(), v.url())),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "export type PostProfilesBody = v.InferOutput<typeof PostProfilesBodySchema>;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "id: v.pipe(v.string(), v.uuid()),") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "secret_key") == null);
+}

@@ -330,6 +330,9 @@ pub fn IntField(comptime opts: anytype) type {
     return struct {
         pub const is_validated_field = true;
         pub const ValueType = T;
+        pub const has_int_bounds = true;
+        pub const min_val: i64 = @intCast(min_bound);
+        pub const max_val: i64 = @intCast(max_bound);
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
         value: T,
