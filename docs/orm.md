@@ -39,14 +39,16 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 
 ```zig
 // Exclude sensitive columns at SQL level
-const user = try korent.Model(User).exclude(&.{.password_hash}).findById(db, ctx.arena, user_id);
+const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id);
 
 // Comptime-verified relationships
-const posts = try korent.Model(User).hasMany(db, ctx.arena, Post, .user_id, user_id);
+const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
 
 // Paginated query
-const page = try korent.Query(Post)
-    .init(db, ctx.arena)
+const query = try korent.Query(Post).fromDatabase(ctx.db);
+const page = try query
     .orderBy(.title, .asc)
     .paginate("user_id = $1", .{&user_id.bytes}, 1, 20);
 ```
+
+Request handlers use the request-bound allocator automatically. For non-request code, use the corresponding `*WithAllocator` model methods and `Query.init(db, allocator)` or `Query.fromDatabaseWithAllocator(db, allocator)`.

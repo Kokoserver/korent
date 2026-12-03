@@ -19,7 +19,7 @@ Declare extractors directly as handler parameters—Korent parses, validates, an
 - Path parameters (`u64`, `i64`, `bool`, `[]const u8`, `korent.Uuid`) matched positionally against `:param` segments (`400` on invalid format).
 - `korent.Body(T)` — JSON request body parsed + validated (`400` on bad JSON, `422` on validation errors with dotted/indexed paths).
 - `korent.QueryParams(T)` — typed URL query string with defaults and `?T` optionals.
-- `korent.AuthUser` & `korent.RequireRole("admin")` — Bearer JWT authentication (`401`/`403`) with optional Redis revocation checks.
+- `korent.AuthUser`, `korent.RequireRole("admin")` & `korent.RequirePermission("posts:write")` — JWT authentication and role/permission checks (`401`/`403`) with optional Redis revocation checks.
 
 ## Middleware
 

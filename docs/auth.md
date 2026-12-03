@@ -14,8 +14,26 @@ const access = try ctx.signToken(user_id_str, "member");
 const refresh = try ctx.signRefreshToken(user_id_str, "member", 7 * 86400);
 ```
 
+For users with multiple permissions, include them in the access token:
+
+```zig
+const permissions = &.{ "posts:read", "posts:write", "comments:moderate" };
+const access = try ctx.signTokenWithPermissions(user_id_str, "member", permissions);
+```
+
+Protect a route with one of those permissions:
+
+```zig
+fn createPost(ctx: *korent.Context, access: korent.RequirePermission("posts:write")) !void {
+    try ctx.created(.{ .user_id = access.sub });
+}
+```
+
+`RequirePermission` returns `403` if the token lacks the exact permission. Permissions are claims in the signed JWT, so changes apply when the user receives a newly issued token or the current one expires.
+
 ## Protecting Routes & Revocation
 
 - Add `user: korent.AuthUser` for any authenticated user (`401` on missing/invalid/expired/revoked token).
 - Add `admin: korent.RequireRole("admin")` to enforce role membership (`403` on mismatch).
+- Add `access: korent.RequirePermission("posts:write")` to enforce a specific JWT permission (`403` if absent).
 - On logout, call `try ctx.revokeToken(user.jti.?, 3600)` when Redis is configured; subsequent requests with that token are automatically rejected with `401`.
