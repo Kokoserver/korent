@@ -341,4 +341,16 @@ test "cli.scaffoldApp rejects unsafe app names and supports full + simple templa
     const full_routes = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/routes/mod.zig", allocator, .limited(64 * 1024));
     defer allocator.free(full_routes);
     try std.testing.expect(std.mem.indexOf(u8, full_routes, "/api/v1/users") != null);
+
+    // Verify both projects received unique 64-hex-char random JWT_SECRET values in .env
+    var env1 = try korent.Env.loadWith(allocator, io, null, simple_name ++ "/.env");
+    defer env1.deinit();
+    var env2 = try korent.Env.loadWith(allocator, io, null, full_name ++ "/.env");
+    defer env2.deinit();
+
+    const s1 = try env1.require("JWT_SECRET");
+    const s2 = try env2.require("JWT_SECRET");
+    try std.testing.expectEqual(@as(usize, 64), s1.len);
+    try std.testing.expectEqual(@as(usize, 64), s2.len);
+    try std.testing.expect(!std.mem.eql(u8, s1, s2));
 }

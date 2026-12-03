@@ -92,7 +92,11 @@ pub fn scaffoldAppWithTemplate(
         if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidAppName;
     }
 
-    // Step 2: Write shared root files (build.zig, .gitignore).
+    // Step 2: Generate a 256-bit cryptographically random JWT secret and write shared root files.
+    var secret_bytes: [32]u8 = undefined;
+    io.random(&secret_bytes);
+    const jwt_secret = std.fmt.bytesToHex(secret_bytes, .lower);
+
     const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ app_name, app_name });
     defer allocator.free(build_zig);
 
@@ -102,13 +106,19 @@ pub fn scaffoldAppWithTemplate(
     // Step 3: Write either the minimal single-file starter or the full scalable layout.
     switch (template) {
         .simple => {
+            const env_content = try std.fmt.allocPrint(allocator, templates.simple_env_fmt, .{jwt_secret});
+            defer allocator.free(env_content);
+            try writeFileRel(io, allocator, &.{app_name}, ".env", env_content);
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.simple_env_example);
             try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.simple_main_zig);
             if (!builtin.is_test) {
-                std.debug.print("Scaffolded simple Korent app in ./{s}/\n", .{app_name});
+                std.debug.print("Scaffolded simple Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)\n", .{app_name});
             }
         },
         .full => {
+            const env_content = try std.fmt.allocPrint(allocator, templates.full_env_fmt, .{jwt_secret});
+            defer allocator.free(env_content);
+            try writeFileRel(io, allocator, &.{app_name}, ".env", env_content);
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.full_env_example);
             try writeFileRel(io, allocator, &.{app_name}, "docker-compose.yml", templates.full_docker_compose);
             try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.full_main_zig);

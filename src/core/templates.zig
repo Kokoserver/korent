@@ -9,6 +9,12 @@ pub const gitignore =
     \\
 ;
 
+pub const simple_env_fmt =
+    \\PORT=8080
+    \\JWT_SECRET={s}
+    \\
+;
+
 pub const simple_env_example =
     \\PORT=8080
     \\JWT_SECRET=change-me
@@ -38,6 +44,20 @@ pub const simple_main_zig =
     \\    defer app.deinit();
     \\    try app.run(init);
     \\}
+    \\
+;
+
+pub const full_env_fmt =
+    \\PORT=8080
+    \\JWT_SECRET={s}
+    \\DB_HOST=127.0.0.1
+    \\DB_PORT=5432
+    \\DB_USER=postgres
+    \\DB_PASS=postgres
+    \\DB_NAME=app_db
+    \\REDIS_HOST=127.0.0.1
+    \\REDIS_PORT=6379
+    \\UPLOAD_DIR=./uploads
     \\
 ;
 
