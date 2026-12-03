@@ -23,6 +23,7 @@ pub const AuthUser = struct {
     pub const is_auth_extractor = true;
     sub: []const u8,
     role: []const u8,
+    jti: ?[]const u8 = null,
 };
 
 /// Typed URL query string extractor (e.g. `q: korent.QueryParams(ListQuery)`).
@@ -41,6 +42,7 @@ pub fn RequireRole(comptime required_role: []const u8) type {
         pub const required = required_role;
         sub: []const u8,
         role: []const u8,
+        jti: ?[]const u8 = null,
     };
 }
 
@@ -242,7 +244,14 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         };
                         return ctx.status(401, .{ .detail = msg });
                     };
-                    args[i] = .{ .sub = claims.sub, .role = claims.role };
+                    if (h.redis) |rc| {
+                        if (claims.jti) |jti| {
+                            if (jwt.isRevoked(req.arena, rc, jti)) {
+                                return ctx.status(401, .{ .detail = "Token has been revoked" });
+                            }
+                        }
+                    }
+                    args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_role_extractor")) {
                     const auth_cfg = h.auth orelse {
                         return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
@@ -261,10 +270,17 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         };
                         return ctx.status(401, .{ .detail = msg });
                     };
+                    if (h.redis) |rc| {
+                        if (claims.jti) |jti| {
+                            if (jwt.isRevoked(req.arena, rc, jti)) {
+                                return ctx.status(401, .{ .detail = "Token has been revoked" });
+                            }
+                        }
+                    }
                     if (!std.mem.eql(u8, claims.role, ParamT.required)) {
                         return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
                     }
-                    args[i] = .{ .sub = claims.sub, .role = claims.role };
+                    args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                     const qs = try req.query();
                     const parsed = parseQueryStruct(ParamT.Inner, qs) catch |err| {

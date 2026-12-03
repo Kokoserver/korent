@@ -5,6 +5,8 @@ const std = @import("std");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const b64url = std.base64.url_safe_no_pad;
 const config = @import("../core/config.zig");
+const Uuid = @import("../types/uuid.zig").Uuid;
+const redis = @import("../jobs/redis.zig");
 
 const jwt_header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
@@ -12,6 +14,8 @@ const jwt_header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 pub const Claims = struct {
     sub: []const u8,
     role: []const u8 = "user",
+    jti: ?[]const u8 = null,
+    token_type: []const u8 = "access",
     iat: i64 = 0,
     exp: i64,
 };
@@ -56,7 +60,7 @@ pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![
     return try std.fmt.allocPrint(allocator, "{s}.{s}", .{ signing_input, sig_b64 });
 }
 
-/// Signs a token for `sub` and `role` using `cfg.token_ttl_seconds` and the current wall-clock time.
+/// Signs an access token with a fresh UUIDv4 `jti` using `cfg.token_ttl_seconds`.
 pub fn signForUser(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -65,12 +69,54 @@ pub fn signForUser(
     role: []const u8,
 ) ![]u8 {
     const now = std.Io.Clock.real.now(io).toSeconds();
+    var jti_buf: [36]u8 = undefined;
+    const jti = Uuid.v4(io).toString(&jti_buf);
     return sign(allocator, cfg.jwt_secret, .{
         .sub = sub,
         .role = role,
+        .jti = jti,
+        .token_type = "access",
         .iat = now,
         .exp = now + @as(i64, @intCast(cfg.token_ttl_seconds)),
     });
+}
+
+/// Signs a long-lived refresh token (`token_type = "refresh"`) with a fresh UUIDv4 `jti`.
+pub fn signRefreshToken(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.AuthConfig,
+    sub: []const u8,
+    role: []const u8,
+    ttl_seconds: u64,
+) ![]u8 {
+    const now = std.Io.Clock.real.now(io).toSeconds();
+    var jti_buf: [36]u8 = undefined;
+    const jti = Uuid.v4(io).toString(&jti_buf);
+    return sign(allocator, cfg.jwt_secret, .{
+        .sub = sub,
+        .role = role,
+        .jti = jti,
+        .token_type = "refresh",
+        .iat = now,
+        .exp = now + @as(i64, @intCast(ttl_seconds)),
+    });
+}
+
+/// Marks a token's `jti` as revoked in Redis until it naturally expires.
+pub fn revoke(allocator: std.mem.Allocator, rc: *redis.Client, jti: []const u8, ttl_seconds: u64) !void {
+    const key = try std.fmt.allocPrint(allocator, "revoked:jwt:{s}", .{jti});
+    defer allocator.free(key);
+    try rc.setEx(allocator, key, if (ttl_seconds == 0) 1 else ttl_seconds, "1");
+}
+
+/// Checks whether a token's `jti` has been revoked in Redis.
+pub fn isRevoked(allocator: std.mem.Allocator, rc: *redis.Client, jti: []const u8) bool {
+    const key = std.fmt.allocPrint(allocator, "revoked:jwt:{s}", .{jti}) catch return false;
+    defer allocator.free(key);
+    const val = (rc.get(allocator, key) catch return false) orelse return false;
+    allocator.free(val);
+    return true;
 }
 
 /// Verifies `token` against `secret` and the current wall-clock time from `io`.
@@ -146,10 +192,16 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
     const sub = try allocator.dupe(u8, parsed_claims.value.sub);
     errdefer allocator.free(sub);
     const role = try allocator.dupe(u8, parsed_claims.value.role);
+    errdefer allocator.free(role);
+    const jti = if (parsed_claims.value.jti) |j| try allocator.dupe(u8, j) else null;
+    errdefer if (jti) |j| allocator.free(j);
+    const token_type = try allocator.dupe(u8, parsed_claims.value.token_type);
 
     return .{
         .sub = sub,
         .role = role,
+        .jti = jti,
+        .token_type = token_type,
         .iat = parsed_claims.value.iat,
         .exp = parsed_claims.value.exp,
     };

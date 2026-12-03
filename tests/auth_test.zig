@@ -17,12 +17,34 @@ test "jwt sign, verify, tamper, and expiry" {
     defer {
         allocator.free(claims.sub);
         allocator.free(claims.role);
+        if (claims.jti) |j| allocator.free(j);
+        allocator.free(claims.token_type);
     }
     try std.testing.expectEqualStrings("user-123", claims.sub);
     try std.testing.expectEqualStrings("admin", claims.role);
+    try std.testing.expectEqualStrings("access", claims.token_type);
 
     try std.testing.expectError(error.InvalidSignature, korent.jwt.verifyAt(allocator, "wrong-secret", token, 1_700_000_100));
     try std.testing.expectError(error.Expired, korent.jwt.verifyAt(allocator, secret, token, 1_700_004_000));
+}
+
+test "signRefreshToken mints refresh token with unique jti" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const cfg = korent.Auth(.{ .jwt_secret = "refresh-secret", .token_ttl_seconds = 60 });
+
+    const tok = try korent.jwt.signRefreshToken(allocator, io, cfg, "u-9", "member", 86400);
+    defer allocator.free(tok);
+
+    const claims = try korent.jwt.verify(allocator, io, cfg.jwt_secret, tok);
+    defer {
+        allocator.free(claims.sub);
+        allocator.free(claims.role);
+        if (claims.jti) |j| allocator.free(j);
+        allocator.free(claims.token_type);
+    }
+    try std.testing.expectEqualStrings("refresh", claims.token_type);
+    try std.testing.expect(claims.jti != null and claims.jti.?.len == 36);
 }
 
 test "password hash and verify" {

@@ -13,6 +13,7 @@ const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
+const sse_mod = @import("../realtime/sse.zig");
 
 /// Options for `Context.setCookie` (secure defaults: `HttpOnly`, `SameSite=Lax`, `Path=/`).
 pub const CookieOpts = struct {
@@ -92,10 +93,35 @@ pub const Context = struct {
         try self.setCookie(name, "", .{ .max_age = 0 });
     }
 
-    /// Signs a new HS256 JWT for `sub` and `role` using the configured `AuthConfig`.
+    /// Signs a new HS256 access token for `sub` and `role`.
     pub fn signToken(self: *Context, sub: []const u8, role: []const u8) ![]u8 {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         return jwt.signForUser(self.arena, self.io, auth_cfg, sub, role);
+    }
+
+    /// Signs a long-lived HS256 refresh token for `sub` and `role`.
+    pub fn signRefreshToken(self: *Context, sub: []const u8, role: []const u8, ttl_seconds: u64) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        return jwt.signRefreshToken(self.arena, self.io, auth_cfg, sub, role, ttl_seconds);
+    }
+
+    /// Revokes a JWT by its `jti` in Redis until it expires.
+    pub fn revokeToken(self: *Context, jti: []const u8, ttl_seconds: u64) !void {
+        const rc = self.redis orelse return error.RedisNotConfigured;
+        try jwt.revoke(self.arena, rc, jti, ttl_seconds);
+    }
+
+    /// Creates an arena-backed Server-Sent Events (`text/event-stream`) builder.
+    pub fn sseStream(self: *Context) sse_mod.Stream {
+        return sse_mod.Stream.init(self.arena);
+    }
+
+    /// Writes an SSE `Stream` response with `Content-Type: text/event-stream` and `Cache-Control: no-cache`.
+    pub fn sendSse(self: *Context, stream: *const sse_mod.Stream) void {
+        self.res.status = 200;
+        self.res.header("Content-Type", "text/event-stream");
+        self.res.header("Cache-Control", "no-cache");
+        self.res.body = stream.bytes();
     }
 
     /// Sends a `200 OK` JSON response, automatically hiding any `pub const hidden` fields.
