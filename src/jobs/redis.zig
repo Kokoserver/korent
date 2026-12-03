@@ -1,0 +1,160 @@
+const std = @import("std");
+const RedisConfig = @import("../core/config.zig").RedisConfig;
+
+pub const Client = struct {
+    io: std.Io,
+    stream: std.Io.net.Stream,
+    mutex: std.Io.Mutex = .init,
+
+    pub fn connect(io: std.Io, cfg: RedisConfig) !Client {
+        const addr = try std.Io.net.IpAddress.parse(cfg.host, cfg.port);
+        const stream = try addr.connect(io, .{ .mode = .stream });
+        var client = Client{
+            .io = io,
+            .stream = stream,
+        };
+
+        if (cfg.password) |pass| {
+            var buf: [256]u8 = undefined;
+            var fba = std.heap.FixedBufferAllocator.init(&buf);
+            _ = try client.command(fba.allocator(), &.{ "AUTH", pass });
+        }
+        return client;
+    }
+
+    pub fn deinit(self: *Client) void {
+        self.stream.close(self.io);
+    }
+
+    pub fn setEx(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64, value: []const u8) !void {
+        var ttl_buf: [20]u8 = undefined;
+        const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
+        const reply = try self.command(allocator, &.{ "SET", key, value, "EX", ttl });
+        allocator.free(reply);
+    }
+
+    pub fn get(self: *Client, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
+        const reply = try self.command(allocator, &.{ "GET", key });
+        if (reply.len == 0) {
+            allocator.free(reply);
+            return null;
+        }
+        return reply;
+    }
+
+    pub fn incr(self: *Client, allocator: std.mem.Allocator, key: []const u8) !i64 {
+        const reply = try self.command(allocator, &.{ "INCR", key });
+        defer allocator.free(reply);
+        return std.fmt.parseInt(i64, reply, 10);
+    }
+
+    pub fn expire(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64) !void {
+        var ttl_buf: [20]u8 = undefined;
+        const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
+        const reply = try self.command(allocator, &.{ "EXPIRE", key, ttl });
+        allocator.free(reply);
+    }
+
+    pub fn incrWithExpiry(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64) !u64 {
+        const count_str = try self.command(allocator, &.{ "INCR", key });
+        defer allocator.free(count_str);
+
+        const count = try std.fmt.parseInt(u64, count_str, 10);
+        if (count == 1) {
+            var ttl_buf: [20]u8 = undefined;
+            const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
+            const reply = try self.command(allocator, &.{ "EXPIRE", key, ttl });
+            allocator.free(reply);
+        }
+        return count;
+    }
+
+    pub fn lpush(self: *Client, allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
+        const reply = try self.command(allocator, &.{ "LPUSH", queue, payload });
+        allocator.free(reply);
+    }
+
+    /// Blocks until a job arrives on `queue` and returns the JSON payload.
+    pub fn brpop(self: *Client, allocator: std.mem.Allocator, queue: []const u8) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        try self.writeResp(&.{ "BRPOP", queue, "0" });
+
+        // RESP2 Array reply: *2\r\n$<qlen>\r\n<queue>\r\n$<plen>\r\n<payload>\r\n
+        var r_buf: [4096]u8 = undefined;
+        var stream_reader = self.stream.reader(self.io, &r_buf);
+        const reader = &stream_reader.interface;
+
+        _ = try readLine(reader); // *2
+        _ = try readBulkString(allocator, reader, true); // skip queue name
+        return (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+    }
+
+    fn command(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        try self.writeResp(args);
+
+        var r_buf: [4096]u8 = undefined;
+        var stream_reader = self.stream.reader(self.io, &r_buf);
+        const reader = &stream_reader.interface;
+
+        const trimmed = try readLine(reader);
+        if (trimmed.len == 0) return error.InvalidRedisReply;
+        switch (trimmed[0]) {
+            '+', ':' => return allocator.dupe(u8, trimmed[1..]),
+            '-' => return error.RedisError,
+            '$' => {
+                const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
+                if (len < 0) return allocator.dupe(u8, "");
+                const out = try allocator.alloc(u8, @intCast(len));
+                errdefer allocator.free(out);
+                try reader.readSliceAll(out);
+                try reader.discardAll(2); // trailing \r\n
+                return out;
+            },
+            else => return error.UnsupportedRedisReply,
+        }
+    }
+
+    fn writeResp(self: *Client, args: []const []const u8) !void {
+        var w_buf: [4096]u8 = undefined;
+        var stream_writer = self.stream.writer(self.io, &w_buf);
+        const writer = &stream_writer.interface;
+        try encodeResp(writer, args);
+        try writer.flush();
+    }
+};
+
+pub fn encodeResp(writer: *std.Io.Writer, args: []const []const u8) !void {
+    try writer.print("*{d}\r\n", .{args.len});
+    for (args) |arg| {
+        try writer.print("${d}\r\n{s}\r\n", .{ arg.len, arg });
+    }
+}
+
+fn readLine(reader: *std.Io.Reader) ![]const u8 {
+    const line = try reader.takeDelimiterExclusive('\n');
+    reader.toss(1); // consume '\n'
+    return std.mem.trimEnd(u8, line, "\r");
+}
+
+fn readBulkString(allocator: std.mem.Allocator, reader: *std.Io.Reader, discard: bool) !?[]u8 {
+    const trimmed = try readLine(reader);
+    if (trimmed.len == 0 or trimmed[0] != '$') return error.InvalidRedisReply;
+    const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
+    if (len < 0) return null;
+
+    const ulen: usize = @intCast(len);
+    if (discard) {
+        try reader.discardAll(ulen + 2);
+        return null;
+    }
+    const out = try allocator.alloc(u8, ulen);
+    errdefer allocator.free(out);
+    try reader.readSliceAll(out);
+    try reader.discardAll(2);
+    return out;
+}
