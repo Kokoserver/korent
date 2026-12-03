@@ -83,6 +83,7 @@
 				<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')}>Routing</a>
 				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')}>ORM</a>
 				<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
+				<a href={resolve('/llms.txt')}>LLM index</a>
 			</nav>
 		</div>
 

@@ -21,6 +21,8 @@
     <a href="https://kokoserver.github.io/korent/">Documentation</a> &nbsp;|&nbsp;
     <a href="https://kokoserver.github.io/korent/docs/quickstart">Quick Start</a> &nbsp;|&nbsp;
     <a href="https://kokoserver.github.io/korent/docs/orm">ORM &amp; Migrations</a> &nbsp;|&nbsp;
+    <a href="https://kokoserver.github.io/korent/llms.txt">LLM Index</a> &nbsp;|&nbsp;
+    <a href="https://kokoserver.github.io/korent/llms-full.txt">Full LLM Docs</a> &nbsp;|&nbsp;
     <a href="./examples/blog-api">Blog API Example</a> &nbsp;|&nbsp;
     <a href="./CONTRIBUTING.md">Contributing</a>
   </b>
