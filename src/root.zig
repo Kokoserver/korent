@@ -62,6 +62,7 @@ pub const validation = @import("validation/fields.zig");
 pub const jwt = @import("auth/jwt.zig");
 pub const password = @import("auth/password.zig");
 pub const openapi = @import("docs/openapi.zig");
+pub const tsgen = @import("docs/tsgen.zig");
 
 /// Database pool, comptime ORM, query builder, schema builder, and migrations.
 pub const Model = @import("db/model.zig").Model;

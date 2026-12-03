@@ -138,13 +138,21 @@ pub const FieldSchema = struct {
     min_len: ?usize = null,
     max_len: ?usize = null,
     required: bool = true,
+    is_array: bool = false,
     nested: []const FieldSchema = &.{},
+};
+
+pub const ResponseSchema = struct {
+    schema_type: []const u8,
+    is_array: bool = false,
+    fields: []const FieldSchema = &.{},
 };
 
 pub const RouteMeta = struct {
     params: []const ParamMeta = &.{},
     query_params: []const ParamMeta = &.{},
     body_fields: []const FieldSchema = &.{},
+    response: ?ResponseSchema = null,
     requires_auth: bool = false,
 };
 
@@ -161,6 +169,26 @@ pub const Route = union(enum) {
         prefix: []const u8,
         routes: []const Route,
     },
+
+    /// Attaches a comptime response type `T` (e.g. `User`, `[]User`, `Page(User)`) to a route
+    /// for OpenAPI 3.1 response schemas and `gen:ts` TypeScript client generation.
+    pub fn returns(self: Route, comptime T: type) Route {
+        return switch (self) {
+            .path => |p| .{ .path = .{
+                .method = p.method,
+                .pattern = p.pattern,
+                .action = p.action,
+                .meta = .{
+                    .params = p.meta.params,
+                    .query_params = p.meta.query_params,
+                    .body_fields = p.meta.body_fields,
+                    .response = comptime extractResponseSchema(T),
+                    .requires_auth = p.meta.requires_auth,
+                },
+            } },
+            .include => unreachable,
+        };
+    }
 };
 
 pub fn Get(comptime pattern: []const u8, comptime handler: anytype) Route {
@@ -492,6 +520,38 @@ fn parseQueryScalar(comptime T: type, raw: []const u8) !T {
     return parseParam(T, raw);
 }
 
+fn isHiddenField(comptime T: type, comptime field_name: []const u8) bool {
+    if (!@hasDecl(T, "hidden")) return false;
+    for (T.hidden) |h| {
+        if (std.mem.eql(u8, h, field_name)) return true;
+    }
+    return false;
+}
+
+fn extractResponseSchema(comptime T: type) ResponseSchema {
+    comptime {
+        if (T == []const u8 or T == []u8) return .{ .schema_type = "string" };
+        switch (@typeInfo(T)) {
+            .pointer => |ptr| {
+                if (ptr.size == .slice) {
+                    const Child = ptr.child;
+                    if (@typeInfo(Child) == .@"struct" and !@hasDecl(Child, "is_validated_field") and !@hasDecl(Child, "is_db_field") and Child != Uuid) {
+                        return .{ .schema_type = "object", .is_array = true, .fields = extractStructFields(Child) };
+                    }
+                    return .{ .schema_type = jsonTypeFor(Child), .is_array = true };
+                }
+            },
+            .@"struct" => {
+                if (!@hasDecl(T, "is_validated_field") and !@hasDecl(T, "is_db_field") and T != Uuid) {
+                    return .{ .schema_type = "object", .fields = extractStructFields(T) };
+                }
+            },
+            else => {},
+        }
+        return .{ .schema_type = jsonTypeFor(T) };
+    }
+}
+
 fn extractStructFields(comptime T: type) []const FieldSchema {
     comptime {
         const info = @typeInfo(T);
@@ -499,12 +559,21 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
 
         var out: []const FieldSchema = &.{};
         for (info.@"struct".fields) |f| {
+            if (isHiddenField(T, f.name)) continue;
+
             const FieldT = f.type;
             const is_opt = @typeInfo(FieldT) == .optional;
             const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
             const required = !is_opt and f.default_value_ptr == null;
 
-            if (@typeInfo(BaseT) == .@"struct") {
+            if (BaseT == Uuid) {
+                out = out ++ &[_]FieldSchema{.{
+                    .name = f.name,
+                    .schema_type = "string",
+                    .format = "uuid",
+                    .required = required,
+                }};
+            } else if (@typeInfo(BaseT) == .@"struct") {
                 if (@hasDecl(BaseT, "is_validated_field")) {
                     const min_l: ?usize = if (@hasDecl(BaseT, "min_len") and BaseT.min_len > 0) BaseT.min_len else null;
                     const max_l: ?usize = if (@hasDecl(BaseT, "max_len") and BaseT.max_len < std.math.maxInt(usize)) BaseT.max_len else null;
@@ -517,12 +586,39 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                         .max_len = max_l,
                         .required = required,
                     }};
+                } else if (@hasDecl(BaseT, "is_db_field")) {
+                    const Inner = BaseT.ValueType;
+                    out = out ++ &[_]FieldSchema{.{
+                        .name = f.name,
+                        .schema_type = jsonTypeFor(Inner),
+                        .format = if (Inner == Uuid) "uuid" else jsonFormatFor(BaseT),
+                        .required = required,
+                    }};
                 } else {
                     out = out ++ &[_]FieldSchema{.{
                         .name = f.name,
                         .schema_type = "object",
                         .required = required,
                         .nested = extractStructFields(BaseT),
+                    }};
+                }
+            } else if (@typeInfo(BaseT) == .pointer and @typeInfo(BaseT).pointer.size == .slice and @typeInfo(BaseT).pointer.child != u8) {
+                const Elem = @typeInfo(BaseT).pointer.child;
+                if (@typeInfo(Elem) == .@"struct" and Elem != Uuid and !@hasDecl(Elem, "is_validated_field") and !@hasDecl(Elem, "is_db_field")) {
+                    out = out ++ &[_]FieldSchema{.{
+                        .name = f.name,
+                        .schema_type = "object",
+                        .required = required,
+                        .is_array = true,
+                        .nested = extractStructFields(Elem),
+                    }};
+                } else {
+                    out = out ++ &[_]FieldSchema{.{
+                        .name = f.name,
+                        .schema_type = jsonTypeFor(Elem),
+                        .format = if (Elem == Uuid) "uuid" else jsonFormatFor(Elem),
+                        .required = required,
+                        .is_array = true,
                     }};
                 }
             } else {

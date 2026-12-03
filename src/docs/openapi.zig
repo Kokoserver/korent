@@ -201,7 +201,16 @@ fn buildOperation(
 
     var responses: std.json.ObjectMap = .empty;
     const ok_code = if (method == .POST) "201" else "200";
-    try responses.put(arena, ok_code, .{ .object = try descObj(arena, "Successful Response") });
+    var ok_resp = try descObj(arena, "Successful Response");
+    if (meta.response) |resp_schema| {
+        const schema_obj = try buildResponseSchema(arena, resp_schema);
+        var json_media: std.json.ObjectMap = .empty;
+        try json_media.put(arena, "schema", .{ .object = schema_obj });
+        var content: std.json.ObjectMap = .empty;
+        try content.put(arena, "application/json", .{ .object = json_media });
+        try ok_resp.put(arena, "content", .{ .object = content });
+    }
+    try responses.put(arena, ok_code, .{ .object = ok_resp });
     if (meta.params.len > 0) {
         try responses.put(arena, "400", .{ .object = try descObj(arena, "Invalid path parameter") });
     }
@@ -216,6 +225,24 @@ fn buildOperation(
     return op;
 }
 
+fn buildResponseSchema(arena: std.mem.Allocator, resp: router_mod.ResponseSchema) !std.json.ObjectMap {
+    const item_schema = if (resp.fields.len > 0)
+        try buildObjectSchema(arena, resp.fields)
+    else blk: {
+        var s: std.json.ObjectMap = .empty;
+        try s.put(arena, "type", .{ .string = resp.schema_type });
+        break :blk s;
+    };
+
+    if (resp.is_array) {
+        var arr: std.json.ObjectMap = .empty;
+        try arr.put(arena, "type", .{ .string = "array" });
+        try arr.put(arena, "items", .{ .object = item_schema });
+        return arr;
+    }
+    return item_schema;
+}
+
 fn buildObjectSchema(arena: std.mem.Allocator, fields: []const router_mod.FieldSchema) !std.json.ObjectMap {
     var obj: std.json.ObjectMap = .empty;
     try obj.put(arena, "type", .{ .string = "object" });
@@ -224,7 +251,7 @@ fn buildObjectSchema(arena: std.mem.Allocator, fields: []const router_mod.FieldS
     var req_arr = std.json.Array.init(arena);
 
     for (fields) |f| {
-        const f_schema = if (f.nested.len > 0)
+        const inner_schema = if (f.nested.len > 0)
             try buildObjectSchema(arena, f.nested)
         else blk: {
             var s: std.json.ObjectMap = .empty;
@@ -234,6 +261,14 @@ fn buildObjectSchema(arena: std.mem.Allocator, fields: []const router_mod.FieldS
             if (f.max_len) |max_l| try s.put(arena, "maxLength", .{ .integer = @intCast(max_l) });
             break :blk s;
         };
+
+        const f_schema = if (f.is_array) blk: {
+            var arr: std.json.ObjectMap = .empty;
+            try arr.put(arena, "type", .{ .string = "array" });
+            try arr.put(arena, "items", .{ .object = inner_schema });
+            break :blk arr;
+        } else inner_schema;
+
         try props.put(arena, f.name, .{ .object = f_schema });
         if (f.required) {
             try req_arr.append(.{ .string = f.name });

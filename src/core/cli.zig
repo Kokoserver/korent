@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const server = @import("server.zig");
 const router_mod = @import("router.zig");
 const templates = @import("templates.zig");
+const tsgen = @import("../docs/tsgen.zig");
 const db_pool = @import("../db/pool.zig");
 const migrate = @import("../db/migrate.zig");
 const redis = @import("../jobs/redis.zig");
@@ -54,6 +55,22 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         try jq.runWorker(allocator, cfg.worker_queue, handler);
     } else if (std.mem.eql(u8, cmd, "routes")) {
         printRoutes("", cfg.routes);
+    } else if (std.mem.eql(u8, cmd, "gen:ts")) {
+        const out_path = args.next();
+        const base_url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}", .{cfg.port});
+        defer allocator.free(base_url);
+
+        const ts_code = try tsgen.generateTsClient(allocator, cfg.routes, base_url);
+        defer allocator.free(ts_code);
+
+        if (out_path) |path| {
+            var file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+            defer file.close(io);
+            try file.writeStreamingAll(io, ts_code);
+            std.debug.print("Generated TypeScript API client at {s}\n", .{path});
+        } else {
+            std.debug.print("{s}", .{ts_code});
+        }
     } else if (std.mem.eql(u8, cmd, "new")) {
         var app_name: ?[]const u8 = null;
         var template: ScaffoldTemplate = .full;
@@ -70,7 +87,7 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         };
         try scaffoldAppWithTemplate(io, allocator, name, template);
     } else {
-        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | new <name> [--simple]]\n", .{});
+        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | new <name> [--simple]]\n", .{});
     }
 }
 

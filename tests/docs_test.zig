@@ -28,3 +28,56 @@ test "buildSpecJson documents QueryParams and RequireRole security" {
     try std.testing.expect(std.mem.indexOf(u8, spec, "\"name\": \"page\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, spec, "\"BearerAuth\"") != null);
 }
+
+test "Route.returns(T) emits OpenAPI response schema, omits hidden fields, and generates TypeScript client" {
+    const allocator = std.testing.allocator;
+    const v = korent.validation;
+
+    const UserResp = struct {
+        pub const hidden = &.{"password_hash"};
+        id: korent.Uuid,
+        email: []const u8,
+        password_hash: []const u8,
+        active: bool,
+    };
+
+    const CreateUserReq = struct {
+        email: v.EmailField,
+        age: v.IntField(.{ .min = 18, .max = 120 }),
+    };
+
+    const H = struct {
+        fn list(_: *korent.Context) !void {}
+        fn create(_: *korent.Context, _: korent.Body(CreateUserReq)) !void {}
+        fn getById(_: *korent.Context, _: korent.Uuid) !void {}
+    };
+
+    const routes = &[_]korent.Route{
+        korent.Get("/users", H.list).returns([]UserResp),
+        korent.Post("/users", H.create).returns(UserResp),
+        korent.Get("/users/:id", H.getById).returns(UserResp),
+    };
+
+    // 1. OpenAPI includes response schema and omits `password_hash`
+    const spec = try korent.openapi.buildSpecJson(allocator, .{ .title = "API" }, routes, false);
+    defer allocator.free(spec);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"type\": \"array\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"email\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "password_hash") == null);
+
+    // 2. TypeScript client generator emits typed interfaces, KorentError, toFieldErrors, and methods
+    const ts = try korent.tsgen.generateTsClient(allocator, routes, "http://127.0.0.1:8080");
+    defer allocator.free(ts);
+
+    try std.testing.expect(std.mem.indexOf(u8, ts, "export class KorentError") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "export function toFieldErrors") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "export type GetUsersResponse = {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "}[];") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "export interface PostUsersBody") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "export interface GetUsersByIdParams") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "getUsers(): Promise<GetUsersResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "postUsers(body: PostUsersBody): Promise<PostUsersResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "getUsersById(params: GetUsersByIdParams): Promise<GetUsersByIdResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "credentials = opts.credentials ?? 'include'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "password_hash") == null);
+}
