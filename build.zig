@@ -47,6 +47,28 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the minimal Korent example");
     run_step.dependOn(&run_cmd.step);
 
+    // 2b. Build the full blog-api reference app
+    const blog_exe = b.addExecutable(.{
+        .name = "blog-api",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/blog-api/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "korent", .module = korent_mod },
+            },
+        }),
+    });
+    b.installArtifact(blog_exe);
+
+    const run_blog_cmd = b.addRunArtifact(blog_exe);
+    run_blog_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_blog_cmd.addArgs(args);
+    }
+    const run_blog_step = b.step("run-blog", "Run the Korent blog-api reference app");
+    run_blog_step.dependOn(&run_blog_cmd.step);
+
     // 3. Framework unit & integration tests (in tests/)
     const test_mod = b.createModule(.{
         .root_source_file = b.path("tests/root.zig"),
