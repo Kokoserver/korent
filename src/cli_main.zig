@@ -36,6 +36,14 @@ pub fn main(init: std.process.Init) !void {
             return;
         };
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
+    } else if (std.mem.eql(u8, cmd, "dev")) {
+        var ts_out: ?[]const u8 = null;
+        while (args.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--ts")) {
+                ts_out = args.next();
+            }
+        }
+        try korent.dev.run(io, allocator, .{ .ts_out = ts_out });
     } else if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-v") or std.mem.eql(u8, cmd, "version")) {
         std.debug.print("korent {s}\n", .{version});
     } else if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
@@ -51,13 +59,14 @@ fn printUsage() void {
         \\korent {s} - Batteries-included Zig 0.16 web framework CLI
         \\
         \\Usage:
-        \\  korent new <app-name>           Scaffold a full modular Korent project
-        \\  korent new <app-name> --simple  Scaffold a minimal single-file starter
-        \\  korent version                  Show CLI version
-        \\  korent help                     Show this help message
+        \\  korent new <app-name>                 Scaffold a full modular Korent project
+        \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
+        \\  korent dev [--ts <out.ts>]            Watch src/ and auto-reload (+ optional TS client sync)
+        \\  korent version                        Show CLI version
+        \\  korent help                           Show this help message
         \\
         \\App binaries compiled with Korent also support:
-        \\  serve | worker | migrate | migrate:rollback | routes
+        \\  serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | dev
         \\
     , .{version});
 }

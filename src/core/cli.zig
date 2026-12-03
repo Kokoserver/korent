@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const server = @import("server.zig");
 const router_mod = @import("router.zig");
 const templates = @import("templates.zig");
+const dev = @import("dev.zig");
 const tsgen = @import("../docs/tsgen.zig");
 const db_pool = @import("../db/pool.zig");
 const migrate = @import("../db/migrate.zig");
@@ -71,6 +72,14 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         } else {
             std.debug.print("{s}", .{ts_code});
         }
+    } else if (std.mem.eql(u8, cmd, "dev")) {
+        var ts_out: ?[]const u8 = null;
+        while (args.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--ts")) {
+                ts_out = args.next();
+            }
+        }
+        try dev.run(io, allocator, .{ .ts_out = ts_out });
     } else if (std.mem.eql(u8, cmd, "new")) {
         var app_name: ?[]const u8 = null;
         var template: ScaffoldTemplate = .full;

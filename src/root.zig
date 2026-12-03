@@ -5,6 +5,7 @@
 const std = @import("std");
 const config = @import("core/config.zig");
 pub const cli = @import("core/cli.zig");
+pub const dev = @import("core/dev.zig");
 const router = @import("core/router.zig");
 const context = @import("core/context.zig");
 

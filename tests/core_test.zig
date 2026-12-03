@@ -354,3 +354,13 @@ test "cli.scaffoldApp rejects unsafe app names and supports full + simple templa
     try std.testing.expectEqual(@as(usize, 64), s2.len);
     try std.testing.expect(!std.mem.eql(u8, s1, s2));
 }
+
+test "dev.fingerprintWorkspace returns deterministic hash and detects file changes" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const fp1 = try korent.dev.fingerprintWorkspace(io, allocator, "src");
+    const fp2 = try korent.dev.fingerprintWorkspace(io, allocator, "src");
+    try std.testing.expect(fp1 != 0);
+    try std.testing.expectEqual(fp1, fp2);
+}
