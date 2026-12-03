@@ -5,11 +5,14 @@
 
 const std = @import("std");
 const httpz = @import("httpz");
+const config = @import("config.zig");
 const Context = @import("context.zig").Context;
 const Handler = @import("server.zig").Handler;
 const validation = @import("../validation/fields.zig");
 const jwt = @import("../auth/jwt.zig");
 const ws = @import("../realtime/websocket.zig");
+const model_mod = @import("../db/model.zig");
+const Uuid = @import("../types/uuid.zig").Uuid;
 
 pub fn Body(comptime T: type) type {
     return struct {
@@ -44,6 +47,81 @@ pub fn RequireRole(comptime required_role: []const u8) type {
         role: []const u8,
         jti: ?[]const u8 = null,
     };
+}
+
+/// Full DB-backed current user extractor (e.g. `u: korent.CurrentUser(User)`).
+/// Authenticates via Bearer JWT or HttpOnly cookie, fetches `UserT` from `ctx.db`
+/// (reusing `ctx.user(UserT)` if `loadUser(UserT)` middleware already ran), and sets `ctx.user(UserT)`.
+pub fn CurrentUser(comptime UserT: type) type {
+    return struct {
+        pub const is_current_user_extractor = true;
+        pub const ModelType = UserT;
+        data: UserT,
+        sub: []const u8,
+        role: []const u8,
+        jti: ?[]const u8 = null,
+    };
+}
+
+/// Built-in middleware that automatically loads `UserT` from `ctx.db` onto `ctx.user(UserT)`
+/// whenever a valid Bearer JWT or HttpOnly session cookie is present.
+/// Public routes continue normally with `ctx.user(UserT) == null`.
+pub fn loadUser(comptime UserT: type) config.MiddlewareFn {
+    return struct {
+        fn run(ctx: *Context) anyerror!bool {
+            const auth_cfg = ctx.auth orelse return true;
+            const db = ctx.db orelse return true;
+
+            const token = blk: {
+                if (ctx.header("authorization")) |auth_hdr| {
+                    if (std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
+                        break :blk auth_hdr["Bearer ".len..];
+                    }
+                }
+                if (auth_cfg.cookie_name) |cname| {
+                    if (ctx.cookie(cname)) |cookie_tok| {
+                        if (cookie_tok.len > 0) break :blk cookie_tok;
+                    }
+                }
+                return true;
+            };
+
+            const claims = jwt.verify(ctx.arena, ctx.io, auth_cfg.jwt_secret, token) catch return true;
+            if (ctx.redis) |rc| {
+                if (claims.jti) |jti| {
+                    if (jwt.isRevoked(ctx.arena, rc, jti)) return true;
+                }
+            }
+
+            if (try fetchUserBySub(UserT, db, ctx.arena, claims.sub)) |loaded| {
+                _ = try ctx.setUser(UserT, loaded);
+            }
+            return true;
+        }
+    }.run;
+}
+
+fn fetchUserBySub(comptime UserT: type, db: anytype, allocator: std.mem.Allocator, sub: []const u8) !?UserT {
+    if (!@hasField(UserT, "id")) {
+        @compileError("CurrentUser/loadUser model " ++ @typeName(UserT) ++ " must have an `id` field");
+    }
+    const RawIdT = @TypeOf(@as(UserT, undefined).id);
+    const IdT = if (@typeInfo(RawIdT) == .@"struct" and (@hasDecl(RawIdT, "is_db_field") or @hasDecl(RawIdT, "is_validated_field")))
+        RawIdT.ValueType
+    else
+        RawIdT;
+
+    if (IdT == Uuid) {
+        const uid = Uuid.parse(sub) catch return null;
+        return try model_mod.Model(UserT).findById(db, allocator, uid);
+    } else if (IdT == []const u8) {
+        return try model_mod.Model(UserT).findById(db, allocator, sub);
+    } else if (@typeInfo(IdT) == .int) {
+        const id_num = std.fmt.parseInt(IdT, sub, 10) catch return null;
+        return try model_mod.Model(UserT).findById(db, allocator, id_num);
+    } else {
+        @compileError("Unsupported User.id type for CurrentUser/loadUser: " ++ @typeName(IdT));
+    }
 }
 
 pub const ParamMeta = struct {
@@ -226,7 +304,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 const ParamT = p.type.?;
                 if (ParamT == *Context) {
                     args[i] = &ctx;
-                } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor"))) {
+                } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
                     const auth_cfg = h.auth orelse {
                         return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
                     };
@@ -263,7 +341,22 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                             return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
                         }
                     }
-                    args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
+                    if (@hasDecl(ParamT, "is_current_user_extractor")) {
+                        const UserT = ParamT.ModelType;
+                        const loaded = if (ctx.user(UserT)) |existing| existing.* else blk: {
+                            const db = h.db orelse {
+                                return ctx.status(500, .{ .detail = "Database is not configured on this server" });
+                            };
+                            const fetched = (try fetchUserBySub(UserT, db, req.arena, claims.sub)) orelse {
+                                return ctx.status(401, .{ .detail = "User not found" });
+                            };
+                            _ = try ctx.setUser(UserT, fetched);
+                            break :blk fetched;
+                        };
+                        args[i] = .{ .data = loaded, .sub = claims.sub, .role = claims.role, .jti = claims.jti };
+                    } else {
+                        args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
+                    }
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                     const qs = try req.query();
                     const parsed = parseQueryStruct(ParamT.Inner, qs) catch |err| {
@@ -322,7 +415,7 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             const ParamT = p.type.?;
             if (ParamT == *Context) {
                 continue;
-            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor"))) {
+            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
                 requires_auth = true;
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                 query_params = extractQueryParams(ParamT.Inner);

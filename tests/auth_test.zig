@@ -140,3 +140,112 @@ test "HttpOnly cookie auth works end-to-end with AuthUser, RequireRole, refresh,
     defer allocator.free(logout_res.body);
     try std.testing.expectEqual(@as(u16, 200), logout_res.status);
 }
+
+test "loadUser(User) populates ctx.user(User) and CurrentUser(User) reuses it without duplicate DB queries" {
+    const Account = struct {
+        pub const table_name = "accounts";
+        id: i64,
+        email: []const u8,
+        name: []const u8,
+    };
+
+    const MockDb = struct {
+        query_count: usize = 0,
+        row_vals: []const korent.DbValue,
+
+        fn exec(_: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {
+            return 0;
+        }
+        fn queryOne(ptr: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.query_count += 1;
+            return .{ .values = self.row_vals };
+        }
+        fn queryAll(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(ptr: *anyopaque) anyerror!korent.Db {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.database();
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const vtable = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+
+        fn database(self: *@This()) korent.Db {
+            return .{ .ptr = @ptrCast(self), .vtable = &vtable, .dialect = .postgres };
+        }
+    };
+
+    const H = struct {
+        fn fromContext(ctx: *korent.Context) !void {
+            const u = ctx.user(Account) orelse return ctx.ok(.{ .guest = true });
+            try ctx.ok(.{ .id = u.id, .email = u.email, .name = u.name });
+        }
+
+        fn fromExtractor(ctx: *korent.Context, current: korent.CurrentUser(Account)) !void {
+            // Both `current.data` and `ctx.user(Account)` are populated
+            const from_ctx = ctx.user(Account).?;
+            try std.testing.expectEqual(current.data.id, from_ctx.id);
+            try ctx.ok(.{ .email = current.data.email, .role = current.role });
+        }
+    };
+
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const auth_cfg = korent.Auth(.{ .jwt_secret = "user-loader-secret" });
+
+    const vals = [_]korent.DbValue{
+        .{ .int = 7 },
+        .{ .text = "ada@korent.dev" },
+        .{ .text = "Ada Lovelace" },
+    };
+    var mock = MockDb{ .row_vals = &vals };
+
+    const tok = try korent.jwt.signForUser(allocator, io, auth_cfg, "7", "member");
+    defer allocator.free(tok);
+    const cookie_hdr = try std.fmt.allocPrint(allocator, "korent_session={s}", .{tok});
+    defer allocator.free(cookie_hdr);
+
+    const ctx_route = korent.Get("/ctx-user", H.fromContext);
+    const ext_route = korent.Get("/ext-user", H.fromExtractor);
+
+    // 1. With loadUser(Account) middleware: handler just reads ctx.user(Account)
+    var client = korent.TestClient.init(allocator, .{
+        .io = io,
+        .auth = auth_cfg,
+        .db = mock.database(),
+        .middleware = &.{korent.loadUser(Account)},
+    });
+
+    const res1 = try client.call(ctx_route, .{ .cookie = cookie_hdr });
+    defer allocator.free(res1.body);
+    try std.testing.expectEqual(@as(u16, 200), res1.status);
+    try std.testing.expect(std.mem.indexOf(u8, res1.body, "\"ada@korent.dev\"") != null);
+    try std.testing.expectEqual(@as(usize, 1), mock.query_count);
+
+    // 2. Public request without cookie/header -> ctx.user(Account) is null
+    const guest_res = try client.call(ctx_route, .{});
+    defer allocator.free(guest_res.body);
+    try std.testing.expectEqual(@as(u16, 200), guest_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, guest_res.body, "\"guest\":true") != null);
+    try std.testing.expectEqual(@as(usize, 1), mock.query_count);
+
+    // 3. Combining loadUser(Account) + CurrentUser(Account) reuses ctx.user(Account) (only 1 DB query)
+    mock.query_count = 0;
+    const res2 = try client.call(ext_route, .{ .cookie = cookie_hdr });
+    defer allocator.free(res2.body);
+    try std.testing.expectEqual(@as(u16, 200), res2.status);
+    try std.testing.expect(std.mem.indexOf(u8, res2.body, "\"ada@korent.dev\"") != null);
+    try std.testing.expectEqual(@as(usize, 1), mock.query_count);
+}

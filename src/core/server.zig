@@ -7,7 +7,8 @@ const httpz = @import("httpz");
 const config = @import("config.zig");
 const router_mod = @import("router.zig");
 const openapi = @import("../docs/openapi.zig");
-const Context = @import("context.zig").Context;
+const context_mod = @import("context.zig");
+const Context = context_mod.Context;
 const db_pool = @import("../db/pool.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
@@ -39,7 +40,9 @@ pub const Handler = struct {
         req: *httpz.Request,
         res: *httpz.Response,
     ) !void {
-        // Step 1: Record monotonic start timestamp.
+        // Step 1: Reset thread-local request user slot and record monotonic start timestamp.
+        context_mod.resetRequestUser();
+        defer context_mod.resetRequestUser();
         const start = std.Io.Clock.awake.now(self.io).toMilliseconds();
 
         // Step 2: Run built-in middleware, then any user-configured global middleware.

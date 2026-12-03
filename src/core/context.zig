@@ -15,6 +15,18 @@ const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
 const sse_mod = @import("../realtime/sse.zig");
 
+const RequestUserSlot = struct {
+    ptr: ?*anyopaque = null,
+    type_id: ?[]const u8 = null,
+};
+
+threadlocal var active_request_user: RequestUserSlot = .{};
+
+/// Clears the thread-local request user slot between HTTP requests.
+pub fn resetRequestUser() void {
+    active_request_user = .{};
+}
+
 /// Options for `Context.setCookie` (secure defaults: `HttpOnly`, `SameSite=Lax`, `Path=/`).
 pub const CookieOpts = struct {
     path: []const u8 = "/",
@@ -40,6 +52,27 @@ pub const Context = struct {
     /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
         return Dict.init(self.arena);
+    }
+
+    /// Attaches a typed user struct (`context.user`) to the current request (allocated in `ctx.arena`).
+    /// Accessible in any downstream middleware or route handler via `ctx.user(T)`.
+    pub fn setUser(self: *Context, comptime T: type, value: T) !*T {
+        const ptr = try self.arena.create(T);
+        ptr.* = value;
+        active_request_user = .{
+            .ptr = @ptrCast(ptr),
+            .type_id = @typeName(T),
+        };
+        return ptr;
+    }
+
+    /// Retrieves the typed request user (`context.user`) attached by `loadUser(T)`, `CurrentUser(T)`, or custom middleware.
+    /// Returns `null` if unauthenticated or if the stored user has a different type.
+    pub fn user(_: *const Context, comptime T: type) ?*T {
+        const ptr = active_request_user.ptr orelse return null;
+        const tid = active_request_user.type_id orelse return null;
+        if (!std.mem.eql(u8, tid, @typeName(T))) return null;
+        return @ptrCast(@alignCast(ptr));
     }
 
     /// Returns a URL path parameter by name (e.g. `:id`).
