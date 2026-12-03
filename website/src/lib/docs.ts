@@ -340,7 +340,7 @@ const InviteCompany = struct {
 				id: 'models',
 				heading: 'Declarative Models & Auto-Migrations',
 				paragraphs: [
-					'Define PostgreSQL tables as Zig structs using korent.models. Optional fields (?T) become nullable columns, ForeignKey(Parent, ...) emits REFERENCES ... ON DELETE CASCADE, and pub const hidden strips sensitive fields from JSON responses automatically.'
+					'Define PostgreSQL tables as Zig structs using korent.models. Optional fields (?T) become nullable columns, ForeignKey(Parent, ...) emits REFERENCES ... ON DELETE CASCADE, and pub const hidden strips sensitive fields from JSON responses automatically. Add .index = true to a field option to create an idempotent index during autoMigration; primary-key and unique fields are already indexed.'
 				],
 				code: [
 					{
@@ -364,7 +364,7 @@ const Post = struct {
     pub const table_name = "posts";
 
     id: m.UuidField(.{ .primary_key = true }),
-    user_id: m.ForeignKey(User, .{ .on_delete = .cascade }),
+    user_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
     title: m.CharField(.{ .max_len = 200 }),
 };
 

@@ -192,6 +192,82 @@ test "Django-style declarative models auto-generate CREATE TABLE DDL at comptime
     try std.testing.expectEqualStrings(expected_posts, m.createTableSql(Post));
 }
 
+test "Schema.sync creates declared model indexes and skips primary and unique indexes" {
+    const Mock = struct {
+        calls: usize = 0,
+        statements: [4][512]u8 = undefined,
+        lengths: [4]usize = .{ 0, 0, 0, 0 },
+
+        fn exec(ptr: *anyopaque, sql: []const u8, _: []const korent.DbValue) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (self.calls >= self.statements.len or sql.len > self.statements[0].len) return error.MockCapacityExceeded;
+            @memcpy(self.statements[self.calls][0..sql.len], sql);
+            self.lengths[self.calls] = sql.len;
+            self.calls += 1;
+            return 0;
+        }
+
+        fn queryOne(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return error.NotImplemented;
+        }
+        fn queryAll(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return error.NotImplemented;
+        }
+        fn begin(_: *anyopaque) anyerror!korent.Db {
+            return error.NotImplemented;
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const vtable = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+
+        fn database(self: *@This()) korent.Db {
+            return .{ .ptr = @ptrCast(self), .vtable = &vtable };
+        }
+    };
+
+    const IndexedRecord = struct {
+        pub const table_name = "indexed_records";
+
+        id: m.UuidField(.{ .primary_key = true, .index = true }),
+        handle: m.CharField(.{ .index = true }),
+        email: m.EmailField(.{ .unique = true, .index = true }),
+        description: ?m.TextField(.{ .index = true }),
+        score: m.IntField(.{ .index = true }),
+    };
+
+    var mock = Mock{};
+    var schema = korent.Schema{
+        .db = mock.database(),
+        .allocator = std.testing.allocator,
+    };
+    try schema.sync(IndexedRecord);
+
+    try std.testing.expectEqual(@as(usize, 4), mock.calls);
+    try std.testing.expectEqualStrings(m.createTableSql(IndexedRecord), mock.statements[0][0..mock.lengths[0]]);
+    try std.testing.expectEqualStrings(
+        "CREATE INDEX IF NOT EXISTS idx_indexed_records_handle ON indexed_records (handle);",
+        mock.statements[1][0..mock.lengths[1]],
+    );
+    try std.testing.expectEqualStrings(
+        "CREATE INDEX IF NOT EXISTS idx_indexed_records_description ON indexed_records (description);",
+        mock.statements[2][0..mock.lengths[2]],
+    );
+    try std.testing.expectEqualStrings(
+        "CREATE INDEX IF NOT EXISTS idx_indexed_records_score ON indexed_records (score);",
+        mock.statements[3][0..mock.lengths[3]],
+    );
+}
+
 test "Blueprint generates ALTER TABLE ADD COLUMN and CREATE INDEX SQL" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
