@@ -32,13 +32,15 @@
 
 ## ✨ Features
 
-- **Comptime Routing & Extractors** — Declarative `Korent(.{ ... })` config with `Get`, `Post`, `Put`, `Patch`, `Delete`, `Include`, `Guard`, `Static`, and `Ws`. Typed path params, `Body(T)`, `QueryParams(T)`, `AuthUser`, and `RequireRole("admin")` are resolved at compile time.
-- **Django & Pydantic-Style Validation** — Nested structs, optionals (`?T`), `ArrayField`, `ObjectField`, `StringField`, `EmailField`, `UrlField`, `SlugField`, `PasswordField`, `PhoneField`, `DateField`, `ChoiceField`, `IntField`, and `FloatField` with automatic `422` dotted/indexed error responses.
-- **Auto OpenAPI 3.1 & Interactive `/docs`** — Automatically generates `/openapi.json` and embeds Scalar UI at `/docs` directly from your handler signatures.
-- **Django-Style Models & Comptime ORM** — Auto-generate PostgreSQL `CREATE TABLE` DDL from Zig structs (`korent.models` + `korent.autoMigration`), run advisory-locked transactional migrations + `migrate:rollback`, evolve schemas with `Schema.alter` / `createIndex`, exclude sensitive columns at the SQL level (`Model(T).exclude` / `select` + `pub const hidden`), paginate (`Page(T)`), and query comptime-verified relations (`hasMany`, `hasOne`, `belongsTo`).
-- **Authentication & Security** — Argon2id password hashing, HS256 access & refresh JWTs with `jti` + Redis token revocation, secure `HttpOnly` cookie helpers, complete FastAPI/IANA `korent.status` constants, sanitized `X-Request-ID`, OWASP security headers, CORS, and Redis rate limiting.
-- **Storage, Jobs & Realtime** — Unified `Storage` interface (`LocalStorage` + pure-Zig AWS SigV4 `S3` for AWS S3, Cloudflare R2, MinIO, Contabo), pure-Zig RESP2 Redis client, JSON `JobQueue` worker, WebSocket `WsHub` rooms, and Server-Sent Events (`korent.sse.Stream`).
-- **Production Operations** — `.env` loader (12-factor OS precedence), `/health` & `/ready` probes, graceful `SIGINT`/`SIGTERM` shutdown, zero-allocation JSON logs, in-memory `TestClient`, multi-stage `FROM scratch` Dockerfile, and `systemd` service units.
+- ⚡ **Comptime Routing** — Zero-reflection route matching, typed extractors, and custom middleware
+- 🛡️ **Built-in Validation** — Declarative field, array, and nested object validation with automatic `422` errors
+- 📝 **Automatic OpenAPI** — Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
+- 🗄️ **Comptime ORM & Migrations** — Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
+- 🔐 **Auth & Security** — Argon2id passwords, HS256 JWT access/refresh tokens, Redis revocation, CORS, and rate limiting
+- ☁️ **Storage & Background Jobs** — Local disk, pure-Zig SigV4 S3, pure-Zig Redis client, and JSON worker queues
+- 🔌 **Realtime Ready** — Native WebSocket rooms (`WsHub`) and Server-Sent Events (`SSE`)
+- 🚀 **Single-Binary Deploy** — Built-in CLI (`serve`, `migrate`, `worker`), health probes, JSON logs, and `FROM scratch` Docker support
+- 🌐 **Cross-Platform** — Linux, Windows, and macOS on Zig 0.16.0
 
 ---
 
