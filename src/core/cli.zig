@@ -139,7 +139,9 @@ pub fn scaffoldAppWithTemplate(
         .simple => {
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", "PORT=8080\nJWT_SECRET=change-me\n");
             try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", simple_main_zig);
-            std.debug.print("Scaffolded simple Korent app in ./{s}/\n", .{app_name});
+            if (!@import("builtin").is_test) {
+                std.debug.print("Scaffolded simple Korent app in ./{s}/\n", .{app_name});
+            }
         },
         .full => {
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", full_env_example);
@@ -153,7 +155,9 @@ pub fn scaffoldAppWithTemplate(
             try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "users.zig", full_users_route_zig);
             try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "mod.zig", full_routes_mod_zig);
             try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", full_test_zig);
-            std.debug.print("Scaffolded full scalable Korent app in ./{s}/\n", .{app_name});
+            if (!@import("builtin").is_test) {
+                std.debug.print("Scaffolded full scalable Korent app in ./{s}/\n", .{app_name});
+            }
         },
     }
 }
