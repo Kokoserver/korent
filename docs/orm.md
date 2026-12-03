@@ -44,15 +44,15 @@ const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db,
 // Explicit relationship loading
 const explicit_posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
 
-// Discover relations by ForeignKey metadata and the registered model tuple.
+// Discover relations by model type and ForeignKey metadata (no relation-name strings).
 const Relations = korent.ModelRegistry(.{ User, Post });
 const posts = try Relations.Model(User).loadWithOptions(
-    "posts",
+    Post,
     ctx.db,
     user,
     .{ .limit = 10, .offset = 20 },
 );
-const author = try Relations.Model(Post).load("user", ctx.db, post);
+const author = try Relations.Model(Post).load(User, ctx.db, post);
 // `posts` and `author` are returned separately; they are not attached to `user` or `post`.
 
 // Paginated query

@@ -166,33 +166,17 @@ fn foreignKeyModel(comptime FieldT: type) type {
     return void;
 }
 
-fn belongsToTarget(comptime ParentT: type, comptime relation_name: []const u8) type {
-    const fields = @typeInfo(ParentT).@"struct".fields;
-    comptime var Target: type = void;
-    inline for (fields) |field| {
-        const RelatedT = foreignKeyModel(field.type);
-        const alias = if (std.mem.endsWith(u8, field.name, "_id"))
-            field.name[0 .. field.name.len - "_id".len]
-        else
-            field.name;
-        if (RelatedT != void and std.mem.eql(u8, alias, relation_name)) {
-            if (Target != void) @compileError("Ambiguous belongs-to relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
-            Target = RelatedT;
+fn belongsToFieldForModel(comptime ParentT: type, comptime RelatedT: type) ?[]const u8 {
+    comptime var name: ?[]const u8 = null;
+    inline for (@typeInfo(ParentT).@"struct".fields) |field| {
+        if (foreignKeyModel(field.type) == RelatedT) {
+            if (name != null) {
+                @compileError("Multiple foreign keys from " ++ @typeName(ParentT) ++ " to " ++ @typeName(RelatedT) ++ "; specify a foreign-key field");
+            }
+            name = field.name;
         }
     }
-    return Target;
-}
-
-fn belongsToFieldName(comptime ParentT: type, comptime relation_name: []const u8) []const u8 {
-    inline for (@typeInfo(ParentT).@"struct".fields) |field| {
-        const RelatedT = foreignKeyModel(field.type);
-        const alias = if (std.mem.endsWith(u8, field.name, "_id"))
-            field.name[0 .. field.name.len - "_id".len]
-        else
-            field.name;
-        if (RelatedT != void and std.mem.eql(u8, alias, relation_name)) return field.name;
-    }
-    unreachable;
+    return name;
 }
 
 fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @hasField(@TypeOf(value), "value")) @TypeOf(value.value) else @TypeOf(value) {
@@ -200,90 +184,73 @@ fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @h
     return value;
 }
 
-fn hasManyTarget(comptime ParentT: type, comptime relation_name: []const u8, comptime Models: anytype) type {
-    comptime var ChildT: type = void;
-    inline for (Models) |Candidate| {
-        if (Candidate != ParentT and @hasDecl(Candidate, "table_name") and
-            std.mem.eql(u8, Candidate.table_name, relation_name))
-        {
-            inline for (@typeInfo(Candidate).@"struct".fields) |field| {
-                if (foreignKeyModel(field.type) == ParentT) {
-                    if (ChildT != void) @compileError("Ambiguous has-many relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
-                    ChildT = Candidate;
-                }
-            }
-        }
-    }
-    return ChildT;
-}
-
-fn hasManyForeignKeyName(comptime ParentT: type, comptime ChildT: type) []const u8 {
+fn hasManyForeignKeyForModel(comptime ParentT: type, comptime ChildT: type) ?[]const u8 {
     comptime var name: ?[]const u8 = null;
     inline for (@typeInfo(ChildT).@"struct".fields) |field| {
         if (foreignKeyModel(field.type) == ParentT) {
-            if (name != null) @compileError("Multiple foreign keys from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT));
+            if (name != null) {
+                @compileError("Multiple foreign keys from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT) ++ "; specify a foreign-key field");
+            }
             name = field.name;
         }
     }
-    return name orelse @compileError("No foreign key from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT));
+    return name;
 }
 
-/// Compile-time registry used to resolve has-many relations from a child's table name.
+fn isRegisteredModel(comptime Models: anytype, comptime TargetT: type) bool {
+    inline for (Models) |Candidate| {
+        if (Candidate == TargetT) return true;
+    }
+    return false;
+}
+
+fn relationResultType(comptime ParentT: type, comptime RelatedT: type, comptime Models: anytype) type {
+    if (!isRegisteredModel(Models, RelatedT)) {
+        @compileError(@typeName(RelatedT) ++ " is not registered in ModelRegistry");
+    }
+    const belongs_to = belongsToFieldForModel(ParentT, RelatedT) != null;
+    const has_many = hasManyForeignKeyForModel(ParentT, RelatedT) != null;
+    if (belongs_to and has_many) {
+        @compileError("Cannot infer relation direction because both model types reference each other");
+    }
+    if (belongs_to) return ?RelatedT;
+    if (has_many) return []RelatedT;
+    @compileError("No ForeignKey relation between " ++ @typeName(ParentT) ++ " and " ++ @typeName(RelatedT));
+}
+
+/// Compile-time registry for type-safe relation loading.
 pub fn ModelRegistry(comptime Models: anytype) type {
     return struct {
         pub fn Model(comptime ParentT: type) type {
             return struct {
-                fn resultType(comptime relation_name: []const u8) type {
-                    const RelatedT = belongsToTarget(ParentT, relation_name);
-                    if (RelatedT != void) return ?RelatedT;
-
-                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
-                    if (ChildT == void) {
-                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
-                    }
-                    return []ChildT;
-                }
-
-                /// Loads a belongs-to relation by its foreign key or a has-many relation by child table name.
+                /// Loads the related model inferred from ForeignKey metadata.
                 pub fn load(
-                    comptime relation_name: []const u8,
+                    comptime RelatedT: type,
                     source: anytype,
                     parent: ParentT,
-                ) !resultType(relation_name) {
-                    const RelatedT = belongsToTarget(ParentT, relation_name);
-                    if (comptime RelatedT != void) {
-                        const fk_name = comptime belongsToFieldName(ParentT, relation_name);
+                ) !relationResultType(ParentT, RelatedT, Models) {
+                    const belongs_to_field = comptime belongsToFieldForModel(ParentT, RelatedT);
+                    if (comptime belongs_to_field != null) {
+                        const fk_name = belongs_to_field.?;
                         return BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
                     }
 
-                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
-                    if (comptime ChildT == void) {
-                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
-                    }
-                    const fk_name = comptime hasManyForeignKeyName(ParentT, ChildT);
-                    const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
-                    return BaseModel(ParentT).hasMany(source, ChildT, fk_col, fieldValue(parent.id));
+                    const fk_name = comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
+                    const fk_col = @field(std.meta.FieldEnum(RelatedT), fk_name);
+                    return BaseModel(ParentT).hasMany(source, RelatedT, fk_col, fieldValue(parent.id));
                 }
 
                 /// Loads a has-many relation with optional pagination.
                 pub fn loadWithOptions(
-                    comptime relation_name: []const u8,
+                    comptime ChildT: type,
                     source: anytype,
                     parent: ParentT,
                     options: LoadOptions,
-                ) !resultType(relation_name) {
-                    const RelatedT = belongsToTarget(ParentT, relation_name);
-                    if (comptime RelatedT != void) {
-                        if (options.limit != null or options.offset != null) return error.InvalidLoadOptions;
-                        const fk_name = comptime belongsToFieldName(ParentT, relation_name);
-                        return BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
+                ) !relationResultType(ParentT, ChildT, Models) {
+                    if (comptime belongsToFieldForModel(ParentT, ChildT) != null) {
+                        @compileError("loadWithOptions only supports has-many relations; use load for belongs-to");
                     }
-
-                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
-                    if (comptime ChildT == void) {
-                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
-                    }
-                    const fk_name = comptime hasManyForeignKeyName(ParentT, ChildT);
+                    const fk_name = comptime hasManyForeignKeyForModel(ParentT, ChildT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
                     return BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
                 }

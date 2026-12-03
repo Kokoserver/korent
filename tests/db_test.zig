@@ -323,7 +323,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     const user = User{ .id = std.mem.zeroes(korent.Uuid), .name = "Ada" };
 
     const posts = try Relations.Model(User).loadWithOptions(
-        "posts",
+        Post,
         request_db,
         user,
         .{ .limit = 10, .offset = 20 },
@@ -340,7 +340,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         .user_id = .{ .value = user.id },
         .title = "Relations",
     };
-    const author = try Relations.Model(Post).load("user", request_db, post);
+    const author = try Relations.Model(Post).load(User, request_db, post);
     try std.testing.expect(author == null);
     try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id = ? LIMIT 1", mock.last_sql);
 }
