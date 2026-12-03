@@ -105,6 +105,44 @@ pub const LiveKitConfig = struct {
 /// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
+/// Queue and callback pair for one background worker.
+pub const WorkerConfig = struct {
+    queue: []const u8,
+    handler: WorkerFn,
+};
+
+/// Declares one background worker.
+pub fn Worker(queue: []const u8, handler: WorkerFn) WorkerConfig {
+    return .{ .queue = queue, .handler = handler };
+}
+
+/// Converts a tuple of workers into a slice, making worker groups easy to declare.
+pub fn Workers(comptime workers: anytype) []const WorkerConfig {
+    const fields = switch (@typeInfo(@TypeOf(workers))) {
+        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Workers() expects a tuple literal"),
+        else => @compileError("Workers() expects a tuple literal"),
+    };
+
+    const WorkerStorage = struct {
+        const items: [fields.len]WorkerConfig = blk: {
+            var result: [fields.len]WorkerConfig = undefined;
+            for (fields, 0..) |field, i| {
+                if (field.type != WorkerConfig) @compileError("Workers() items must be Worker values");
+                const worker = @field(workers, field.name);
+                for (result[0..i]) |existing| {
+                    if (std.mem.eql(u8, existing.queue, worker.queue)) {
+                        @compileError("Workers() queue names must be unique");
+                    }
+                }
+                result[i] = worker;
+            }
+            break :blk result;
+        };
+    };
+
+    return &WorkerStorage.items;
+}
+
 /// Application startup callback. Runs after built-in subsystems are initialized and before the HTTP server listens.
 pub const StartupFn = *const fn (io: std.Io, allocator: std.mem.Allocator) anyerror!void;
 
@@ -127,6 +165,7 @@ pub const Config = struct {
     middleware: []const MiddlewareFn = &.{},
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
+    workers: []const WorkerConfig = &.{},
     worker_queue: []const u8 = "default",
     worker_handler: ?WorkerFn = null,
     on_startup: ?StartupFn = null,
@@ -146,6 +185,20 @@ pub fn Auth(cfg: AuthConfig) AuthConfig {
 /// Helper constructor for `DatabaseConfig`.
 pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
     return cfg;
+}
+
+fn testWorkerHandler(_: std.mem.Allocator, _: []const u8, _: []const u8) anyerror!void {}
+
+test "Workers stores queue handler pairs" {
+    const workers = Workers(.{
+        Worker("notifications", testWorkerHandler),
+        Worker("emails", testWorkerHandler),
+    });
+
+    try std.testing.expectEqual(@as(usize, 2), workers.len);
+    try std.testing.expectEqualStrings("notifications", workers[0].queue);
+    try std.testing.expectEqualStrings("emails", workers[1].queue);
+    try std.testing.expect(workers[0].handler == testWorkerHandler);
 }
 
 /// Helper constructor for local disk `StorageConfig`.
