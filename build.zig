@@ -1,0 +1,64 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    const httpz_dep = b.dependency("httpz", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const pg_dep = b.dependency("pg", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
+    // 1. Expose Korent as a reusable Zig module
+    const korent_mod = b.addModule("korent", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "httpz", .module = httpz_dep.module("httpz") },
+            .{ .name = "pg", .module = pg_dep.module("pg") },
+        },
+    });
+
+    // 2. Build the minimal example app
+    const example = b.addExecutable(.{
+        .name = "minimal",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/minimal/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "korent", .module = korent_mod },
+            },
+        }),
+    });
+    b.installArtifact(example);
+
+    const run_cmd = b.addRunArtifact(example);
+    run_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_cmd.addArgs(args);
+    }
+    const run_step = b.step("run", "Run the minimal Korent example");
+    run_step.dependOn(&run_cmd.step);
+
+    // 3. Framework unit & integration tests (in tests/)
+    const test_mod = b.createModule(.{
+        .root_source_file = b.path("tests/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "korent", .module = korent_mod },
+            .{ .name = "httpz", .module = httpz_dep.module("httpz") },
+        },
+    });
+    const lib_tests = b.addTest(.{ .root_module = test_mod });
+    const run_tests = b.addRunArtifact(lib_tests);
+    const test_step = b.step("test", "Run Korent unit tests");
+    test_step.dependOn(&run_tests.step);
+}
