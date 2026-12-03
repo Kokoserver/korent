@@ -25,6 +25,7 @@ pub const TestClient = struct {
         opts: struct {
             body: ?[]const u8 = null,
             auth_bearer: ?[]const u8 = null,
+            cookie: ?[]const u8 = null,
             param_name: ?[]const u8 = null,
             param_value: ?[]const u8 = null,
             query: []const struct { []const u8, []const u8 } = &.{},
@@ -34,6 +35,7 @@ pub const TestClient = struct {
         defer ht.deinit();
 
         if (opts.body) |b| ht.body(b);
+        if (opts.cookie) |c| ht.header("cookie", c);
         var auth_header_buf: ?[]u8 = null;
         defer if (auth_header_buf) |buf| self.allocator.free(buf);
         if (opts.auth_bearer) |tok| {

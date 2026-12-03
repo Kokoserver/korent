@@ -18,9 +18,11 @@ pub const S3 = config.S3;
 pub const Redis = config.Redis;
 pub const Cors = config.Cors;
 pub const RateLimit = config.RateLimit;
+pub const MiddlewareFn = config.MiddlewareFn;
 
 /// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;
+pub const CookieOpts = context.CookieOpts;
 pub const status = @import("core/status.zig");
 pub const wrapPublic = context.wrapPublic;
 
@@ -33,8 +35,10 @@ pub const RequireRole = router.RequireRole;
 pub const Get = router.Get;
 pub const Post = router.Post;
 pub const Put = router.Put;
+pub const Patch = router.Patch;
 pub const Delete = router.Delete;
 pub const Include = router.Include;
+pub const Guard = router.Guard;
 pub const Ws = router.Ws;
 pub const Static = @import("core/static.zig").Static;
 pub const static = @import("core/static.zig");

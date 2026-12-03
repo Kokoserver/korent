@@ -110,6 +110,15 @@ pub fn Put(comptime pattern: []const u8, comptime handler: anytype) Route {
     } };
 }
 
+pub fn Patch(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return .{ .path = .{
+        .method = .PATCH,
+        .pattern = pattern,
+        .action = wrap(pattern, handler),
+        .meta = comptime extractMeta(pattern, handler),
+    } };
+}
+
 pub fn Delete(comptime pattern: []const u8, comptime handler: anytype) Route {
     return .{ .path = .{
         .method = .DELETE,
@@ -121,6 +130,40 @@ pub fn Delete(comptime pattern: []const u8, comptime handler: anytype) Route {
 
 pub fn Include(prefix: []const u8, routes: []const Route) Route {
     return .{ .include = .{ .prefix = prefix, .routes = routes } };
+}
+
+/// Wraps a single comptime `Route` with a route-specific `MiddlewareFn`.
+pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Route) Route {
+    const inner = switch (route) {
+        .path => |p| p,
+        .include => @compileError("Guard() wraps a single route (Get/Post/Put/Patch/Delete)"),
+    };
+    const wrapped = struct {
+        fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
+            var ctx = Context{
+                .req = req,
+                .res = res,
+                .arena = req.arena,
+                .io = h.io,
+                .auth = h.auth,
+                .db = h.db,
+                .storage = h.storage,
+                .redis = h.redis,
+                .jobs = h.jobs,
+                .hub = h.hub,
+            };
+            if (try mw(&ctx)) {
+                try inner.action(h, req, res);
+            }
+        }
+    }.call;
+
+    return .{ .path = .{
+        .method = inner.method,
+        .pattern = inner.pattern,
+        .action = wrapped,
+        .meta = inner.meta,
+    } };
 }
 
 pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Route {

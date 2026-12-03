@@ -14,6 +14,15 @@ const redis_mod = @import("../jobs/redis.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
 
+/// Options for `Context.setCookie` (secure defaults: `HttpOnly`, `SameSite=Lax`, `Path=/`).
+pub const CookieOpts = struct {
+    path: []const u8 = "/",
+    max_age: ?i64 = null,
+    http_only: bool = true,
+    secure: bool = true,
+    same_site: enum { strict, lax, none } = .lax,
+};
+
 /// Request-scoped context injected into any handler accepting `*korent.Context`.
 pub const Context = struct {
     req: *httpz.Request,
@@ -40,6 +49,47 @@ pub const Context = struct {
     /// Returns a request header value by lowercase name.
     pub fn header(self: *Context, name: []const u8) ?[]const u8 {
         return self.req.header(name);
+    }
+
+    /// Reads a cookie value by name from the `Cookie` request header.
+    pub fn cookie(self: *Context, name: []const u8) ?[]const u8 {
+        const hdr = self.req.header("cookie") orelse return null;
+        var it = std.mem.splitScalar(u8, hdr, ';');
+        while (it.next()) |raw_pair| {
+            const pair = std.mem.trim(u8, raw_pair, " \t");
+            const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+            if (std.mem.eql(u8, pair[0..eq], name)) {
+                return pair[eq + 1 ..];
+            }
+        }
+        return null;
+    }
+
+    /// Appends a `Set-Cookie` header with secure defaults (`HttpOnly`, `Secure`, `SameSite=Lax`).
+    pub fn setCookie(self: *Context, name: []const u8, value: []const u8, opts: CookieOpts) !void {
+        var buf: std.ArrayList(u8) = .empty;
+        try buf.appendSlice(self.arena, name);
+        try buf.append(self.arena, '=');
+        try buf.appendSlice(self.arena, value);
+        try buf.appendSlice(self.arena, "; Path=");
+        try buf.appendSlice(self.arena, opts.path);
+        if (opts.max_age) |age| {
+            const s = try std.fmt.allocPrint(self.arena, "; Max-Age={d}", .{age});
+            try buf.appendSlice(self.arena, s);
+        }
+        if (opts.http_only) try buf.appendSlice(self.arena, "; HttpOnly");
+        if (opts.secure) try buf.appendSlice(self.arena, "; Secure");
+        try buf.appendSlice(self.arena, switch (opts.same_site) {
+            .strict => "; SameSite=Strict",
+            .lax => "; SameSite=Lax",
+            .none => "; SameSite=None",
+        });
+        self.res.header("Set-Cookie", try buf.toOwnedSlice(self.arena));
+    }
+
+    /// Expires a cookie immediately (`Max-Age=0`).
+    pub fn clearCookie(self: *Context, name: []const u8) !void {
+        try self.setCookie(name, "", .{ .max_age = 0 });
     }
 
     /// Signs a new HS256 JWT for `sub` and `role` using the configured `AuthConfig`.

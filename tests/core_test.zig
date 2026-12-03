@@ -254,3 +254,63 @@ test "status constants and Context.err / shorthand error helpers return JSON det
     try std.testing.expectEqual(korent.status.NOT_FOUND, r3.status);
     try std.testing.expectEqualStrings("{\"detail\":\"Not Found\"}", r3.body);
 }
+
+fn testCookieEcho(ctx: *korent.Context) !void {
+    const sid = ctx.cookie("session_id") orelse return ctx.unauthorized(null);
+    try ctx.setCookie("theme", "dark", .{ .max_age = 3600 });
+    try ctx.ok(.{ .session_id = sid });
+}
+
+test "Patch route builder and Context cookie read/set helpers work" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+
+    const route = korent.Patch("/prefs", testCookieEcho);
+    const unauth = try client.call(route, .{});
+    defer allocator.free(unauth.body);
+    try std.testing.expectEqual(korent.status.UNAUTHORIZED, unauth.status);
+
+    const ok = try client.call(route, .{ .cookie = "a=1; session_id=tok-99; b=2" });
+    defer allocator.free(ok.body);
+    try std.testing.expectEqual(korent.status.OK, ok.status);
+    try std.testing.expectEqualStrings("{\"session_id\":\"tok-99\"}", ok.body);
+}
+
+fn requireApiKeyMw(ctx: *korent.Context) !bool {
+    const key = ctx.header("cookie") orelse {
+        try ctx.forbidden("Missing API key");
+        return false;
+    };
+    if (!std.mem.eql(u8, key, "key=secret")) {
+        try ctx.forbidden("Invalid API key");
+        return false;
+    }
+    return true;
+}
+
+fn testSecretEndpoint(ctx: *korent.Context) !void {
+    try ctx.ok(.{ .secret = true });
+}
+
+test "Guard and global middleware short-circuit unauthorized requests and pass valid ones" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+
+    const guarded = korent.Guard(requireApiKeyMw, korent.Get("/secret", testSecretEndpoint));
+    const denied = try client.call(guarded, .{});
+    defer allocator.free(denied.body);
+    try std.testing.expectEqual(korent.status.FORBIDDEN, denied.status);
+
+    const allowed = try client.call(guarded, .{ .cookie = "key=secret" });
+    defer allocator.free(allowed.body);
+    try std.testing.expectEqual(korent.status.OK, allowed.status);
+
+    // Also test global middleware on Handler
+    var global_client = korent.TestClient.init(allocator, .{
+        .io = std.testing.io,
+        .middleware = &.{requireApiKeyMw},
+    });
+    const g_denied = try global_client.call(korent.Get("/any", testSecretEndpoint), .{});
+    defer allocator.free(g_denied.body);
+    try std.testing.expectEqual(korent.status.FORBIDDEN, g_denied.status);
+}

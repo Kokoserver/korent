@@ -7,6 +7,7 @@ const httpz = @import("httpz");
 const config = @import("config.zig");
 const router_mod = @import("router.zig");
 const openapi = @import("../docs/openapi.zig");
+const Context = @import("context.zig").Context;
 const db_pool = @import("../db/pool.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
@@ -26,6 +27,7 @@ pub const Handler = struct {
     jobs: ?JobQueue = null,
     cors: ?config.CorsConfig = null,
     rate_limit: ?config.RateLimitConfig = null,
+    middleware: []const config.MiddlewareFn = &.{},
     hub: ?*ws.Hub = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
@@ -40,8 +42,8 @@ pub const Handler = struct {
         // Step 1: Record monotonic start timestamp.
         const start = std.Io.Clock.awake.now(self.io).toMilliseconds();
 
-        // Step 2: Run middleware; execute the route action unless middleware short-circuited.
-        const should_continue = try middleware.beforeRequest(
+        // Step 2: Run built-in middleware, then any user-configured global middleware.
+        var should_continue = try middleware.beforeRequest(
             self.io,
             req,
             res,
@@ -49,6 +51,26 @@ pub const Handler = struct {
             self.rate_limit,
             self.redis,
         );
+        if (should_continue and self.middleware.len > 0) {
+            var ctx = Context{
+                .req = req,
+                .res = res,
+                .arena = req.arena,
+                .io = self.io,
+                .auth = self.auth,
+                .db = self.db,
+                .storage = self.storage,
+                .redis = self.redis,
+                .jobs = self.jobs,
+                .hub = self.hub,
+            };
+            for (self.middleware) |mw| {
+                if (!(try mw(&ctx))) {
+                    should_continue = false;
+                    break;
+                }
+            }
+        }
         if (should_continue) {
             try action(self, req, res);
         }
@@ -200,6 +222,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .jobs = jobs_inst,
         .cors = cfg.cors,
         .rate_limit = cfg.rate_limit,
+        .middleware = cfg.middleware,
         .hub = &hub,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
