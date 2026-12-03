@@ -56,6 +56,10 @@ const author_with_posts = try Relations.Model(User).loadWithOptions(
 const post_with_author = try Relations.Model(Post).load(User, ctx.db, post);
 // Nested author JSON shape: { "author": { "id": ..., "username": ..., "posts": [...] } }
 
+// Batch-load relations for collections to avoid one relation query per parent (N+1).
+const users = try korent.Model(User).all(ctx.db);
+const users_with_posts = try Relations.Model(User).loadMany(Post, ctx.db, users);
+
 // Paginated query
 const query = try korent.Query(Post).fromDatabase(ctx.db);
 const page = try query
