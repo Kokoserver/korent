@@ -213,7 +213,7 @@ pub const Context = struct {
         if (!std.mem.eql(u8, claims.token_type, "refresh")) return error.InvalidRefreshToken;
         if (self.redis) |rc| {
             if (claims.jti) |jti| {
-                if (jwt.isRevoked(self.arena, rc, jti)) return error.TokenRevoked;
+                if (try jwt.isRevoked(self.arena, rc, jti)) return error.TokenRevoked;
             }
         }
         return claims;

@@ -146,10 +146,10 @@ pub fn revoke(allocator: std.mem.Allocator, rc: *redis.Client, jti: []const u8, 
 }
 
 /// Checks whether a token's `jti` has been revoked in Redis.
-pub fn isRevoked(allocator: std.mem.Allocator, rc: *redis.Client, jti: []const u8) bool {
-    const key = std.fmt.allocPrint(allocator, "revoked:jwt:{s}", .{jti}) catch return false;
+pub fn isRevoked(allocator: std.mem.Allocator, rc: anytype, jti: []const u8) !bool {
+    const key = try std.fmt.allocPrint(allocator, "revoked:jwt:{s}", .{jti});
     defer allocator.free(key);
-    const val = (rc.get(allocator, key) catch return false) orelse return false;
+    const val = (try rc.get(allocator, key)) orelse return false;
     allocator.free(val);
     return true;
 }

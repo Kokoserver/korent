@@ -17,7 +17,7 @@ pub const simple_env_fmt =
 
 pub const simple_env_example =
     \\PORT=8080
-    \\JWT_SECRET=change-me
+    \\JWT_SECRET=
     \\
 ;
 
@@ -37,9 +37,9 @@ pub const simple_main_zig =
     \\        .port = env.getInt(u16, "PORT", 8080),
     \\        .cors = korent.Cors(.{}),
     \\        .docs = korent.Docs(.{ .title = "My Korent API" }),
-    \\        .routes = &.{
+    \\        .routes = korent.Routes(.{
     \\            korent.Get("/", hello),
-    \\        },
+    \\        }),
     \\    });
     \\    defer app.deinit();
     \\    try app.run(init);
@@ -63,7 +63,7 @@ pub const full_env_fmt =
 
 pub const full_env_example =
     \\PORT=8080
-    \\JWT_SECRET=change-me-in-production
+    \\JWT_SECRET=
     \\DB_HOST=127.0.0.1
     \\DB_PORT=5432
     \\DB_USER=postgres
@@ -112,7 +112,7 @@ pub const full_main_zig =
     \\        .cors = korent.Cors(.{}),
     \\        .docs = korent.Docs(.{ .title = "Korent API", .version = "0.1.0" }),
     \\        .auth = korent.Auth(.{
-    \\            .jwt_secret = env.get("JWT_SECRET", "change-me-in-production"),
+    \\            .jwt_secret = env.get("JWT_SECRET", ""),
     \\            .token_ttl_seconds = 3600,
     \\        }),
     \\        .db = korent.Database(.{
@@ -228,10 +228,10 @@ pub const full_users_route_zig =
     \\    try ctx.ok(user);
     \\}
     \\
-    \\pub const routes = &[_]korent.Route{
+    \\pub const routes = korent.Routes(.{
     \\    korent.Post("/register", register),
     \\    korent.Get("/:user_id", getById),
-    \\};
+    \\});
     \\
 ;
 
@@ -240,10 +240,10 @@ pub const full_routes_mod_zig =
     \\const health = @import("health.zig");
     \\const users = @import("users.zig");
     \\
-    \\pub const all = &[_]korent.Route{
+    \\pub const all = korent.Routes(.{
     \\    korent.Get("/", health.index),
     \\    korent.Include("/api/v1/users", users.routes),
-    \\};
+    \\});
     \\
 ;
 

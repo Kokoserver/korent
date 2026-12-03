@@ -114,6 +114,33 @@ test "Static blocks traversal and serves files with MIME types" {
     try std.testing.expectEqual(httpz.ContentType.CSS, korent.static.mimeType("hello.css"));
 }
 
+test "Routes and Include accept tuple route groups" {
+    const H = struct {
+        fn ok(_: *korent.Context) !void {}
+    };
+    const grouped = korent.Routes(.{
+        korent.Get("/one", H.ok),
+        korent.Post("/two", H.ok),
+    });
+    const included = korent.Include("/api", grouped);
+    switch (included) {
+        .include => |inc| {
+            try std.testing.expectEqualStrings("/api", inc.prefix);
+            try std.testing.expectEqual(@as(usize, 2), inc.routes.len);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const inline_included = korent.Include("/inline", korent.Routes(.{
+        korent.Get("/one", H.ok),
+        korent.Get("/two", H.ok),
+    }));
+    switch (inline_included) {
+        .include => |inc| try std.testing.expectEqual(@as(usize, 2), inc.routes.len),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
 test "TestClient rejects invalid UUID with 400 and accepts valid UUID with 200" {
     const allocator = std.testing.allocator;
     var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
