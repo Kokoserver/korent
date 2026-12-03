@@ -43,6 +43,13 @@ test "Model.exclude and Model.select omit unwanted columns from SQL and output s
         password_hash: []const u8,
     };
 
+    const DefaultUserQuery = korent.Model(User);
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, email FROM users WHERE id = $1 LIMIT 1",
+        DefaultUserQuery.sql.select_by_id,
+    );
+    try std.testing.expect(!@hasField(DefaultUserQuery.Output, "password_hash"));
+
     const PublicUserQuery = korent.Model(User).exclude();
     try std.testing.expectEqualStrings(
         "SELECT id, username, email FROM users WHERE id = $1 LIMIT 1",
@@ -53,8 +60,24 @@ test "Model.exclude and Model.select omit unwanted columns from SQL and output s
 
     const ExplicitProjection = korent.Model(User).excludeFields(&.{.email});
     try std.testing.expectEqualStrings(
-        "SELECT id, username, password_hash FROM users WHERE id = $1 LIMIT 1",
+        "SELECT id, username FROM users WHERE id = $1 LIMIT 1",
         ExplicitProjection.sql.select_by_id,
+    );
+
+    const FullUserQuery = korent.Model(User).includeAll();
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, email, password_hash FROM users WHERE id = $1 LIMIT 1",
+        FullUserQuery.sql.select_by_id,
+    );
+    try std.testing.expect(@hasField(FullUserQuery.Output, "password_hash"));
+
+    const SecretQuery = FullUserQuery.select(&.{.password_hash});
+    try std.testing.expectEqualStrings("SELECT password_hash FROM users", SecretQuery.sql.select_all);
+
+    const FullExplicitProjection = FullUserQuery.excludeFields(&.{.email});
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, password_hash FROM users WHERE id = $1 LIMIT 1",
+        FullExplicitProjection.sql.select_by_id,
     );
 
     const SlimUserQuery = korent.Model(User).select(&.{ .id, .username });
@@ -112,6 +135,18 @@ test "Query.exclude and Query.select build projected SQL and COUNT SQL" {
     const count_sql = try q.buildCountSql("id > $1");
     defer allocator.free(count_sql);
     try std.testing.expectEqualStrings("SELECT COUNT(*) FROM users WHERE id > $1", count_sql);
+
+    const default_query = (korent.Query(User){ .allocator = allocator });
+    const default_sql = try default_query.buildSql(null);
+    defer allocator.free(default_sql);
+    try std.testing.expectEqualStrings("SELECT id, username FROM users", default_sql);
+    try std.testing.expect(!@hasField(korent.Query(User).Output, "password_hash"));
+
+    const full_query = (korent.Query(User).includeAll(){ .allocator = allocator });
+    const full_sql = try full_query.buildSql(null);
+    defer allocator.free(full_sql);
+    try std.testing.expectEqualStrings("SELECT id, username, password_hash FROM users", full_sql);
+    try std.testing.expect(@hasField(@TypeOf(full_query).Output, "password_hash"));
 }
 
 test "Django-style declarative models auto-generate CREATE TABLE DDL at comptime" {
@@ -404,7 +439,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     const query_count_before_authors = mock.query_all_count;
     const posts_with_authors = try Relations.Model(Post).loadMany(User, request_db, posts[0..]);
     try std.testing.expectEqual(query_count_before_authors + 1, mock.query_all_count);
-    try std.testing.expectEqualStrings("SELECT id, name, password_hash FROM users WHERE id IN (?, ?)", mock.last_sql);
+    try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id IN (?, ?)", mock.last_sql);
     try std.testing.expectEqualStrings("Ada", posts_with_authors[0].user.?.name);
     try std.testing.expectEqualStrings("Grace", posts_with_authors[1].user.?.name);
 
@@ -417,5 +452,10 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     };
     const post_with_author = try Relations.Model(Post).load(User, request_db, post);
     try std.testing.expect(post_with_author.user == null);
-    try std.testing.expectEqualStrings("SELECT id, name, password_hash FROM users WHERE id = ? LIMIT 1", mock.last_sql);
+    try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id = ? LIMIT 1", mock.last_sql);
+    _ = try korent.Model(User).includeAll().findById(request_db, user.id);
+    try std.testing.expectEqualStrings(
+        "SELECT id, name, password_hash FROM users WHERE id = ? LIMIT 1",
+        mock.last_sql,
+    );
 }

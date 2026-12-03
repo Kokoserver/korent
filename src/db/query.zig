@@ -60,13 +60,30 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             return ProjectedQuery(BaseT, model_mod.OmitHidden(BaseT));
         }
 
+        /// Explicitly opts into reading every field, including those declared in `BaseT.hidden`.
+        pub fn includeAll() type {
+            return ProjectedQuery(BaseT, BaseT);
+        }
+
         /// Exclude explicit columns when a projection differs from `BaseT.hidden`.
         pub fn excludeFields(comptime excluded: []const std.meta.FieldEnum(BaseT)) type {
-            return ProjectedQuery(BaseT, Omit(BaseT, excluded));
+            if (comptime model_mod.includesAllHiddenFields(BaseT, OutT)) {
+                return ProjectedQuery(BaseT, Omit(BaseT, excluded));
+            }
+            return ProjectedQuery(BaseT, model_mod.OmitHiddenAnd(BaseT, excluded));
         }
 
         /// Select ONLY specific columns in the SQL `SELECT` and returned struct at comptime.
         pub fn select(comptime included: []const std.meta.FieldEnum(BaseT)) type {
+            if (comptime !model_mod.includesAllHiddenFields(BaseT, OutT) and @hasDecl(BaseT, "hidden")) {
+                inline for (included) |field| {
+                    inline for (BaseT.hidden) |hidden_name| {
+                        if (std.mem.eql(u8, @tagName(field), hidden_name)) {
+                            @compileError("Cannot select hidden field '" ++ hidden_name ++ "' by default; use includeAll().select(...)");
+                        }
+                    }
+                }
+            }
             return ProjectedQuery(BaseT, Pick(BaseT, included));
         }
 
@@ -181,7 +198,8 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 }
 
 pub fn Query(comptime T: type) type {
-    return ProjectedQuery(T, T);
+    @setEvalBranchQuota(10000);
+    return ProjectedQuery(T, model_mod.OmitHidden(T));
 }
 
 /// Runs a callback inside a database transaction; rolls back automatically on any error.

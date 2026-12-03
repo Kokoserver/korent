@@ -129,12 +129,12 @@ fn fetchUserBySub(comptime UserT: type, db: anytype, allocator: std.mem.Allocato
 
     if (IdT == Uuid) {
         const uid = Uuid.parse(sub) catch return null;
-        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, uid);
+        return try model_mod.Model(UserT).includeAll().findByIdWithAllocator(db, allocator, uid);
     } else if (IdT == []const u8) {
-        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, sub);
+        return try model_mod.Model(UserT).includeAll().findByIdWithAllocator(db, allocator, sub);
     } else if (@typeInfo(IdT) == .int) {
         const id_num = std.fmt.parseInt(IdT, sub, 10) catch return null;
-        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, id_num);
+        return try model_mod.Model(UserT).includeAll().findByIdWithAllocator(db, allocator, id_num);
     } else {
         @compileError("Unsupported User.id type for CurrentUser/loadUser: " ++ @typeName(IdT));
     }

@@ -96,7 +96,7 @@ fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !void {
 }
 
 fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
-    const user = (try korent.Model(User).findBy(ctx.db, .email, body.data.email.value)) orelse {
+    const user = (try korent.Model(User).includeAll().findBy(ctx.db, .email, body.data.email.value)) orelse {
         return ctx.status(401, .{ .detail = "Invalid credentials" });
     };
 
@@ -115,7 +115,7 @@ fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
 fn me(ctx: *korent.Context, user: korent.AuthUser) !void {
     const uid = korent.Uuid.parse(user.sub) catch return ctx.status(401, .{ .detail = "Invalid token subject" });
 
-    const profile = (try korent.Model(User).exclude().findById(ctx.db, uid)) orelse {
+    const profile = (try korent.Model(User).findById(ctx.db, uid)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
     try ctx.ok(profile);
