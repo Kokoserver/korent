@@ -3,3 +3,6 @@ zig-out/
 zig-pkg/
 .env
 uploads/
+website/node_modules/
+website/.svelte-kit/
+website/build/

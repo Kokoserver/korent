@@ -1,0 +1,291 @@
+<script lang="ts">
+	import CodeBlock from '$lib/components/CodeBlock.svelte';
+
+	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.3.0"';
+	let copied = $state(false);
+
+	async function copyInstall() {
+		try {
+			await navigator.clipboard.writeText(installCmd);
+			copied = true;
+			setTimeout(() => (copied = false), 1800);
+		} catch {}
+	}
+
+	const heroSnippet = `const std = @import("std");
+const korent = @import("korent");
+const m = korent.models;
+
+const User = struct {
+    pub const table_name = "users";
+    pub const hidden = &.{"password_hash"};
+
+    id: m.UuidField(.{ .primary_key = true }),
+    username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
+    email: m.EmailField(.{ .unique = true }),
+    password_hash: m.TextField(.{}),
+};
+
+fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
+    const db = ctx.db orelse return ctx.serverError(null);
+    const user = (try korent.Model(User)
+        .exclude(&.{.password_hash})
+        .findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
+    try ctx.ok(user);
+}`;
+
+	const features = [
+		{
+			title: 'Comptime Routing & Extractors',
+			desc: 'Path params, Body(T), QueryParams(T), AuthUser, and RequireRole("admin") parsed and validated at zero reflection cost.',
+			href: '/docs/routing'
+		},
+		{
+			title: 'Django-Style Models & ORM',
+			desc: 'Auto-generate PostgreSQL DDL from Zig structs, exclude sensitive columns at SQL level, paginate, and query relations.',
+			href: '/docs/orm'
+		},
+		{
+			title: 'Auto OpenAPI 3.1 & /docs',
+			desc: 'Every route, path param, query param, nested validation schema, and Bearer lock icon is documented automatically.',
+			href: '/docs/quickstart'
+		},
+		{
+			title: 'Argon2id + HS256 JWT Auth',
+			desc: 'Built-in password hashing, access & refresh tokens, Redis revocation, and secure HttpOnly cookies.',
+			href: '/docs/auth'
+		},
+		{
+			title: 'Storage, Jobs, WebSockets & SSE',
+			desc: 'Local disk + pure-Zig SigV4 S3, pure-Zig RESP2 Redis worker queues, WebSocket rooms, and Server-Sent Events.',
+			href: '/docs/storage-jobs-realtime'
+		},
+		{
+			title: 'Single-Binary Operations',
+			desc: 'In-memory TestClient, .env loader, /health & /ready probes, JSON logs, and a ~12 MB static musl Docker image.',
+			href: '/docs/deployment'
+		}
+	];
+</script>
+
+<main class="landing">
+	<section class="hero">
+		<div class="hero-copy">
+			<span class="eyebrow">Built for Zig 0.16.0</span>
+			<h1>Batteries-included web framework for Zig.</h1>
+			<p class="lead">
+				FastAPI ergonomics, Django-style declarative models, and zero-overhead comptime safety—compiled
+				into one static binary with HTTP, migrations, and background workers built in.
+			</p>
+
+			<div class="cta-row">
+				<a href="/docs/quickstart" class="btn-primary">Read the Docs</a>
+				<a href="/docs/orm" class="btn-secondary">Explore ORM</a>
+			</div>
+
+			<div class="install-bar">
+				<code>{installCmd}</code>
+				<button onclick={copyInstall}>{copied ? 'Copied' : 'Copy'}</button>
+			</div>
+		</div>
+
+		<div class="hero-code">
+			<CodeBlock code={heroSnippet} lang="zig" title="src/main.zig" />
+		</div>
+	</section>
+
+	<section class="features">
+		<div class="section-head">
+			<h2>Everything you need to ship a backend</h2>
+			<p>Opt into only the subsystems your service uses inside a single declarative config.</p>
+		</div>
+
+		<div class="feature-grid">
+			{#each features as f}
+				<a href={f.href} class="feature-card">
+					<h3>{f.title}</h3>
+					<p>{f.desc}</p>
+					<span class="card-link">Read guide &rarr;</span>
+				</a>
+			{/each}
+		</div>
+	</section>
+</main>
+
+<style>
+	.landing {
+		max-width: 1220px;
+		margin: 0 auto;
+		padding: 3.5rem 1.25rem 5rem;
+	}
+
+	.hero {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+		gap: 3rem;
+		align-items: center;
+		padding-bottom: 4.5rem;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.eyebrow {
+		display: inline-block;
+		font-family: var(--font-mono);
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: var(--accent-text);
+		background: var(--accent-soft);
+		padding: 0.2rem 0.6rem;
+		border-radius: 999px;
+		margin-bottom: 1rem;
+	}
+
+	h1 {
+		font-size: clamp(2.2rem, 4.2vw, 3.3rem);
+		line-height: 1.08;
+		letter-spacing: -0.035em;
+		margin: 0 0 1.15rem;
+	}
+
+	.lead {
+		font-size: 1.08rem;
+		color: var(--text-muted);
+		margin: 0 0 1.75rem;
+		max-width: 52ch;
+	}
+
+	.cta-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-bottom: 1.5rem;
+	}
+
+	.btn-primary {
+		background: var(--accent);
+		color: #09090b;
+		font-weight: 600;
+		padding: 0.65rem 1.25rem;
+		border-radius: 8px;
+		font-size: 0.94rem;
+	}
+
+	.btn-secondary {
+		border: 1px solid var(--border-strong);
+		color: var(--text);
+		font-weight: 500;
+		padding: 0.65rem 1.25rem;
+		border-radius: 8px;
+		font-size: 0.94rem;
+	}
+
+	.btn-secondary:hover {
+		background: var(--bg-muted);
+	}
+
+	.install-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.55rem 0.75rem;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--bg-subtle);
+		overflow-x: auto;
+	}
+
+	.install-bar code {
+		background: none;
+		border: 0;
+		padding: 0;
+		font-size: 0.8rem;
+		white-space: nowrap;
+	}
+
+	.install-bar button {
+		flex-shrink: 0;
+		background: var(--bg);
+		border: 1px solid var(--border);
+		color: var(--text);
+		border-radius: 6px;
+		padding: 0.25rem 0.6rem;
+		font-size: 0.76rem;
+	}
+
+	.features {
+		padding-top: 4rem;
+	}
+
+	.section-head {
+		margin-bottom: 2rem;
+	}
+
+	.section-head h2 {
+		font-size: 1.65rem;
+		letter-spacing: -0.025em;
+		margin: 0 0 0.4rem;
+	}
+
+	.section-head p {
+		margin: 0;
+		color: var(--text-muted);
+	}
+
+	.feature-grid {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 1rem;
+	}
+
+	.feature-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		padding: 1.35rem;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--bg-subtle);
+		transition: border-color 140ms ease;
+	}
+
+	.feature-card:hover {
+		border-color: var(--accent);
+	}
+
+	.feature-card h3 {
+		margin: 0;
+		font-size: 1.02rem;
+		letter-spacing: -0.015em;
+	}
+
+	.feature-card p {
+		margin: 0;
+		font-size: 0.9rem;
+		color: var(--text-muted);
+		flex: 1;
+	}
+
+	.card-link {
+		font-size: 0.84rem;
+		font-weight: 600;
+		color: var(--accent);
+		margin-top: 0.35rem;
+	}
+
+	@media (max-width: 960px) {
+		.hero {
+			grid-template-columns: 1fr;
+			gap: 2rem;
+		}
+		.feature-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+
+	@media (max-width: 640px) {
+		.feature-grid {
+			grid-template-columns: 1fr;
+		}
+	}
+</style>
