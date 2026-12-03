@@ -1,0 +1,10 @@
+test {
+    _ = @import("auth_test.zig");
+    _ = @import("core_test.zig");
+    _ = @import("db_test.zig");
+    _ = @import("docs_test.zig");
+    _ = @import("jobs_test.zig");
+    _ = @import("realtime_test.zig");
+    _ = @import("storage_test.zig");
+    _ = @import("validation_test.zig");
+}

@@ -1,0 +1,126 @@
+const std = @import("std");
+const korent = @import("korent");
+const m = korent.models;
+
+test "Model generates full CRUD comptime SQL queries" {
+    const User = struct {
+        pub const table_name = "users";
+        id: korent.Uuid,
+        username: []const u8,
+        email: []const u8,
+    };
+
+    const UserModel = korent.Model(User);
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, email FROM users WHERE id = $1 LIMIT 1",
+        UserModel.sql.select_by_id,
+    );
+    try std.testing.expectEqualStrings(
+        "INSERT INTO users (id, username, email) VALUES ($1, $2, $3) RETURNING id, username, email",
+        UserModel.sql.insert,
+    );
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, email FROM users WHERE email = $1 LIMIT 1",
+        UserModel.findBySql(.email),
+    );
+    try std.testing.expectEqualStrings(
+        "UPDATE users SET username = $1 WHERE id = $2 RETURNING id, username, email",
+        UserModel.updateSql(struct { username: []const u8 }),
+    );
+    try std.testing.expectEqualStrings(
+        "SELECT COUNT(*) FROM users",
+        UserModel.sql.count,
+    );
+}
+
+test "Model.exclude and Model.select omit unwanted columns from SQL and output struct" {
+    const User = struct {
+        pub const table_name = "users";
+        id: korent.Uuid,
+        username: []const u8,
+        email: []const u8,
+        password_hash: []const u8,
+    };
+
+    const PublicUserQuery = korent.Model(User).exclude(&.{.password_hash});
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, email FROM users WHERE id = $1 LIMIT 1",
+        PublicUserQuery.sql.select_by_id,
+    );
+    try std.testing.expect(!@hasField(PublicUserQuery.Output, "password_hash"));
+    try std.testing.expect(@hasField(PublicUserQuery.Output, "username"));
+
+    const SlimUserQuery = korent.Model(User).select(&.{ .id, .username });
+    try std.testing.expectEqualStrings(
+        "SELECT id, username FROM users",
+        SlimUserQuery.sql.select_all,
+    );
+    try std.testing.expect(!@hasField(SlimUserQuery.Output, "email"));
+    try std.testing.expect(!@hasField(SlimUserQuery.Output, "password_hash"));
+}
+
+test "Query builds parameterized SELECT with ORDER BY, LIMIT, OFFSET" {
+    const allocator = std.testing.allocator;
+    const User = struct {
+        pub const table_name = "users";
+        id: i64,
+        username: []const u8,
+        is_active: bool,
+    };
+
+    const q = (korent.Query(User){ .allocator = allocator })
+        .orderBy(.username, .desc)
+        .limit(20)
+        .offset(40);
+
+    const sql = try q.buildSql("is_active = $1");
+    defer allocator.free(sql);
+
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, is_active FROM users WHERE is_active = $1 ORDER BY username DESC LIMIT 20 OFFSET 40",
+        sql,
+    );
+}
+
+test "Django-style declarative models auto-generate CREATE TABLE DDL at comptime" {
+    const User = struct {
+        pub const table_name = "users";
+
+        id: m.UuidField(.{ .primary_key = true }),
+        username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
+        email: m.EmailField(.{ .unique = true }),
+        bio: ?m.TextField(.{}),
+        is_active: m.BoolField(.{ .default = true }),
+        created_at: m.TimestampField(.{ .auto_now_add = true }),
+    };
+
+    const Post = struct {
+        pub const table_name = "posts";
+
+        id: m.UuidField(.{ .primary_key = true }),
+        user_id: m.ForeignKey(User, .{ .on_delete = .cascade }),
+        title: m.CharField(.{ .max_len = 200 }),
+    };
+
+    const expected_users =
+        \\CREATE TABLE IF NOT EXISTS users (
+        \\    id UUID PRIMARY KEY,
+        \\    username VARCHAR(30) NOT NULL UNIQUE,
+        \\    email VARCHAR(255) NOT NULL UNIQUE,
+        \\    bio TEXT,
+        \\    is_active BOOLEAN NOT NULL DEFAULT true,
+        \\    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        \\);
+    ;
+    try std.testing.expectEqualStrings(expected_users, m.createTableSql(User));
+
+    const expected_posts =
+        \\CREATE TABLE IF NOT EXISTS posts (
+        \\    id UUID PRIMARY KEY,
+        \\    user_id UUID NOT NULL,
+        \\    title VARCHAR(200) NOT NULL,
+        \\    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        \\);
+    ;
+    try std.testing.expectEqualStrings(expected_posts, m.createTableSql(Post));
+}

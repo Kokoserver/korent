@@ -1,0 +1,152 @@
+const std = @import("std");
+const httpz = @import("httpz");
+const korent = @import("korent");
+
+fn testGetUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
+    try ctx.ok(.{ .user_id = user_id });
+}
+
+fn testProtected(ctx: *korent.Context, user: korent.AuthUser) !void {
+    try ctx.ok(.{ .sub = user.sub, .role = user.role });
+}
+
+test "wrapPublic omits fields listed in pub const hidden during JSON stringify" {
+    const allocator = std.testing.allocator;
+    const User = struct {
+        pub const hidden = &.{"password_hash"};
+        username: []const u8,
+        password_hash: []const u8,
+    };
+
+    const u = User{ .username = "ada", .password_hash = "$argon2id$secret" };
+    const json = try std.json.Stringify.valueAlloc(allocator, korent.wrapPublic(u), .{});
+    defer allocator.free(json);
+    try std.testing.expectEqualStrings("{\"username\":\"ada\"}", json);
+}
+
+test "Env parses .env, strips quotes, handles defaults, and respects OS env precedence" {
+    const allocator = std.testing.allocator;
+
+    var os_map = std.process.Environ.Map.init(allocator);
+    defer os_map.deinit();
+    try os_map.put("PORT", "9090");
+
+    var env = korent.Env{
+        .allocator = allocator,
+        .os_env = &os_map,
+        .map = std.StringHashMap([]const u8).init(allocator),
+    };
+    defer env.deinit();
+
+    try env.parseContent(
+        \\# comment line
+        \\PORT=8080
+        \\JWT_SECRET="my-super-secret"
+        \\APP_ENV='production'
+        \\DB_HOST = 127.0.0.1
+    );
+
+    try std.testing.expectEqual(@as(u16, 9090), env.getInt(u16, "PORT", 3000));
+    try std.testing.expectEqualStrings("my-super-secret", try env.require("JWT_SECRET"));
+    try std.testing.expectEqualStrings("production", env.get("APP_ENV", "dev"));
+    try std.testing.expectEqualStrings("127.0.0.1", env.get("DB_HOST", "localhost"));
+    try std.testing.expectEqualStrings("fallback", env.get("MISSING_KEY", "fallback"));
+    try std.testing.expectError(error.MissingEnvVar, env.require("MISSING_SECRET"));
+}
+
+test "formatJsonLog outputs structured JSON line" {
+    const allocator = std.testing.allocator;
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+
+    try korent.logger.formatJsonLog(&aw.writer, 1_700_000_000, .info, .korent, "listening on port {d}", .{8080});
+    try std.testing.expectEqualStrings(
+        "{\"ts\":1700000000,\"level\":\"info\",\"scope\":\"korent\",\"msg\":\"listening on port 8080\"}\n",
+        aw.written(),
+    );
+}
+
+test "Static blocks traversal and serves files with MIME types" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const test_dir = ".zig-cache/korent_static_test";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = test_dir ++ "/hello.css", .data = "body{}" });
+    defer std.Io.Dir.cwd().deleteFile(io, test_dir ++ "/hello.css") catch {};
+
+    var client = korent.TestClient.init(allocator, .{ .io = io });
+    const route = korent.Static("/static", test_dir);
+
+    const traversal = try client.call(route, .{
+        .param_name = "filepath",
+        .param_value = "../secret.txt",
+    });
+    defer allocator.free(traversal.body);
+    try std.testing.expectEqual(@as(u16, 403), traversal.status);
+
+    const missing = try client.call(route, .{
+        .param_name = "filepath",
+        .param_value = "does-not-exist.txt",
+    });
+    defer allocator.free(missing.body);
+    try std.testing.expectEqual(@as(u16, 404), missing.status);
+
+    const ok = try client.call(route, .{
+        .param_name = "filepath",
+        .param_value = "hello.css",
+    });
+    defer allocator.free(ok.body);
+    try std.testing.expectEqual(@as(u16, 200), ok.status);
+    try std.testing.expectEqualStrings("body{}", ok.body);
+    try std.testing.expectEqual(httpz.ContentType.CSS, korent.static.mimeType("hello.css"));
+}
+
+test "TestClient rejects invalid UUID with 400 and accepts valid UUID with 200" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+
+    const route = korent.Get("/users/:user_id", testGetUser);
+
+    const bad = try client.call(route, .{
+        .param_name = "user_id",
+        .param_value = "not-a-uuid",
+    });
+    defer allocator.free(bad.body);
+    try std.testing.expectEqual(@as(u16, 400), bad.status);
+
+    const good = try client.call(route, .{
+        .param_name = "user_id",
+        .param_value = "550e8400-e29b-41d4-a716-446655440000",
+    });
+    defer allocator.free(good.body);
+    try std.testing.expectEqual(@as(u16, 200), good.status);
+    try std.testing.expect(std.mem.indexOf(u8, good.body, "550e8400-e29b-41d4-a716-446655440000") != null);
+}
+
+test "TestClient enforces AuthUser JWT authentication" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const auth_cfg = korent.Auth(.{
+        .jwt_secret = "test-secret",
+        .token_ttl_seconds = 3600,
+    });
+
+    var client = korent.TestClient.init(allocator, .{
+        .io = io,
+        .auth = auth_cfg,
+    });
+    const route = korent.Get("/me", testProtected);
+
+    const unauth = try client.call(route, .{});
+    defer allocator.free(unauth.body);
+    try std.testing.expectEqual(@as(u16, 401), unauth.status);
+
+    const token = try korent.jwt.signForUser(allocator, io, auth_cfg, "user-42", "admin");
+    defer allocator.free(token);
+
+    const ok = try client.call(route, .{ .auth_bearer = token });
+    defer allocator.free(ok.body);
+    try std.testing.expectEqual(@as(u16, 200), ok.status);
+    try std.testing.expect(std.mem.indexOf(u8, ok.body, "\"user-42\"") != null);
+}
