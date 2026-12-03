@@ -1,0 +1,327 @@
+const std = @import("std");
+const httpz = @import("httpz");
+const Context = @import("context.zig").Context;
+const Handler = @import("server.zig").Handler;
+const validation = @import("../validation/fields.zig");
+const jwt = @import("../auth/jwt.zig");
+const ws = @import("../realtime/websocket.zig");
+
+pub fn Body(comptime T: type) type {
+    return struct {
+        pub const is_body_extractor = true;
+        pub const Inner = T;
+        data: T,
+    };
+}
+
+pub const AuthUser = struct {
+    pub const is_auth_extractor = true;
+    sub: []const u8,
+    role: []const u8,
+};
+
+pub const ParamMeta = struct {
+    name: []const u8,
+    schema_type: []const u8,
+    format: ?[]const u8 = null,
+};
+
+pub const FieldSchema = struct {
+    name: []const u8,
+    schema_type: []const u8,
+    format: ?[]const u8 = null,
+    min_len: ?usize = null,
+    max_len: ?usize = null,
+    required: bool = true,
+    nested: []const FieldSchema = &.{},
+};
+
+pub const RouteMeta = struct {
+    params: []const ParamMeta = &.{},
+    body_fields: []const FieldSchema = &.{},
+    requires_auth: bool = false,
+};
+
+pub const ActionFn = *const fn (*Handler, *httpz.Request, *httpz.Response) anyerror!void;
+
+pub const Route = union(enum) {
+    path: struct {
+        method: httpz.Method,
+        pattern: []const u8,
+        action: ActionFn,
+        meta: RouteMeta = .{},
+    },
+    include: struct {
+        prefix: []const u8,
+        routes: []const Route,
+    },
+};
+
+pub fn Get(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return .{ .path = .{
+        .method = .GET,
+        .pattern = pattern,
+        .action = wrap(pattern, handler),
+        .meta = comptime extractMeta(pattern, handler),
+    } };
+}
+
+pub fn Post(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return .{ .path = .{
+        .method = .POST,
+        .pattern = pattern,
+        .action = wrap(pattern, handler),
+        .meta = comptime extractMeta(pattern, handler),
+    } };
+}
+
+pub fn Put(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return .{ .path = .{
+        .method = .PUT,
+        .pattern = pattern,
+        .action = wrap(pattern, handler),
+        .meta = comptime extractMeta(pattern, handler),
+    } };
+}
+
+pub fn Delete(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return .{ .path = .{
+        .method = .DELETE,
+        .pattern = pattern,
+        .action = wrap(pattern, handler),
+        .meta = comptime extractMeta(pattern, handler),
+    } };
+}
+
+pub fn Include(prefix: []const u8, routes: []const Route) Route {
+    return .{ .include = .{ .prefix = prefix, .routes = routes } };
+}
+
+pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Route {
+    const action = struct {
+        fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
+            const hub = h.hub orelse {
+                res.status = 500;
+                try res.json(.{ .detail = "WebSocket hub is not initialized" }, .{});
+                return;
+            };
+            const room = req.param("room") orelse "global";
+            const ws_ctx = ws.Client.Context{
+                .hub = hub,
+                .room = room,
+                .on_message = on_message,
+            };
+
+            if (try httpz.upgradeWebsocket(ws.Client, req, res, &ws_ctx) == false) {
+                res.status = 400;
+                try res.json(.{ .detail = "Invalid WebSocket upgrade request" }, .{});
+            }
+        }
+    }.call;
+
+    return .{ .path = .{
+        .method = .GET,
+        .pattern = pattern,
+        .action = action,
+    } };
+}
+
+fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
+    const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
+
+    return struct {
+        fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
+            var ctx = Context{
+                .req = req,
+                .res = res,
+                .arena = req.arena,
+                .io = h.io,
+                .auth = h.auth,
+                .db = h.db,
+                .storage = h.storage,
+                .redis = h.redis,
+                .jobs = h.jobs,
+                .hub = h.hub,
+            };
+            var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
+            comptime var param_idx: usize = 0;
+
+            inline for (fn_info.params, 0..) |p, i| {
+                const ParamT = p.type.?;
+                if (ParamT == *Context) {
+                    args[i] = &ctx;
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_auth_extractor")) {
+                    const auth_cfg = h.auth orelse {
+                        return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
+                    };
+                    const auth_hdr = req.header("authorization") orelse {
+                        return ctx.status(401, .{ .detail = "Missing Authorization header" });
+                    };
+                    if (!std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
+                        return ctx.status(401, .{ .detail = "Invalid Authorization header format" });
+                    }
+                    const token = auth_hdr["Bearer ".len..];
+                    const claims = jwt.verify(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
+                        const msg = switch (err) {
+                            error.Expired => "Token expired",
+                            else => "Invalid authentication token",
+                        };
+                        return ctx.status(401, .{ .detail = msg });
+                    };
+                    args[i] = .{ .sub = claims.sub, .role = claims.role };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
+                    const parsed = req.json(ParamT.Inner) catch {
+                        return ctx.status(400, .{ .detail = "Invalid JSON payload" });
+                    } orelse {
+                        return ctx.status(400, .{ .detail = "Request body is required" });
+                    };
+
+                    var errors: std.ArrayList(validation.FieldError) = .empty;
+                    try validation.validateStruct(req.arena, parsed, "", &errors);
+                    if (errors.items.len > 0) {
+                        return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
+                    }
+                    args[i] = .{ .data = parsed };
+                } else {
+                    const name = comptime nthParamName(pattern, param_idx);
+                    param_idx += 1;
+
+                    const raw = req.param(name) orelse {
+                        return ctx.status(400, .{ .detail = "Missing path parameter: " ++ name });
+                    };
+                    args[i] = parseParam(ParamT, raw) catch {
+                        return ctx.status(400, .{ .detail = "Invalid type for parameter: " ++ name });
+                    };
+                }
+            }
+
+            try @call(.auto, handler, args);
+        }
+    }.call;
+}
+
+fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMeta {
+    comptime {
+        const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
+        var params: []const ParamMeta = &.{};
+        var body_fields: []const FieldSchema = &.{};
+        var requires_auth = false;
+        var param_idx: usize = 0;
+
+        for (fn_info.params) |p| {
+            const ParamT = p.type.?;
+            if (ParamT == *Context) {
+                continue;
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_auth_extractor")) {
+                requires_auth = true;
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
+                body_fields = extractStructFields(ParamT.Inner);
+            } else {
+                const name = nthParamName(pattern, param_idx);
+                param_idx += 1;
+                params = params ++ &[_]ParamMeta{.{
+                    .name = name,
+                    .schema_type = jsonTypeFor(ParamT),
+                    .format = jsonFormatFor(ParamT),
+                }};
+            }
+        }
+
+        return .{
+            .params = params,
+            .body_fields = body_fields,
+            .requires_auth = requires_auth,
+        };
+    }
+}
+
+fn extractStructFields(comptime T: type) []const FieldSchema {
+    comptime {
+        const info = @typeInfo(T);
+        if (info != .@"struct") return &.{};
+
+        var out: []const FieldSchema = &.{};
+        for (info.@"struct".fields) |f| {
+            const FieldT = f.type;
+            const is_opt = @typeInfo(FieldT) == .optional;
+            const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
+            const required = !is_opt and f.default_value_ptr == null;
+
+            if (@typeInfo(BaseT) == .@"struct") {
+                if (@hasDecl(BaseT, "is_validated_field")) {
+                    const min_l: ?usize = if (@hasDecl(BaseT, "min_len") and BaseT.min_len > 0) BaseT.min_len else null;
+                    const max_l: ?usize = if (@hasDecl(BaseT, "max_len") and BaseT.max_len < std.math.maxInt(usize)) BaseT.max_len else null;
+                    const oa_type: []const u8 = if (@hasDecl(BaseT, "openapi_type")) BaseT.openapi_type else "string";
+                    out = out ++ &[_]FieldSchema{.{
+                        .name = f.name,
+                        .schema_type = oa_type,
+                        .format = jsonFormatFor(BaseT),
+                        .min_len = min_l,
+                        .max_len = max_l,
+                        .required = required,
+                    }};
+                } else {
+                    out = out ++ &[_]FieldSchema{.{
+                        .name = f.name,
+                        .schema_type = "object",
+                        .required = required,
+                        .nested = extractStructFields(BaseT),
+                    }};
+                }
+            } else {
+                out = out ++ &[_]FieldSchema{.{
+                    .name = f.name,
+                    .schema_type = jsonTypeFor(BaseT),
+                    .format = jsonFormatFor(BaseT),
+                    .required = required,
+                }};
+            }
+        }
+        return out;
+    }
+}
+
+fn jsonTypeFor(comptime T: type) []const u8 {
+    if (T == []const u8 or T == []u8) return "string";
+    if (T == bool) return "boolean";
+    return switch (@typeInfo(T)) {
+        .int => "integer",
+        .float => "number",
+        .@"struct" => if (@hasDecl(T, "is_validated_field")) "string" else "object",
+        else => "string",
+    };
+}
+
+fn jsonFormatFor(comptime T: type) ?[]const u8 {
+    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "openapi_format")) {
+        return T.openapi_format;
+    }
+    return null;
+}
+
+fn parseParam(comptime T: type, raw: []const u8) !T {
+    if (T == []const u8) return raw;
+    if (T == bool) return std.mem.eql(u8, raw, "true") or std.mem.eql(u8, raw, "1");
+    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "parse")) {
+        return try T.parse(raw);
+    }
+    return switch (@typeInfo(T)) {
+        .int => try std.fmt.parseInt(T, raw, 10),
+        .float => try std.fmt.parseFloat(T, raw),
+        else => @compileError("Unsupported path param type: " ++ @typeName(T)),
+    };
+}
+
+fn nthParamName(comptime pattern: []const u8, comptime target_index: usize) []const u8 {
+    comptime {
+        var it = std.mem.splitScalar(u8, pattern, '/');
+        var idx: usize = 0;
+        while (it.next()) |seg| {
+            if (seg.len > 1 and seg[0] == ':') {
+                if (idx == target_index) return seg[1..];
+                idx += 1;
+            }
+        }
+        @compileError("Handler expects more path parameters than exist in pattern: " ++ pattern);
+    }
+}
