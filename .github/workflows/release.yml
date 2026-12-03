@@ -1,0 +1,60 @@
+name: Release CLI Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-cli:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux-musl
+            bin: korent
+            asset: korent-x86_64-linux-musl
+          - target: x86_64-windows-gnu
+            bin: korent.exe
+            asset: korent-x86_64-windows.exe
+          - target: aarch64-macos
+            bin: korent
+            asset: korent-aarch64-macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build korent CLI (${{ matrix.target }})
+        run: |
+          zig build cli -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}
+          mkdir -p dist
+          cp zig-out/bin/${{ matrix.bin }} dist/${{ matrix.asset }}
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    needs: build-cli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

@@ -1,0 +1,63 @@
+//! Standalone `korent` CLI entrypoint for project scaffolding (`korent new <app-name> [--simple]`).
+
+const std = @import("std");
+const korent = @import("korent");
+
+pub const version = "0.3.0";
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const io = init.io;
+
+    var args = try init.minimal.args.iterateAllocator(allocator);
+    defer args.deinit();
+    _ = args.next();
+
+    const cmd = args.next() orelse {
+        printUsage();
+        return;
+    };
+
+    if (std.mem.eql(u8, cmd, "new")) {
+        var app_name: ?[]const u8 = null;
+        var template: korent.cli.ScaffoldTemplate = .full;
+        while (args.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--simple") or std.mem.eql(u8, arg, "-s")) {
+                template = .simple;
+            } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+                printUsage();
+                return;
+            } else if (app_name == null) {
+                app_name = arg;
+            }
+        }
+        const name = app_name orelse {
+            std.debug.print("Usage: korent new <app-name> [--simple]\n", .{});
+            return;
+        };
+        try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
+    } else if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-v") or std.mem.eql(u8, cmd, "version")) {
+        std.debug.print("korent {s}\n", .{version});
+    } else if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
+        printUsage();
+    } else {
+        std.debug.print("Unknown command: {s}\n\n", .{cmd});
+        printUsage();
+    }
+}
+
+fn printUsage() void {
+    std.debug.print(
+        \\korent {s} - Batteries-included Zig 0.16 web framework CLI
+        \\
+        \\Usage:
+        \\  korent new <app-name>           Scaffold a full modular Korent project
+        \\  korent new <app-name> --simple  Scaffold a minimal single-file starter
+        \\  korent version                  Show CLI version
+        \\  korent help                     Show this help message
+        \\
+        \\App binaries compiled with Korent also support:
+        \\  serve | worker | migrate | migrate:rollback | routes
+        \\
+    , .{version});
+}
