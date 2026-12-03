@@ -1,4 +1,9 @@
 <script lang="ts">
+	import Prism from 'prismjs';
+	import 'prismjs/components/prism-bash';
+	import 'prismjs/components/prism-json';
+	import 'prismjs/components/prism-zig';
+
 	let {
 		code,
 		lang = 'zig',
@@ -10,6 +15,10 @@
 	} = $props();
 
 	let copied = $state(false);
+	let highlightedCode = $derived.by(() => {
+		const grammar = Object.hasOwn(Prism.languages, lang) ? Prism.languages[lang] : undefined;
+		return grammar ? Prism.highlight(code, grammar, lang) : Prism.util.encode(code);
+	});
 
 	async function copyCode() {
 		try {
@@ -34,7 +43,7 @@
 			</button>
 		</div>
 	</div>
-	<pre><code>{code}</code></pre>
+	<pre><code class="language-{lang}">{@html highlightedCode}</code></pre>
 </div>
 
 <style>
@@ -95,5 +104,38 @@
 		overflow-x: auto;
 		font-size: 0.86rem;
 		line-height: 1.6;
+	}
+
+	:global(.token.comment),
+	:global(.token.prolog),
+	:global(.token.doctype),
+	:global(.token.cdata) {
+		color: #8b949e;
+	}
+
+	:global(.token.keyword),
+	:global(.token.operator) {
+		color: #c792ea;
+	}
+
+	:global(.token.string),
+	:global(.token.char) {
+		color: #a5d6a7;
+	}
+
+	:global(.token.number),
+	:global(.token.boolean),
+	:global(.token.constant) {
+		color: #f78c6c;
+	}
+
+	:global(.token.builtin),
+	:global(.token.class-name),
+	:global(.token.function) {
+		color: #82aaff;
+	}
+
+	:global(.token.punctuation) {
+		color: #c9d1d9;
 	}
 </style>
