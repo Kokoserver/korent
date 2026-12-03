@@ -131,52 +131,66 @@ pub fn hydrateStruct(comptime OutT: type, row: anytype, allocator: std.mem.Alloc
     return item;
 }
 
-fn hydrateFieldValue(comptime FT: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !FT {
-    if (@typeInfo(FT) == .optional) {
-        const ChildT = @typeInfo(FT).optional.child;
-        if (@typeInfo(ChildT) == .@"struct" and @hasDecl(ChildT, "is_db_field")) {
-            const Inner = ChildT.ValueType;
-            if (Inner == Uuid) {
-                const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
-                return .{ .value = .{ .bytes = raw[0..16].* } };
-            } else if (Inner == []const u8) {
-                const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
-                return .{ .value = try allocator.dupe(u8, raw) };
-            } else {
-                const val = (try row.get(?Inner, col_idx)) orelse return null;
-                return .{ .value = val };
-            }
-        } else if (ChildT == []const u8) {
-            const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
-            return try allocator.dupe(u8, raw);
-        } else {
-            return try row.get(FT, col_idx);
-        }
+fn PgWireInt(comptime T: type) type {
+    const info = @typeInfo(T).int;
+    if (info.signedness == .signed) {
+        if (info.bits <= 16) return i16;
+        if (info.bits <= 32) return i32;
+        if (info.bits <= 64) return i64;
+    } else {
+        if (info.bits <= 15) return i16;
+        if (info.bits <= 31) return i32;
+        if (info.bits <= 63) return i64;
     }
-    if (FT == Uuid) {
+    @compileError("Integer type too wide for PostgreSQL BIGINT: " ++ @typeName(T));
+}
+
+fn hydrateScalar(comptime T: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !T {
+    if (T == Uuid) {
         const raw = try row.get([]const u8, col_idx);
         return .{ .bytes = raw[0..16].* };
     }
-    if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_db_field")) {
-        const Inner = FT.ValueType;
-        if (Inner == Uuid) {
-            const raw = try row.get([]const u8, col_idx);
-            return .{ .value = .{ .bytes = raw[0..16].* } };
-        } else if (Inner == []const u8) {
-            const raw = try row.get([]const u8, col_idx);
-            return .{ .value = try allocator.dupe(u8, raw) };
-        } else {
-            return .{ .value = try row.get(Inner, col_idx) };
-        }
-    }
-    if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_validated_field")) {
-        const raw = try row.get([]const u8, col_idx);
-        return .{ .value = try allocator.dupe(u8, raw) };
-    }
-    if (FT == []const u8) {
+    if (T == []const u8) {
         return try allocator.dupe(u8, try row.get([]const u8, col_idx));
     }
-    return try row.get(FT, col_idx);
+    if (@typeInfo(T) == .int) {
+        const WireT = PgWireInt(T);
+        const raw = try row.get(WireT, col_idx);
+        return std.math.cast(T, raw) orelse return error.IntegerOutOfRange;
+    }
+    return try row.get(T, col_idx);
+}
+
+fn hydrateOptScalar(comptime T: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !?T {
+    if (T == Uuid) {
+        const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
+        return .{ .bytes = raw[0..16].* };
+    }
+    if (T == []const u8) {
+        const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
+        return try allocator.dupe(u8, raw);
+    }
+    if (@typeInfo(T) == .int) {
+        const WireT = PgWireInt(T);
+        const raw = (try row.get(?WireT, col_idx)) orelse return null;
+        return std.math.cast(T, raw) orelse return error.IntegerOutOfRange;
+    }
+    return try row.get(?T, col_idx);
+}
+
+fn hydrateFieldValue(comptime FT: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !FT {
+    if (@typeInfo(FT) == .optional) {
+        const ChildT = @typeInfo(FT).optional.child;
+        if (@typeInfo(ChildT) == .@"struct" and (@hasDecl(ChildT, "is_db_field") or @hasDecl(ChildT, "is_validated_field"))) {
+            const val = (try hydrateOptScalar(ChildT.ValueType, row, col_idx, allocator)) orelse return null;
+            return .{ .value = val };
+        }
+        return try hydrateOptScalar(ChildT, row, col_idx, allocator);
+    }
+    if (@typeInfo(FT) == .@"struct" and (@hasDecl(FT, "is_db_field") or @hasDecl(FT, "is_validated_field"))) {
+        return .{ .value = try hydrateScalar(FT.ValueType, row, col_idx, allocator) };
+    }
+    return try hydrateScalar(FT, row, col_idx, allocator);
 }
 
 fn UnwrappedParamType(comptime FT: type) type {
@@ -184,10 +198,10 @@ fn UnwrappedParamType(comptime FT: type) type {
         return ?UnwrappedParamType(@typeInfo(FT).optional.child);
     }
     if (FT == Uuid) return []const u8;
-    if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_db_field")) {
+    if (@typeInfo(FT) == .@"struct" and (@hasDecl(FT, "is_db_field") or @hasDecl(FT, "is_validated_field"))) {
         return UnwrappedParamType(FT.ValueType);
     }
-    if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_validated_field")) return []const u8;
+    if (@typeInfo(FT) == .int) return PgWireInt(FT);
     return FT;
 }
 
@@ -197,10 +211,10 @@ fn unwrapValue(val: anytype) UnwrappedParamType(@TypeOf(val)) {
         return if (val) |v| unwrapValue(v) else null;
     }
     if (VT == Uuid) return &val.bytes;
-    if (@typeInfo(VT) == .@"struct" and @hasDecl(VT, "is_db_field")) {
+    if (@typeInfo(VT) == .@"struct" and (@hasDecl(VT, "is_db_field") or @hasDecl(VT, "is_validated_field"))) {
         return unwrapValue(val.value);
     }
-    if (@typeInfo(VT) == .@"struct" and @hasDecl(VT, "is_validated_field")) return val.value;
+    if (@typeInfo(VT) == .int) return @as(PgWireInt(VT), val);
     return val;
 }
 
@@ -292,7 +306,7 @@ pub fn Model(comptime T: type) type {
 
         /// SELECT by primary key `id`.
         pub fn findById(pool: *pg.Pool, allocator: std.mem.Allocator, id: anytype) !?T {
-            var row = (try pool.rowOpts(select_by_id_sql, .{unwrapParam(id)}, .{ .allocator = allocator })) orelse return null;
+            var row = (try pool.rowOpts(select_by_id_sql, .{unwrapValue(id)}, .{ .allocator = allocator })) orelse return null;
             defer row.deinit() catch {};
             return try hydrate(row, allocator);
         }
@@ -300,7 +314,7 @@ pub fn Model(comptime T: type) type {
         /// Comptime-checked single-column lookup (e.g. `Model(User).findBy(db, ctx.arena, .email, "a@b.com")`).
         pub fn findBy(pool: *pg.Pool, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
             const query_sql = comptime findBySql(col);
-            var row = (try pool.rowOpts(query_sql, .{unwrapParam(value)}, .{ .allocator = allocator })) orelse return null;
+            var row = (try pool.rowOpts(query_sql, .{unwrapValue(value)}, .{ .allocator = allocator })) orelse return null;
             defer row.deinit() catch {};
             return try hydrate(row, allocator);
         }
@@ -319,7 +333,7 @@ pub fn Model(comptime T: type) type {
 
         /// DELETE by primary key `id`.
         pub fn deleteById(pool: *pg.Pool, id: anytype) !bool {
-            const affected = (try pool.exec(delete_by_id_sql, .{unwrapParam(id)})) orelse 0;
+            const affected = (try pool.exec(delete_by_id_sql, .{unwrapValue(id)})) orelse 0;
             return affected > 0;
         }
 
@@ -346,7 +360,7 @@ pub fn Model(comptime T: type) type {
             }
 
             const query_sql = "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1";
-            var result = try pool.queryOpts(query_sql, .{unwrapParam(parent_id)}, .{ .allocator = allocator });
+            var result = try pool.queryOpts(query_sql, .{unwrapValue(parent_id)}, .{ .allocator = allocator });
             defer result.deinit();
 
             var list: std.ArrayList(Child) = .empty;
@@ -381,43 +395,18 @@ pub fn Model(comptime T: type) type {
             return hydrateStruct(T, row, allocator);
         }
 
-        fn UnwrappedType(comptime FT: type) type {
-            if (@typeInfo(FT) == .optional) {
-                return ?UnwrappedType(@typeInfo(FT).optional.child);
-            }
-            if (FT == Uuid) return []const u8;
-            if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_db_field")) {
-                return UnwrappedType(FT.ValueType);
-            }
-            if (@typeInfo(FT) == .@"struct" and @hasDecl(FT, "is_validated_field")) return []const u8;
-            return FT;
-        }
-
-        fn unwrapParam(val: anytype) UnwrappedType(@TypeOf(val)) {
-            const VT = @TypeOf(val);
-            if (@typeInfo(VT) == .optional) {
-                return if (val) |v| unwrapParam(v) else null;
-            }
-            if (VT == Uuid) return &val.bytes;
-            if (@typeInfo(VT) == .@"struct" and @hasDecl(VT, "is_db_field")) {
-                return unwrapParam(val.value);
-            }
-            if (@typeInfo(VT) == .@"struct" and @hasDecl(VT, "is_validated_field")) return val.value;
-            return val;
-        }
-
         fn structToTuple(item: T) std.meta.Tuple(&blk: {
             var types: [fields.len]type = undefined;
-            for (fields, 0..) |f, i| types[i] = UnwrappedType(f.type);
+            for (fields, 0..) |f, i| types[i] = UnwrappedParamType(f.type);
             break :blk types;
         }) {
             var out: std.meta.Tuple(&blk: {
                 var types: [fields.len]type = undefined;
-                for (fields, 0..) |f, i| types[i] = UnwrappedType(f.type);
+                for (fields, 0..) |f, i| types[i] = UnwrappedParamType(f.type);
                 break :blk types;
             }) = undefined;
             inline for (fields, 0..) |f, i| {
-                out[i] = unwrapParam(@field(item, f.name));
+                out[i] = unwrapValue(@field(item, f.name));
             }
             return out;
         }
@@ -425,21 +414,21 @@ pub fn Model(comptime T: type) type {
         fn patchWithIdTuple(patch: anytype, id: anytype) std.meta.Tuple(&blk: {
             const p_fields = @typeInfo(@TypeOf(patch)).@"struct".fields;
             var types: [p_fields.len + 1]type = undefined;
-            for (p_fields, 0..) |pf, i| types[i] = UnwrappedType(pf.type);
-            types[p_fields.len] = UnwrappedType(@TypeOf(id));
+            for (p_fields, 0..) |pf, i| types[i] = UnwrappedParamType(pf.type);
+            types[p_fields.len] = UnwrappedParamType(@TypeOf(id));
             break :blk types;
         }) {
             const p_fields = @typeInfo(@TypeOf(patch)).@"struct".fields;
             var out: std.meta.Tuple(&blk: {
                 var types: [p_fields.len + 1]type = undefined;
-                for (p_fields, 0..) |pf, i| types[i] = UnwrappedType(pf.type);
-                types[p_fields.len] = UnwrappedType(@TypeOf(id));
+                for (p_fields, 0..) |pf, i| types[i] = UnwrappedParamType(pf.type);
+                types[p_fields.len] = UnwrappedParamType(@TypeOf(id));
                 break :blk types;
             }) = undefined;
             inline for (p_fields, 0..) |pf, i| {
-                out[i] = unwrapParam(@field(patch, pf.name));
+                out[i] = unwrapValue(@field(patch, pf.name));
             }
-            out[p_fields.len] = unwrapParam(id);
+            out[p_fields.len] = unwrapValue(id);
             return out;
         }
     };

@@ -171,3 +171,50 @@ test "Blueprint generates ALTER TABLE ADD COLUMN and CREATE INDEX SQL" {
         idx_sql,
     );
 }
+
+test "Arbitrary bit-width integers (u6, u8, u16, u32) and shared model/request validation" {
+    const v = korent.validation;
+
+    const SensorReading = struct {
+        pub const table_name = "sensor_readings";
+
+        id: m.UuidField(.{ .primary_key = true }),
+        email: m.EmailField(.{ .unique = true }),
+        level: m.IntField(u6, .{ .min = 1, .max = 50, .default = 5 }),
+        retries: u8,
+        port: v.IntField(u16, .{ .min = 1024, .max = 65535 }),
+        total_events: u32,
+    };
+
+    const expected_sql =
+        \\CREATE TABLE IF NOT EXISTS sensor_readings (
+        \\    id UUID PRIMARY KEY,
+        \\    email VARCHAR(255) NOT NULL UNIQUE,
+        \\    level SMALLINT NOT NULL DEFAULT 5,
+        \\    retries SMALLINT NOT NULL,
+        \\    port INTEGER NOT NULL,
+        \\    total_events BIGINT NOT NULL
+        \\);
+    ;
+    try std.testing.expectEqualStrings(expected_sql, m.createTableSql(SensorReading));
+
+    // Reuse the model directly as a request DTO via Omit() with zero duplicated validation rules
+    const CreateReading = korent.Omit(SensorReading, &.{.id});
+    const bad = CreateReading{
+        .email = .{ .value = "bad email@test.com" },
+        .level = .{ .value = 60 },
+        .retries = 3,
+        .port = .{ .value = 80 },
+        .total_events = 1000,
+    };
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var errors: std.ArrayList(v.FieldError) = .empty;
+    try v.validateStruct(arena_state.allocator(), bad, "", &errors);
+
+    try std.testing.expectEqual(@as(usize, 3), errors.items.len);
+    try std.testing.expectEqualStrings("email", errors.items[0].field);
+    try std.testing.expectEqualStrings("level", errors.items[1].field);
+    try std.testing.expectEqualStrings("port", errors.items[2].field);
+}

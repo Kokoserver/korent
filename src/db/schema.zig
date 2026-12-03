@@ -4,6 +4,7 @@
 const std = @import("std");
 const pg = @import("pg");
 const Uuid = @import("../types/uuid.zig").Uuid;
+const validation = @import("../validation/fields.zig");
 
 pub const OnDelete = enum {
     cascade,
@@ -52,11 +53,23 @@ pub fn UuidField(comptime opts: UuidFieldOpts) type {
 pub const CharFieldOpts = struct {
     min_len: usize = 0,
     max_len: u16 = 255,
+    not_blank: bool = false,
+    alphanumeric: bool = false,
+    prefix: ?[]const u8 = null,
+    suffix: ?[]const u8 = null,
     unique: bool = false,
     default: ?[]const u8 = null,
 };
 
 pub fn CharField(comptime opts: CharFieldOpts) type {
+    const Validator = validation.StringField(.{
+        .min_len = opts.min_len,
+        .max_len = opts.max_len,
+        .not_blank = opts.not_blank,
+        .alphanumeric = opts.alphanumeric,
+        .prefix = opts.prefix,
+        .suffix = opts.suffix,
+    });
     return struct {
         pub const is_db_field = true;
         pub const is_validated_field = true;
@@ -67,14 +80,13 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
         pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
         pub const min_len: usize = opts.min_len;
         pub const max_len: usize = opts.max_len;
+        pub const openapi_type: []const u8 = "string";
         pub const openapi_format: ?[]const u8 = null;
 
         value: []const u8,
 
         pub fn validate(self: @This()) ?[]const u8 {
-            if (self.value.len < opts.min_len) return "String is too short";
-            if (self.value.len > opts.max_len) return "String is too long";
-            return null;
+            return (Validator{ .value = self.value }).validate();
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
@@ -101,16 +113,13 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
         pub const is_primary: bool = false;
         pub const is_unique: bool = opts.unique;
         pub const default_sql: ?[]const u8 = null;
+        pub const openapi_type: []const u8 = "string";
         pub const openapi_format: ?[]const u8 = "email";
 
         value: []const u8,
 
         pub fn validate(self: @This()) ?[]const u8 {
-            const at = std.mem.indexOfScalar(u8, self.value, '@') orelse return "Invalid email address";
-            if (at == 0 or std.mem.indexOfScalarPos(u8, self.value, at + 1, '.') == null) {
-                return "Invalid email address";
-            }
-            return null;
+            return (validation.EmailField{ .value = self.value }).validate();
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
@@ -175,25 +184,39 @@ pub fn BoolField(comptime opts: BoolFieldOpts) type {
     };
 }
 
-pub const IntFieldOpts = struct {
-    primary_key: bool = false,
-    unique: bool = false,
-    default: ?i64 = null,
-};
+pub fn IntFieldOpts(comptime T: type) type {
+    return struct {
+        min: T = std.math.minInt(T),
+        max: T = std.math.maxInt(T),
+        primary_key: bool = false,
+        unique: bool = false,
+        default: ?T = null,
+    };
+}
 
-pub fn IntField(comptime opts: IntFieldOpts) type {
+/// Typed integer model field supporting arbitrary Zig bit-widths (`u6`, `u8`, `i16`, `u16`, `i32`, `i64`).
+/// Maps automatically to PostgreSQL `SMALLINT`, `INTEGER`, or `BIGINT` and delegates bounds validation.
+pub fn IntField(comptime T: type, comptime opts: IntFieldOpts(T)) type {
+    const Validator = validation.IntField(T, .{ .min = opts.min, .max = opts.max });
     return struct {
         pub const is_db_field = true;
-        pub const ValueType = i32;
-        pub const sql_type: []const u8 = "INTEGER";
+        pub const is_validated_field = true;
+        pub const ValueType = T;
+        pub const sql_type: []const u8 = pgIntSqlType(T);
         pub const is_primary: bool = opts.primary_key;
         pub const is_unique: bool = opts.unique;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
+        pub const openapi_type: []const u8 = "integer";
+        pub const openapi_format: ?[]const u8 = null;
 
-        value: i32,
+        value: T,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (Validator{ .value = self.value }).validate();
+        }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            return .{ .value = try std.json.innerParse(i32, allocator, source, options) };
+            return .{ .value = try std.json.innerParse(T, allocator, source, options) };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
@@ -308,12 +331,29 @@ pub fn createTableSql(comptime T: type) []const u8 {
     };
 }
 
+fn pgIntSqlType(comptime T: type) []const u8 {
+    const info = @typeInfo(T).int;
+    if (info.signedness == .signed) {
+        if (info.bits <= 16) return "SMALLINT";
+        if (info.bits <= 32) return "INTEGER";
+        if (info.bits <= 64) return "BIGINT";
+    } else {
+        if (info.bits <= 15) return "SMALLINT";
+        if (info.bits <= 31) return "INTEGER";
+        if (info.bits <= 63) return "BIGINT";
+    }
+    @compileError("Integer type too wide for PostgreSQL BIGINT: " ++ @typeName(T));
+}
+
 fn inferSqlType(comptime T: type) []const u8 {
     if (@typeInfo(T) == .@"struct" and @hasDecl(T, "is_db_field")) {
         return T.sql_type;
     }
     if (T == Uuid) return "UUID";
     if (@typeInfo(T) == .@"struct" and @hasDecl(T, "is_validated_field")) {
+        if (@hasDecl(T, "ValueType") and T.ValueType != []const u8) {
+            return inferSqlType(T.ValueType);
+        }
         if (@hasDecl(T, "max_len") and T.max_len < std.math.maxInt(usize)) {
             return std.fmt.comptimePrint("VARCHAR({d})", .{T.max_len});
         }
@@ -322,7 +362,7 @@ fn inferSqlType(comptime T: type) []const u8 {
     if (T == []const u8 or T == []u8) return "TEXT";
     if (T == bool) return "BOOLEAN";
     return switch (@typeInfo(T)) {
-        .int => |info| if (info.bits <= 32) "INTEGER" else "BIGINT",
+        .int => pgIntSqlType(T),
         .float => "DOUBLE PRECISION",
         else => "TEXT",
     };

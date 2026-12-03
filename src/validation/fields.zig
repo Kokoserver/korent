@@ -25,6 +25,7 @@ pub const StringOpts = struct {
 pub fn StringField(comptime opts: StringOpts) type {
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = []const u8;
         pub const min_len: usize = opts.min_len;
         pub const max_len: usize = opts.max_len;
         pub const openapi_type: []const u8 = "string";
@@ -64,6 +65,8 @@ pub fn StringField(comptime opts: StringOpts) type {
 
 pub const EmailField = struct {
     pub const is_validated_field = true;
+    pub const ValueType = []const u8;
+    pub const max_len: usize = 254;
     pub const openapi_type: []const u8 = "string";
     pub const openapi_format: ?[]const u8 = "email";
     value: []const u8,
@@ -93,6 +96,7 @@ pub const EmailField = struct {
 
 pub const UrlField = struct {
     pub const is_validated_field = true;
+    pub const ValueType = []const u8;
     pub const openapi_type: []const u8 = "string";
     pub const openapi_format: ?[]const u8 = "uri";
     value: []const u8,
@@ -130,6 +134,7 @@ pub const SlugOpts = struct {
 pub fn SlugField(comptime opts: SlugOpts) type {
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = []const u8;
         pub const min_len: usize = opts.min_len;
         pub const max_len: usize = opts.max_len;
         pub const openapi_type: []const u8 = "string";
@@ -172,6 +177,7 @@ pub const PasswordOpts = struct {
 pub fn PasswordField(comptime opts: PasswordOpts) type {
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = []const u8;
         pub const min_len: usize = opts.min_len;
         pub const max_len: usize = opts.max_len;
         pub const openapi_type: []const u8 = "string";
@@ -211,6 +217,8 @@ pub fn PasswordField(comptime opts: PasswordOpts) type {
 
 pub const PhoneField = struct {
     pub const is_validated_field = true;
+    pub const ValueType = []const u8;
+    pub const max_len: usize = 20;
     pub const openapi_type: []const u8 = "string";
     pub const openapi_format: ?[]const u8 = null;
     value: []const u8,
@@ -244,6 +252,8 @@ pub const PhoneField = struct {
 
 pub const DateField = struct {
     pub const is_validated_field = true;
+    pub const ValueType = []const u8;
+    pub const max_len: usize = 10;
     pub const openapi_type: []const u8 = "string";
     pub const openapi_format: ?[]const u8 = "date";
     value: []const u8,
@@ -275,6 +285,7 @@ pub const DateField = struct {
 pub fn ChoiceField(comptime choices: []const []const u8) type {
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = []const u8;
         pub const openapi_type: []const u8 = "string";
         pub const openapi_format: ?[]const u8 = null;
         pub const allowed_choices = choices;
@@ -310,8 +321,10 @@ pub fn IntOpts(comptime T: type) type {
 }
 
 pub fn IntField(comptime T: type, comptime opts: IntOpts(T)) type {
+    if (@typeInfo(T) != .int) @compileError("IntField requires an integer type (e.g. u6, u8, i32, i64), got " ++ @typeName(T));
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = T;
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
         value: T,
@@ -341,8 +354,10 @@ pub fn FloatOpts(comptime T: type) type {
 }
 
 pub fn FloatField(comptime T: type, comptime opts: FloatOpts(T)) type {
+    if (@typeInfo(T) != .float) @compileError("FloatField requires a float type (e.g. f32, f64), got " ++ @typeName(T));
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = T;
         pub const openapi_type: []const u8 = "number";
         pub const openapi_format: ?[]const u8 = null;
         value: T,
