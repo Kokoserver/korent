@@ -180,9 +180,9 @@ test "Arbitrary bit-width integers (u6, u8, u16, u32) and shared model/request v
 
         id: m.UuidField(.{ .primary_key = true }),
         email: m.EmailField(.{ .unique = true }),
-        level: m.IntField(u6, .{ .min = 1, .max = 50, .default = 5 }),
+        level: m.IntField(.{ .min = 1, .max = 50, .default = 5, .type = u6 }),
         retries: u8,
-        port: v.IntField(u16, .{ .min = 1024, .max = 65535 }),
+        port: v.IntField(.{ .min = 1024, .max = 65535, .type = u16 }),
         total_events: u32,
     };
 

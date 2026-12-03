@@ -184,28 +184,37 @@ pub fn BoolField(comptime opts: BoolFieldOpts) type {
     };
 }
 
-pub fn IntFieldOpts(comptime T: type) type {
-    return struct {
-        min: T = std.math.minInt(T),
-        max: T = std.math.maxInt(T),
-        primary_key: bool = false,
-        unique: bool = false,
-        default: ?T = null,
-    };
-}
+/// Typed integer model field. Defaults to `i32` (`INTEGER`); pass `.type = u6` (or any Zig int) to optimize.
+/// Example: `IntField(.{ .default = 0 })` or `IntField(.{ .min = 1, .max = 50, .default = 5, .type = u6 })`.
+pub fn IntField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
+        if (!std.mem.eql(u8, f.name, "min") and
+            !std.mem.eql(u8, f.name, "max") and
+            !std.mem.eql(u8, f.name, "primary_key") and
+            !std.mem.eql(u8, f.name, "unique") and
+            !std.mem.eql(u8, f.name, "default") and
+            !std.mem.eql(u8, f.name, "type"))
+        {
+            @compileError("Unknown models.IntField option: '" ++ f.name ++ "'");
+        }
+    }
+    const T: type = if (@hasField(OptsT, "type")) opts.type else i32;
+    const min_bound: T = if (@hasField(OptsT, "min")) opts.min else std.math.minInt(T);
+    const max_bound: T = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(T);
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const default_val: ?T = if (@hasField(OptsT, "default")) opts.default else null;
 
-/// Typed integer model field supporting arbitrary Zig bit-widths (`u6`, `u8`, `i16`, `u16`, `i32`, `i64`).
-/// Maps automatically to PostgreSQL `SMALLINT`, `INTEGER`, or `BIGINT` and delegates bounds validation.
-pub fn IntField(comptime T: type, comptime opts: IntFieldOpts(T)) type {
-    const Validator = validation.IntField(T, .{ .min = opts.min, .max = opts.max });
+    const Validator = validation.IntField(.{ .min = min_bound, .max = max_bound, .type = T });
     return struct {
         pub const is_db_field = true;
         pub const is_validated_field = true;
         pub const ValueType = T;
         pub const sql_type: []const u8 = pgIntSqlType(T);
-        pub const is_primary: bool = opts.primary_key;
-        pub const is_unique: bool = opts.unique;
-        pub const default_sql: ?[]const u8 = if (opts.default) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
+        pub const is_primary: bool = primary_key_val;
+        pub const is_unique: bool = unique_val;
+        pub const default_sql: ?[]const u8 = if (default_val) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
 

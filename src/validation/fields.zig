@@ -313,15 +313,20 @@ pub fn ChoiceField(comptime choices: []const []const u8) type {
 // Numeric Validators
 // ============================================================================
 
-pub fn IntOpts(comptime T: type) type {
-    return struct {
-        min: T = std.math.minInt(T),
-        max: T = std.math.maxInt(T),
-    };
-}
+/// Bounded integer validator. Defaults to `i64` for ergonomics; pass `.type = u6` (or any Zig int) to optimize.
+/// Example: `IntField(.{ .min = 18, .max = 120 })` or `IntField(.{ .min = 1, .max = 50, .type = u6 })`.
+pub fn IntField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
+        if (!std.mem.eql(u8, f.name, "min") and !std.mem.eql(u8, f.name, "max") and !std.mem.eql(u8, f.name, "type")) {
+            @compileError("Unknown IntField option: '" ++ f.name ++ "' (expected min, max, or type)");
+        }
+    }
+    const T: type = if (@hasField(OptsT, "type")) opts.type else i64;
+    if (@typeInfo(T) != .int) @compileError("IntField .type must be an integer type (e.g. u6, u8, i32, i64), got " ++ @typeName(T));
+    const min_bound: T = if (@hasField(OptsT, "min")) opts.min else std.math.minInt(T);
+    const max_bound: T = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(T);
 
-pub fn IntField(comptime T: type, comptime opts: IntOpts(T)) type {
-    if (@typeInfo(T) != .int) @compileError("IntField requires an integer type (e.g. u6, u8, i32, i64), got " ++ @typeName(T));
     return struct {
         pub const is_validated_field = true;
         pub const ValueType = T;
@@ -330,8 +335,8 @@ pub fn IntField(comptime T: type, comptime opts: IntOpts(T)) type {
         value: T,
 
         pub fn validate(self: @This()) ?[]const u8 {
-            if (self.value < opts.min) return "Number is below minimum";
-            if (self.value > opts.max) return "Number exceeds maximum";
+            if (self.value < min_bound) return "Number is below minimum";
+            if (self.value > max_bound) return "Number exceeds maximum";
             return null;
         }
 
@@ -346,15 +351,20 @@ pub fn IntField(comptime T: type, comptime opts: IntOpts(T)) type {
     };
 }
 
-pub fn FloatOpts(comptime T: type) type {
-    return struct {
-        min: ?T = null,
-        max: ?T = null,
-    };
-}
+/// Bounded floating-point validator. Defaults to `f64`; pass `.type = f32` to optimize.
+/// Example: `FloatField(.{ .min = 0.0, .max = 100.0 })` or `FloatField(.{ .min = 0.0, .type = f32 })`.
+pub fn FloatField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
+        if (!std.mem.eql(u8, f.name, "min") and !std.mem.eql(u8, f.name, "max") and !std.mem.eql(u8, f.name, "type")) {
+            @compileError("Unknown FloatField option: '" ++ f.name ++ "' (expected min, max, or type)");
+        }
+    }
+    const T: type = if (@hasField(OptsT, "type")) opts.type else f64;
+    if (@typeInfo(T) != .float) @compileError("FloatField .type must be a float type (e.g. f32, f64), got " ++ @typeName(T));
+    const min_bound: ?T = if (@hasField(OptsT, "min")) opts.min else null;
+    const max_bound: ?T = if (@hasField(OptsT, "max")) opts.max else null;
 
-pub fn FloatField(comptime T: type, comptime opts: FloatOpts(T)) type {
-    if (@typeInfo(T) != .float) @compileError("FloatField requires a float type (e.g. f32, f64), got " ++ @typeName(T));
     return struct {
         pub const is_validated_field = true;
         pub const ValueType = T;
@@ -364,8 +374,8 @@ pub fn FloatField(comptime T: type, comptime opts: FloatOpts(T)) type {
 
         pub fn validate(self: @This()) ?[]const u8 {
             if (std.math.isNan(self.value) or std.math.isInf(self.value)) return "Must be a finite number";
-            if (opts.min) |lo| if (self.value < lo) return "Number is below minimum";
-            if (opts.max) |hi| if (self.value > hi) return "Number exceeds maximum";
+            if (min_bound) |lo| if (self.value < lo) return "Number is below minimum";
+            if (max_bound) |hi| if (self.value > hi) return "Number exceeds maximum";
             return null;
         }
 

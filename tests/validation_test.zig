@@ -17,8 +17,8 @@ test "extended validators check strings, urls, slugs, passwords, dates, choices,
         phone: ?v.PhoneField = null,
         birth_date: v.DateField,
         role: v.ChoiceField(&.{ "admin", "member" }),
-        age: v.IntField(u8, .{ .min = 18, .max = 120 }),
-        score: v.FloatField(f64, .{ .min = 0.0, .max = 100.0 }),
+        age: v.IntField(.{ .min = 18, .max = 120 }),
+        score: v.FloatField(.{ .min = 0.0, .max = 100.0 }),
         tags: []const Tag,
     };
 
