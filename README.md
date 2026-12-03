@@ -15,7 +15,7 @@ Batteries-included, compile-time-typed web framework for Zig 0.16.0.
 ## Install
 
 ```bash
-zig fetch --save "git+https://github.com/<your-username>/korent#v0.1.0"
+zig fetch --save "git+https://github.com/kokoserver/korent#v0.2.0"
 ```
 
 In your `build.zig`:
