@@ -7,7 +7,7 @@ const m = korent.models;
 
 const User = struct {
     pub const table_name = "users";
-    pub const hidden = &.{"password_hash"}; // omitted automatically in ctx.ok/created
+    pub const hidden = &.{"password_hash"}; // response serialization only; ORM queries still load this field
 
     id: m.UuidField(.{ .primary_key = true }),
     username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
@@ -38,7 +38,8 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 ## CRUD, Projections, Relationships & Pagination
 
 ```zig
-// Exclude sensitive columns at SQL level
+// `hidden` only redacts Context JSON responses. Use `exclude` when the query
+// itself should omit a column; without it, the full model remains available.
 const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id);
 
 // Explicit relationship loading
