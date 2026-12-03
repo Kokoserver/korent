@@ -222,25 +222,31 @@ test "Arbitrary bit-width integers (u6, u8, u16, u32) and shared model/request v
 test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites placeholders" {
     const MockSqlite = struct {
         last_sql: []const u8 = "",
+        last_sql_buf: [512]u8 = undefined,
         last_param_count: usize = 0,
         next_row: ?[]const korent.DbValue = null,
 
+        fn recordSql(self: *@This(), sql: []const u8) void {
+            @memcpy(self.last_sql_buf[0..sql.len], sql);
+            self.last_sql = self.last_sql_buf[0..sql.len];
+        }
+
         fn exec(ptr: *anyopaque, sql: []const u8, params: []const korent.DbValue) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ptr));
-            self.last_sql = sql;
+            self.recordSql(sql);
             self.last_param_count = params.len;
             return 1;
         }
         fn queryOne(ptr: *anyopaque, _: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror!?korent.DbRow {
             const self: *@This() = @ptrCast(@alignCast(ptr));
-            self.last_sql = sql;
+            self.recordSql(sql);
             self.last_param_count = params.len;
             if (self.next_row) |vals| return .{ .values = vals };
             return null;
         }
         fn queryAll(ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror![]korent.DbRow {
             const self: *@This() = @ptrCast(@alignCast(ptr));
-            self.last_sql = sql;
+            self.recordSql(sql);
             self.last_param_count = params.len;
             return try allocator.alloc(korent.DbRow, 0);
         }
@@ -300,4 +306,41 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     const deleted = try korent.Model(Item).deleteById(db, @as(i64, 42));
     try std.testing.expect(deleted);
     try std.testing.expectEqualStrings("DELETE FROM items WHERE id = ?", mock.last_sql);
+
+    const User = struct {
+        pub const table_name = "users";
+        id: korent.Uuid,
+        name: []const u8,
+    };
+    const Post = struct {
+        pub const table_name = "posts";
+        id: korent.Uuid,
+        user_id: m.ForeignKey(User, .{}),
+        title: []const u8,
+    };
+    const Relations = korent.ModelRegistry(.{ User, Post });
+    const request_db = korent.RequestDatabase{ .database = db, .allocator = alloc };
+    const user = User{ .id = std.mem.zeroes(korent.Uuid), .name = "Ada" };
+
+    const posts = try Relations.Model(User).loadWithOptions(
+        "posts",
+        request_db,
+        user,
+        .{ .limit = 10, .offset = 20 },
+    );
+    try std.testing.expectEqual(@as(usize, 0), posts.len);
+    try std.testing.expectEqualStrings(
+        "SELECT id, user_id, title FROM posts WHERE user_id = ? LIMIT 10 OFFSET 20",
+        mock.last_sql,
+    );
+
+    mock.next_row = null;
+    const post = Post{
+        .id = std.mem.zeroes(korent.Uuid),
+        .user_id = .{ .value = user.id },
+        .title = "Relations",
+    };
+    const author = try Relations.Model(Post).load("user", request_db, post);
+    try std.testing.expect(author == null);
+    try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id = ? LIMIT 1", mock.last_sql);
 }

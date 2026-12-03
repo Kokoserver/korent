@@ -41,8 +41,19 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 // Exclude sensitive columns at SQL level
 const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id);
 
-// Comptime-verified relationships
-const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
+// Explicit relationship loading
+const explicit_posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
+
+// Discover relations by ForeignKey metadata and the registered model tuple.
+const Relations = korent.ModelRegistry(.{ User, Post });
+const posts = try Relations.Model(User).loadWithOptions(
+    "posts",
+    ctx.db,
+    user,
+    .{ .limit = 10, .offset = 20 },
+);
+const author = try Relations.Model(Post).load("user", ctx.db, post);
+// `posts` and `author` are returned separately; they are not attached to `user` or `post`.
 
 // Paginated query
 const query = try korent.Query(Post).fromDatabase(ctx.db);
