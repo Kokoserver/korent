@@ -44,9 +44,105 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         try jq.runWorker(allocator, cfg.worker_queue, handler);
     } else if (std.mem.eql(u8, cmd, "routes")) {
         printRoutes("", cfg.routes);
+    } else if (std.mem.eql(u8, cmd, "new")) {
+        const app_name = args.next() orelse {
+            std.debug.print("Usage: korent new <app-name>\n", .{});
+            return;
+        };
+        try scaffoldApp(io, allocator, app_name);
     } else {
-        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes]\n", .{});
+        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | new <name>]\n", .{});
     }
+}
+
+/// Scaffolds a new Korent application directory with `build.zig`, `.env.example`, `.gitignore`, and `src/main.zig`.
+pub fn scaffoldApp(io: std.Io, allocator: std.mem.Allocator, app_name: []const u8) !void {
+    // Step 1: Validate app_name is a safe directory/identifier name.
+    if (app_name.len == 0 or app_name.len > 64) return error.InvalidAppName;
+    for (app_name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidAppName;
+    }
+
+    // Step 2: Create project and src/ directories.
+    const src_dir = try std.fs.path.join(allocator, &.{ app_name, "src" });
+    defer allocator.free(src_dir);
+    try std.Io.Dir.cwd().createDirPath(io, src_dir);
+
+    // Step 3: Write starter files.
+    const build_zig_path = try std.fs.path.join(allocator, &.{ app_name, "build.zig" });
+    defer allocator.free(build_zig_path);
+    const build_zig = try std.fmt.allocPrint(
+        allocator,
+        \\const std = @import("std");
+        \\
+        \\pub fn build(b: *std.Build) void {{
+        \\    const target = b.standardTargetOptions(.{{}});
+        \\    const optimize = b.standardOptimizeOption(.{{}});
+        \\
+        \\    const korent_dep = b.dependency("korent", .{{
+        \\        .target = target,
+        \\        .optimize = optimize,
+        \\    }});
+        \\
+        \\    const exe = b.addExecutable(.{{
+        \\        .name = "{s}",
+        \\        .root_module = b.createModule(.{{
+        \\            .root_source_file = b.path("src/main.zig"),
+        \\            .target = target,
+        \\            .optimize = optimize,
+        \\            .imports = &.{{
+        \\                .{{ .name = "korent", .module = korent_dep.module("korent") }},
+        \\            }},
+        \\        }}),
+        \\    }});
+        \\    b.installArtifact(exe);
+        \\
+        \\    const run_cmd = b.addRunArtifact(exe);
+        \\    run_cmd.step.dependOn(b.getInstallStep());
+        \\    if (b.args) |a| run_cmd.addArgs(a);
+        \\    b.step("run", "Run {s}").dependOn(&run_cmd.step);
+        \\}}
+        \\
+    ,
+        .{ app_name, app_name },
+    );
+    defer allocator.free(build_zig);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = build_zig_path, .data = build_zig });
+
+    const main_path = try std.fs.path.join(allocator, &.{ app_name, "src", "main.zig" });
+    defer allocator.free(main_path);
+    const main_zig =
+        \\const std = @import("std");
+        \\const korent = @import("korent");
+        \\
+        \\fn hello(ctx: *korent.Context) !void {
+        \\    try ctx.ok(.{ .message = "Hello from Korent!" });
+        \\}
+        \\
+        \\pub fn main(init: std.process.Init) !void {
+        \\    var env = try korent.Env.load(init, ".env");
+        \\    defer env.deinit();
+        \\
+        \\    var app = korent.Korent(.{
+        \\        .port = env.getInt(u16, "PORT", 8080),
+        \\        .cors = korent.Cors(.{}),
+        \\        .docs = korent.Docs(.{ .title = "My Korent API" }),
+        \\        .routes = &.{
+        \\            korent.Get("/", hello),
+        \\        },
+        \\    });
+        \\    defer app.deinit();
+        \\    try app.run(init);
+        \\}
+        \\
+    ;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = main_path, .data = main_zig });
+
+    const env_path = try std.fs.path.join(allocator, &.{ app_name, ".env.example" });
+    defer allocator.free(env_path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = env_path, .data = "PORT=8080\nJWT_SECRET=change-me\n" });
+
+    std.debug.print("Scaffolded Korent app in ./{s}/\n", .{app_name});
 }
 
 fn printRoutes(prefix: []const u8, routes: []const router_mod.Route) void {

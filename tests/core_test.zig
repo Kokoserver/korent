@@ -314,3 +314,8 @@ test "Guard and global middleware short-circuit unauthorized requests and pass v
     defer allocator.free(g_denied.body);
     try std.testing.expectEqual(korent.status.FORBIDDEN, g_denied.status);
 }
+
+test "cli.scaffoldApp rejects unsafe app names" {
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(std.testing.io, std.testing.allocator, "../evil"));
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(std.testing.io, std.testing.allocator, ""));
+}
