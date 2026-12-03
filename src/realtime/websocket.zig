@@ -1,3 +1,6 @@
+//! Realtime WebSocket room `Hub` and `http.zig` `WebsocketHandler` (`Client`).
+//! Tracks room membership behind `std.Io.Mutex` and broadcasts messages to room subscribers.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const ws = httpz.websocket;

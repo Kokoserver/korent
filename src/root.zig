@@ -1,9 +1,14 @@
+//! Public entrypoint for the Korent web framework.
+//! Re-exports all configuration builders, routing extractors, ORM primitives,
+//! auth helpers, storage backends, job queues, and testing utilities.
+
 const std = @import("std");
 const config = @import("core/config.zig");
 const cli = @import("core/cli.zig");
 const router = @import("core/router.zig");
 const context = @import("core/context.zig");
 
+/// Application configuration types and declarative builder functions.
 pub const Config = config.Config;
 pub const Docs = config.Docs;
 pub const Auth = config.Auth;
@@ -14,9 +19,12 @@ pub const Redis = config.Redis;
 pub const Cors = config.Cors;
 pub const RateLimit = config.RateLimit;
 
+/// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;
 pub const status = @import("core/status.zig");
 pub const wrapPublic = context.wrapPublic;
+
+/// Route constructors and comptime request extractors.
 pub const Route = router.Route;
 pub const Body = router.Body;
 pub const QueryParams = router.QueryParams;
@@ -33,13 +41,17 @@ pub const static = @import("core/static.zig");
 pub const jsonLogFn = @import("core/logger.zig").jsonLogFn;
 pub const logger = @import("core/logger.zig");
 
+/// Built-in value types and comptime validation fields.
 pub const Dict = @import("types/dict.zig").Dict;
 pub const Uuid = @import("types/uuid.zig").Uuid;
 pub const validation = @import("validation/fields.zig");
 
+/// Authentication (HS256 JWT and Argon2id password hashing) and OpenAPI docs.
 pub const jwt = @import("auth/jwt.zig");
 pub const password = @import("auth/password.zig");
 pub const openapi = @import("docs/openapi.zig");
+
+/// Database pool, comptime ORM, query builder, schema builder, and migrations.
 pub const Model = @import("db/model.zig").Model;
 pub const Omit = @import("db/model.zig").Omit;
 pub const Pick = @import("db/model.zig").Pick;
@@ -54,6 +66,8 @@ pub const migrate = @import("db/migrate.zig");
 pub const Migration = migrate.Migration;
 pub const autoMigration = migrate.autoMigration;
 pub const db = @import("db/pool.zig");
+
+/// Storage backends, Redis background jobs, WebSockets, environment, and testing.
 pub const Storage = @import("storage/storage.zig").Storage;
 pub const LocalBackend = @import("storage/local.zig").LocalBackend;
 pub const S3Backend = @import("storage/s3.zig").S3Backend;
@@ -65,16 +79,20 @@ pub const Env = @import("core/env.zig").Env;
 pub const WsHub = @import("realtime/websocket.zig").Hub;
 pub const WsConn = @import("httpz").websocket.Conn;
 
+/// Top-level Korent application handle created by `Korent(cfg)`.
 pub const App = struct {
     cfg: Config,
 
+    /// Dispatches the CLI subcommand (`serve`, `worker`, `migrate`, `migrate:rollback`, `routes`).
     pub fn run(self: *App, init: std.process.Init) !void {
         try cli.dispatch(init, self.cfg);
     }
 
+    /// Releases any application-level resources.
     pub fn deinit(_: *App) void {}
 };
 
+/// Creates a new Korent application instance from a declarative `Config`.
 pub fn Korent(cfg: Config) App {
     return .{ .cfg = cfg };
 }

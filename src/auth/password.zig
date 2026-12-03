@@ -1,8 +1,11 @@
+//! Password hashing and verification using Argon2id (PHC string format).
+
 const std = @import("std");
 const argon2 = std.crypto.pwhash.argon2;
 
-/// Hash a plaintext password using Argon2id and return an owned PHC-formatted string.
+/// Hashes a plaintext password with Argon2id and returns an owned PHC-formatted string.
 pub fn hash(allocator: std.mem.Allocator, io: std.Io, password: []const u8) ![]u8 {
+    // Step 1: Compute the Argon2id PHC string into a stack buffer.
     var buf: [256]u8 = undefined;
     const encoded = try argon2.strHash(
         password,
@@ -15,10 +18,12 @@ pub fn hash(allocator: std.mem.Allocator, io: std.Io, password: []const u8) ![]u
         &buf,
         io,
     );
+
+    // Step 2: Duplicate onto the caller's allocator so the caller owns the result.
     return try allocator.dupe(u8, encoded);
 }
 
-/// Verify a plaintext password against a PHC-formatted Argon2 hash.
+/// Verifies a plaintext password against a stored PHC-formatted Argon2 hash.
 pub fn verify(allocator: std.mem.Allocator, io: std.Io, encoded_hash: []const u8, password: []const u8) bool {
     argon2.strVerify(
         encoded_hash,

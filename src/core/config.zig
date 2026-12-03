@@ -1,7 +1,11 @@
+//! Declarative configuration structs and helper constructors for `Korent(.{ ... })`.
+//! Each subsystem (Docs, Auth, Database, Storage, Redis, CORS, RateLimit) is opt-in.
+
 const std = @import("std");
 const router_mod = @import("router.zig");
 const Migration = @import("../db/migrate.zig").Migration;
 
+/// OpenAPI specification and interactive `/docs` UI configuration.
 pub const DocsConfig = struct {
     title: []const u8 = "Korent API",
     version: []const u8 = "0.1.0",
@@ -9,11 +13,13 @@ pub const DocsConfig = struct {
     openapi_path: []const u8 = "/openapi.json",
 };
 
+/// HS256 JWT authentication settings.
 pub const AuthConfig = struct {
     jwt_secret: []const u8,
     token_ttl_seconds: u64 = 3600,
 };
 
+/// PostgreSQL connection pool settings for `pg.zig`.
 pub const DatabaseConfig = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = 5432,
@@ -23,10 +29,12 @@ pub const DatabaseConfig = struct {
     pool_size: u16 = 10,
 };
 
+/// Local filesystem storage directory configuration.
 pub const LocalStorageConfig = struct {
     dir: []const u8 = "./uploads",
 };
 
+/// S3-compatible object storage configuration (AWS S3, Cloudflare R2, MinIO, Contabo).
 pub const S3Config = struct {
     bucket: []const u8,
     region: []const u8 = "auto",
@@ -35,17 +43,20 @@ pub const S3Config = struct {
     secret_key: []const u8,
 };
 
+/// Tagged union selecting either local disk or S3-compatible object storage.
 pub const StorageConfig = union(enum) {
     local: LocalStorageConfig,
     s3: S3Config,
 };
 
+/// Redis TCP connection settings used for caching, rate limiting, and background jobs.
 pub const RedisConfig = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = 6379,
     password: ?[]const u8 = null,
 };
 
+/// Cross-Origin Resource Sharing (CORS) response header settings.
 pub const CorsConfig = struct {
     allow_origin: []const u8 = "*",
     allow_methods: []const u8 = "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -53,13 +64,16 @@ pub const CorsConfig = struct {
     max_age: []const u8 = "86400",
 };
 
+/// Fixed-window Redis rate-limiting settings.
 pub const RateLimitConfig = struct {
     max_requests: u64 = 100,
     window_seconds: u64 = 60,
 };
 
+/// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
+/// Root configuration passed to `korent.Korent(.{ ... })`.
 pub const Config = struct {
     port: u16 = 8080,
     bind_all: bool = false,
@@ -77,27 +91,42 @@ pub const Config = struct {
     worker_handler: ?WorkerFn = null,
 };
 
+/// Helper constructor for `DocsConfig`.
 pub fn Docs(cfg: DocsConfig) DocsConfig {
     return cfg;
 }
+
+/// Helper constructor for `AuthConfig`.
 pub fn Auth(cfg: AuthConfig) AuthConfig {
     return cfg;
 }
+
+/// Helper constructor for `DatabaseConfig`.
 pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
     return cfg;
 }
+
+/// Helper constructor for local disk `StorageConfig`.
 pub fn LocalStorage(cfg: LocalStorageConfig) StorageConfig {
     return .{ .local = cfg };
 }
+
+/// Helper constructor for S3-compatible `StorageConfig`.
 pub fn S3(cfg: S3Config) StorageConfig {
     return .{ .s3 = cfg };
 }
+
+/// Helper constructor for `RedisConfig`.
 pub fn Redis(cfg: RedisConfig) RedisConfig {
     return cfg;
 }
+
+/// Helper constructor for `CorsConfig`.
 pub fn Cors(cfg: CorsConfig) CorsConfig {
     return cfg;
 }
+
+/// Helper constructor for `RateLimitConfig`.
 pub fn RateLimit(cfg: RateLimitConfig) RateLimitConfig {
     return cfg;
 }

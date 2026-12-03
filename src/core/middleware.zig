@@ -1,10 +1,15 @@
+//! Pre-handler HTTP middleware pipeline.
+//! Attaches `X-Request-ID`, default security headers, optional CORS preflight handling,
+//! and optional Redis-backed rate limiting before any route action runs.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const config = @import("config.zig");
 const redis = @import("../jobs/redis.zig");
 const Uuid = @import("../types/uuid.zig").Uuid;
 
-/// Returns `false` if the middleware already wrote a response (e.g. OPTIONS preflight or 429).
+/// Executes built-in middleware before a route action.
+/// Returns `false` if middleware already wrote a response (such as `204` CORS preflight or `429`).
 pub fn beforeRequest(
     io: std.Io,
     req: *httpz.Request,
@@ -13,23 +18,19 @@ pub fn beforeRequest(
     rl_cfg: ?config.RateLimitConfig,
     redis_client: ?*redis.Client,
 ) !bool {
-    // 1. Request ID (reuse incoming header or mint a new UUIDv4)
+    // Step 1: Reuse incoming X-Request-ID or generate a fresh UUIDv4.
     const req_id = req.header("x-request-id") orelse blk: {
-        var id_bytes: [16]u8 = undefined;
-        io.random(&id_bytes);
-        id_bytes[6] = (id_bytes[6] & 0x0f) | 0x40;
-        id_bytes[8] = (id_bytes[8] & 0x3f) | 0x80;
-        const uuid = Uuid{ .bytes = id_bytes };
+        const uuid = Uuid.v4(io);
         var stack_buf: [36]u8 = undefined;
         break :blk try req.arena.dupe(u8, uuid.toString(&stack_buf));
     };
     res.header("X-Request-ID", req_id);
 
-    // 2. Default security headers
+    // Step 2: Apply baseline security headers to every response.
     res.header("X-Content-Type-Options", "nosniff");
     res.header("X-Frame-Options", "DENY");
 
-    // 3. CORS + OPTIONS preflight
+    // Step 3: Apply CORS headers and short-circuit OPTIONS preflight requests.
     if (cors_cfg) |c| {
         res.header("Access-Control-Allow-Origin", c.allow_origin);
         res.header("Access-Control-Allow-Methods", c.allow_methods);
@@ -42,7 +43,7 @@ pub fn beforeRequest(
         }
     }
 
-    // 4. Redis-backed Rate Limiting (by client IP)
+    // Step 4: Enforce fixed-window Redis rate limiting per client IP and path.
     if (rl_cfg) |rl| {
         if (redis_client) |rc| {
             const ip = req.header("x-forwarded-for") orelse "unknown";

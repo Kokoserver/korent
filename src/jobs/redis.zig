@@ -1,3 +1,6 @@
+//! Thread-safe pure-Zig RESP2 Redis client over `std.Io.net.Stream`.
+//! Supports `get`, `setEx`, `incr`, `expire`, `incrWithExpiry`, `lpush`, and blocking `brpop`.
+
 const std = @import("std");
 const RedisConfig = @import("../core/config.zig").RedisConfig;
 

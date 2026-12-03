@@ -1,3 +1,6 @@
+//! Redis-backed background job queue (`JobQueue`).
+//! Serializes job structs to JSON on `enqueue` and processes them in a per-job arena inside `runWorker`.
+
 const std = @import("std");
 const redis = @import("redis.zig");
 const WorkerFn = @import("../core/config.zig").WorkerFn;

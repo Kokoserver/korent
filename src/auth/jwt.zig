@@ -1,3 +1,6 @@
+//! HS256 JSON Web Token (JWT) signing and constant-time verification.
+//! Uses `std.crypto.auth.hmac.sha2.HmacSha256` and `std.base64.url_safe_no_pad`.
+
 const std = @import("std");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const b64url = std.base64.url_safe_no_pad;
@@ -5,6 +8,7 @@ const config = @import("../core/config.zig");
 
 const jwt_header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
+/// Standard JWT payload claims supported by Korent.
 pub const Claims = struct {
     sub: []const u8,
     role: []const u8 = "user",
@@ -12,6 +16,7 @@ pub const Claims = struct {
     exp: i64,
 };
 
+/// Errors returned during JWT parsing or verification.
 pub const Error = error{
     InvalidFormat,
     InvalidHeader,
@@ -21,13 +26,15 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// Sign a `Claims` struct into an HS256 JWT string (caller owns returned slice).
+/// Signs `claims` into an HS256 JWT string (`<header>.<payload>.<signature>`).
 pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![]u8 {
+    // Step 1: Base64url-encode the fixed HS256 header.
     const header_b64_len = b64url.Encoder.calcSize(jwt_header_json.len);
     const header_b64 = try allocator.alloc(u8, header_b64_len);
     defer allocator.free(header_b64);
     _ = b64url.Encoder.encode(header_b64, jwt_header_json);
 
+    // Step 2: Serialize and base64url-encode the claims JSON payload.
     const payload_json = try std.json.Stringify.valueAlloc(allocator, claims, .{ .emit_null_optional_fields = false });
     defer allocator.free(payload_json);
 
@@ -36,6 +43,7 @@ pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![
     defer allocator.free(payload_b64);
     _ = b64url.Encoder.encode(payload_b64, payload_json);
 
+    // Step 3: Compute HMAC-SHA256 over "<header>.<payload>" and append the encoded signature.
     const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header_b64, payload_b64 });
     defer allocator.free(signing_input);
 
@@ -48,7 +56,7 @@ pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![
     return try std.fmt.allocPrint(allocator, "{s}.{s}", .{ signing_input, sig_b64 });
 }
 
-/// Convenience helper to sign a token using `AuthConfig` and the current wall-clock time.
+/// Signs a token for `sub` and `role` using `cfg.token_ttl_seconds` and the current wall-clock time.
 pub fn signForUser(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -65,21 +73,22 @@ pub fn signForUser(
     });
 }
 
-/// Verify an HS256 JWT token's signature and expiration, returning parsed `Claims`.
-/// Any string slices inside `Claims` are allocated using `allocator` (ideal with `req.arena`).
+/// Verifies `token` against `secret` and the current wall-clock time from `io`.
 pub fn verify(allocator: std.mem.Allocator, io: std.Io, secret: []const u8, token: []const u8) Error!Claims {
     const now = std.Io.Clock.real.now(io).toSeconds();
     return verifyAt(allocator, secret, token, now);
 }
 
+/// Verifies `token` against `secret` at an explicit Unix timestamp `now_sec`.
 pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const u8, now_sec: i64) Error!Claims {
+    // Step 1: Split into exactly 3 dot-separated segments.
     var it = std.mem.splitScalar(u8, token, '.');
     const header_b64 = it.next() orelse return error.InvalidFormat;
     const payload_b64 = it.next() orelse return error.InvalidFormat;
     const sig_b64 = it.next() orelse return error.InvalidFormat;
     if (it.next() != null) return error.InvalidFormat;
 
-    // 1. Verify signature over "<header_b64>.<payload_b64>"
+    // Step 2: Recompute HMAC-SHA256 and compare in constant time.
     const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header_b64, payload_b64 });
     defer allocator.free(signing_input);
 
@@ -95,7 +104,7 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
         return error.InvalidSignature;
     }
 
-    // 2. Verify header algorithm is HS256
+    // Step 3: Decode header and confirm algorithm is HS256.
     const header_len = b64url.Decoder.calcSizeForSlice(header_b64) catch return error.InvalidHeader;
     const header_bytes = try allocator.alloc(u8, header_len);
     defer allocator.free(header_bytes);
@@ -110,7 +119,7 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
         return error.InvalidHeader;
     }
 
-    // 3. Decode & parse payload claims
+    // Step 4: Decode payload JSON into Claims and check expiration.
     const payload_len = b64url.Decoder.calcSizeForSlice(payload_b64) catch return error.InvalidClaims;
     const payload_bytes = try allocator.alloc(u8, payload_len);
     defer allocator.free(payload_bytes);
@@ -121,12 +130,11 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
     }) catch return error.InvalidClaims;
     defer parsed_claims.deinit();
 
-    // 4. Check expiration
     if (parsed_claims.value.exp <= now_sec) {
         return error.Expired;
     }
 
-    // 5. Dupe string fields into caller allocator so `parsed_claims` can be freed cleanly
+    // Step 5: Duplicate string slices into the caller's allocator.
     const sub = try allocator.dupe(u8, parsed_claims.value.sub);
     errdefer allocator.free(sub);
     const role = try allocator.dupe(u8, parsed_claims.value.role);

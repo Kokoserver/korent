@@ -1,3 +1,7 @@
+//! Comptime-typed validation fields and recursive struct validator.
+//! Supports strings, emails, URLs, slugs, passwords, phones, ISO dates, choices,
+//! bounded integers/floats, arrays, dynamic JSON objects, optionals, and cross-field rules.
+
 const std = @import("std");
 
 pub const FieldError = struct {

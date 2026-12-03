@@ -1,3 +1,6 @@
+//! Automatic OpenAPI 3.1.0 specification generator and Scalar UI HTML renderer.
+//! Walks the configured route tree at startup and emits JSON schemas from comptime `RouteMeta`.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const config = @import("../core/config.zig");

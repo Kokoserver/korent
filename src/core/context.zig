@@ -1,3 +1,7 @@
+//! Per-request context passed to route handlers.
+//! Provides ergonomic JSON/error response helpers, access to configured services
+//! (DB, Storage, Redis, Jobs, WebSocket Hub), and automatic `pub const hidden` field filtering.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const pg = @import("pg");
@@ -10,6 +14,7 @@ const redis_mod = @import("../jobs/redis.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
 
+/// Request-scoped context injected into any handler accepting `*korent.Context`.
 pub const Context = struct {
     req: *httpz.Request,
     res: *httpz.Response,
@@ -22,81 +27,94 @@ pub const Context = struct {
     jobs: ?JobQueue = null,
     hub: ?*ws.Hub = null,
 
+    /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
         return Dict.init(self.arena);
     }
 
+    /// Returns a URL path parameter by name (e.g. `:id`).
     pub fn param(self: *Context, name: []const u8) ?[]const u8 {
         return self.req.param(name);
     }
 
+    /// Returns a request header value by lowercase name.
     pub fn header(self: *Context, name: []const u8) ?[]const u8 {
         return self.req.header(name);
     }
 
-    /// Sign a new JWT for the given subject and role using the configured `AuthConfig`.
+    /// Signs a new HS256 JWT for `sub` and `role` using the configured `AuthConfig`.
     pub fn signToken(self: *Context, sub: []const u8, role: []const u8) ![]u8 {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         return jwt.signForUser(self.arena, self.io, auth_cfg, sub, role);
     }
 
+    /// Sends a `200 OK` JSON response, automatically hiding any `pub const hidden` fields.
     pub fn ok(self: *Context, value: anytype) !void {
         self.res.status = 200;
         try self.res.json(wrapPublic(value), .{});
     }
 
+    /// Sends a `201 Created` JSON response, automatically hiding any `pub const hidden` fields.
     pub fn created(self: *Context, value: anytype) !void {
         self.res.status = 201;
         try self.res.json(wrapPublic(value), .{});
     }
 
+    /// Sets status `204 No Content` with an empty response body.
     pub fn noContent(self: *Context) void {
         self.res.status = 204;
     }
 
+    /// Sends a JSON response with an explicit HTTP status `code`.
     pub fn status(self: *Context, code: u16, value: anytype) !void {
         self.res.status = code;
         try self.res.json(wrapPublic(value), .{});
     }
 
-    /// Return a JSON error response `{ "detail": message }` with the given HTTP status code.
-    /// When `message` is `null`, falls back to the standard HTTP reason phrase (e.g. `"Not Found"`).
+    /// Sends a `{ "detail": message }` JSON error response.
+    /// Falls back to the standard HTTP reason phrase when `message` is `null`.
     pub fn err(self: *Context, code: u16, message: ?[]const u8) !void {
         self.res.status = code;
         try self.res.json(.{ .detail = message orelse status_mod.defaultMessage(code) }, .{});
     }
 
+    /// Alias for `err(code, message)`.
     pub fn fail(self: *Context, code: u16, message: ?[]const u8) !void {
         return self.err(code, message);
     }
 
+    /// Sends a `400 Bad Request` JSON error response.
     pub fn badRequest(self: *Context, message: ?[]const u8) !void {
         return self.err(400, message);
     }
 
+    /// Sends a `401 Unauthorized` JSON error response.
     pub fn unauthorized(self: *Context, message: ?[]const u8) !void {
         return self.err(401, message);
     }
 
+    /// Sends a `403 Forbidden` JSON error response.
     pub fn forbidden(self: *Context, message: ?[]const u8) !void {
         return self.err(403, message);
     }
 
+    /// Sends a `404 Not Found` JSON error response.
     pub fn notFound(self: *Context, message: ?[]const u8) !void {
         return self.err(404, message);
     }
 
+    /// Sends a `409 Conflict` JSON error response.
     pub fn conflict(self: *Context, message: ?[]const u8) !void {
         return self.err(409, message);
     }
 
+    /// Sends a `500 Internal Server Error` JSON error response.
     pub fn serverError(self: *Context, message: ?[]const u8) !void {
         return self.err(500, message);
     }
 };
 
-/// Wraps a value so any struct declaring `pub const hidden = &.{ "field1", ... };`
-/// automatically omits those fields during JSON serialization (including slices of structs).
+/// Serializer wrapper that omits fields listed in `T.hidden` during JSON encoding.
 pub fn PublicView(comptime T: type) type {
     return struct {
         inner: T,
@@ -146,6 +164,7 @@ fn needsPublicWrap(comptime T: type) bool {
     };
 }
 
+/// Wraps `value` in `PublicView` when its type (or slice element type) declares `pub const hidden`.
 pub fn wrapPublic(value: anytype) if (needsPublicWrap(@TypeOf(value))) PublicView(@TypeOf(value)) else @TypeOf(value) {
     if (comptime needsPublicWrap(@TypeOf(value))) {
         return .{ .inner = value };

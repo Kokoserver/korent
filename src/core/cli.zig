@@ -1,3 +1,6 @@
+//! Built-in CLI subcommand dispatcher for single-binary deployments.
+//! Supports `serve` (default), `migrate`, `migrate:rollback`, `worker`, and `routes`.
+
 const std = @import("std");
 const config = @import("config.zig");
 const server = @import("server.zig");
@@ -7,16 +10,18 @@ const migrate = @import("../db/migrate.zig");
 const redis = @import("../jobs/redis.zig");
 const queue_mod = @import("../jobs/queue.zig");
 
+/// Parses the first CLI argument from `init` and runs the corresponding Korent mode.
 pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
     const allocator = init.gpa;
     const io = init.io;
 
+    // Step 1: Read the subcommand argument (defaulting to "serve").
     var args = try init.minimal.args.iterateAllocator(allocator);
     defer args.deinit();
-
-    _ = args.next(); // skip binary name
+    _ = args.next();
     const cmd = args.next() orelse "serve";
 
+    // Step 2: Dispatch to the selected runtime mode.
     if (std.mem.eql(u8, cmd, "serve")) {
         try server.run(io, allocator, cfg);
     } else if (std.mem.eql(u8, cmd, "migrate")) {

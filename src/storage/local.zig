@@ -1,3 +1,6 @@
+//! Local filesystem storage backend for development and single-node deployments.
+//! Stores, reads, and deletes objects relative to a configured root directory.
+
 const std = @import("std");
 const LocalStorageConfig = @import("../core/config.zig").LocalStorageConfig;
 

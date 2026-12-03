@@ -1,3 +1,6 @@
+//! In-memory `TestClient` built on `httpz.testing` for zero-socket route, middleware,
+//! validation, and JWT authentication tests under `zig build test`.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const server = @import("../core/server.zig");

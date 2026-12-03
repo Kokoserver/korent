@@ -1,5 +1,5 @@
-/// Complete FastAPI / Starlette / IANA HTTP status code constants (`u16`),
-/// short aliases, reason phrases, and status class helpers.
+//! Complete FastAPI / Starlette / IANA HTTP status code constants (`u16`),
+//! WebSocket close codes, short aliases, reason phrases, and status class helpers.
 
 // ============================================================================
 // 1xx Informational

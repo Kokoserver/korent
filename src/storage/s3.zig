@@ -1,3 +1,6 @@
+//! Pure-Zig S3-compatible object storage backend using AWS SigV4 (`AWS4-HMAC-SHA256`)
+//! and path-style URLs (`{endpoint}/{bucket}/{key}`) for AWS S3, Cloudflare R2, MinIO, and Contabo.
+
 const std = @import("std");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;

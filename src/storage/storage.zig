@@ -1,3 +1,5 @@
+//! Unified `Storage` tagged union wrapping `LocalBackend` and `S3Backend` behind one API.
+
 const std = @import("std");
 const StorageConfig = @import("../core/config.zig").StorageConfig;
 const LocalBackend = @import("local.zig").LocalBackend;

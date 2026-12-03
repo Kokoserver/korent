@@ -1,3 +1,8 @@
+//! Comptime route builders (`Get`, `Post`, `Put`, `Delete`, `Include`, `Ws`) and
+//! dependency-injection extractors (`Body`, `QueryParams`, `AuthUser`, `RequireRole`, path params).
+//! Inspects each handler's function signature at comptime to generate both the runtime
+//! `http.zig` adapter and OpenAPI 3.1 metadata with zero boilerplate.
+
 const std = @import("std");
 const httpz = @import("httpz");
 const Context = @import("context.zig").Context;

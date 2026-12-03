@@ -1,9 +1,14 @@
+//! Dynamic JSON object builder backed by `std.json.ObjectMap`.
+//! Designed for quick ad-hoc JSON responses using the per-request arena allocator.
+
 const std = @import("std");
 
+/// Arena-friendly dynamic key-value dictionary that serializes directly to a JSON object.
 pub const Dict = struct {
     allocator: std.mem.Allocator,
     map: std.json.ObjectMap,
 
+    /// Initializes an empty `Dict` backed by `allocator`.
     pub fn init(allocator: std.mem.Allocator) Dict {
         return .{
             .allocator = allocator,
@@ -11,14 +16,17 @@ pub const Dict = struct {
         };
     }
 
+    /// Inserts or replaces `key` with a Zig primitive, string, `null`, or nested `Dict`.
     pub fn set(self: *Dict, key: []const u8, value: anytype) !void {
         try self.map.put(self.allocator, key, toJsonValue(value));
     }
 
+    /// Looks up a previously stored JSON value by key.
     pub fn get(self: *const Dict, key: []const u8) ?std.json.Value {
         return self.map.get(key);
     }
 
+    /// Custom JSON serializer used by `std.json.Stringify`.
     pub fn jsonStringify(self: Dict, jw: anytype) !void {
         try jw.write(std.json.Value{ .object = self.map });
     }

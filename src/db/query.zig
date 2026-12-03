@@ -1,3 +1,6 @@
+//! Chainable SQL query builder (`Query(T)`), pagination (`Page(T)`),
+//! column projections (`exclude`, `select`), and atomic `transaction` helper.
+
 const std = @import("std");
 const pg = @import("pg");
 const model_mod = @import("model.zig");

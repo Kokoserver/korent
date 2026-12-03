@@ -1,3 +1,6 @@
+//! HTTP server bootstrap, route mounting, built-in probes (`/health`, `/ready`),
+//! OpenAPI/Docs endpoints, middleware dispatch, and graceful POSIX signal shutdown.
+
 const std = @import("std");
 const builtin = @import("builtin");
 const httpz = @import("httpz");
@@ -11,6 +14,7 @@ const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const middleware = @import("middleware.zig");
 const ws = @import("../realtime/websocket.zig");
 
+/// Shared server state passed by `http.zig` into every route action and WebSocket upgrade.
 pub const Handler = struct {
     pub const WebsocketHandler = ws.Client;
 
@@ -26,14 +30,17 @@ pub const Handler = struct {
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
 
+    /// Wraps every matched route with middleware and structured request timing logs.
     pub fn dispatch(
         self: *Handler,
         action: httpz.Action(*Handler),
         req: *httpz.Request,
         res: *httpz.Response,
     ) !void {
+        // Step 1: Record monotonic start timestamp.
         const start = std.Io.Clock.awake.now(self.io).toMilliseconds();
 
+        // Step 2: Run middleware; execute the route action unless middleware short-circuited.
         const should_continue = try middleware.beforeRequest(
             self.io,
             req,
@@ -46,6 +53,7 @@ pub const Handler = struct {
             try action(self, req, res);
         }
 
+        // Step 3: Log method, path, status code, and latency in milliseconds.
         const elapsed_ms = std.Io.Clock.awake.now(self.io).toMilliseconds() - start;
         std.log.info("{s} {s} -> {d} ({d}ms)", .{
             @tagName(req.method),
@@ -55,11 +63,13 @@ pub const Handler = struct {
         });
     }
 
+    /// Default JSON 404 handler for unmatched paths.
     pub fn notFound(_: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
         res.status = 404;
         try res.json(.{ .detail = "Not Found" }, .{});
     }
 
+    /// Default JSON 500 handler for uncaught errors returned by route actions.
     pub fn uncaughtError(_: *Handler, req: *httpz.Request, res: *httpz.Response, err: anyerror) void {
         std.log.err("500 on {s}: {}", .{ req.url.path, err });
         res.status = 500;
@@ -79,12 +89,15 @@ fn serveDocs(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     res.body = h.docs_html orelse openapi.ui_html;
 }
 
+/// Liveness probe handler (`GET /health`).
 pub fn serveHealth(_: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     res.status = 200;
     try res.json(.{ .status = "ok" }, .{});
 }
 
+/// Readiness probe handler (`GET /ready`) that verifies Postgres and Redis connectivity.
 pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
+    // Step 1: Ping PostgreSQL if configured.
     var db_ok = true;
     if (h.db) |pool| {
         if (pool.row("SELECT 1", .{})) |maybe_row| {
@@ -97,6 +110,7 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
         }
     }
 
+    // Step 2: Ping Redis if configured.
     var redis_ok = true;
     if (h.redis) |rc| {
         if (rc.get(res.arena, "__korent_ping__")) |val| {
@@ -106,6 +120,7 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
         }
     }
 
+    // Step 3: Return 200 when all configured dependencies are healthy, otherwise 503.
     const healthy = db_ok and redis_ok;
     res.status = if (healthy) 200 else 503;
     try res.json(.{
@@ -138,7 +153,9 @@ fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
     }
 }
 
+/// Initializes all configured subsystems, mounts routes, and starts the blocking HTTP server.
 pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
+    // Step 1: Pre-generate OpenAPI spec and docs HTML once at startup if enabled.
     var openapi_json: ?[]u8 = null;
     defer if (openapi_json) |buf| allocator.free(buf);
 
@@ -152,6 +169,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         }
     }
 
+    // Step 2: Connect optional subsystems (Postgres pool, Storage, Redis, WebSocket Hub).
     var pool: ?*db_pool.Pool = null;
     if (cfg.db) |db_cfg| {
         pool = try db_pool.connect(io, allocator, db_cfg);
@@ -172,6 +190,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
 
+    // Step 3: Initialize the http.zig server with our Handler.
     var handler = Handler{
         .io = io,
         .auth = cfg.auth,
@@ -196,6 +215,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         server.deinit();
     }
 
+    // Step 4: Mount user routes, built-in health probes, and optional docs endpoints.
     var router = try server.router(.{});
     try mountRoutes(allocator, router, "", cfg.routes);
     router.get("/health", serveHealth, .{});
@@ -207,6 +227,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         std.debug.print("Korent docs available at http://127.0.0.1:{d}{s}\n", .{ cfg.port, d.path });
     }
 
+    // Step 5: Install SIGINT/SIGTERM handlers and start serving requests.
     installSignalHandlers(&server);
     defer active_server = null;
 

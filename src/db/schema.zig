@@ -1,3 +1,6 @@
+//! Declarative Django-style model fields + comptime `CREATE TABLE` DDL generator,
+//! alongside an Eloquent-style imperative `Blueprint` and `Schema` runner.
+
 const std = @import("std");
 const pg = @import("pg");
 const Uuid = @import("../types/uuid.zig").Uuid;

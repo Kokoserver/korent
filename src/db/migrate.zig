@@ -1,3 +1,7 @@
+//! Transactional PostgreSQL migration runner with advisory locking.
+//! Tracks applied versions in `_korent_migrations` and supports both
+//! Django-style `autoMigration` and manual `Schema` / `Blueprint` migrations.
+
 const std = @import("std");
 const pg = @import("pg");
 const Schema = @import("schema.zig").Schema;

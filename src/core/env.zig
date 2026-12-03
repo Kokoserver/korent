@@ -1,21 +1,27 @@
+//! 12-factor environment configuration loader.
+//! Reads optional `.env` files while always giving precedence to real OS environment variables.
+
 const std = @import("std");
 
+/// Layered environment reader backed by the process environment map and an optional `.env` file.
 pub const Env = struct {
     allocator: std.mem.Allocator,
     os_env: ?*const std.process.Environ.Map = null,
     map: std.StringHashMap([]const u8),
 
-    /// Load a `.env` file (optional if missing) and layer it beneath the OS environment from `init`.
+    /// Loads `path` (if present) using the allocator, IO, and environment from `std.process.Init`.
     pub fn load(init: std.process.Init, path: []const u8) !Env {
         return loadWith(init.gpa, init.io, init.environ_map, path);
     }
 
+    /// Loads `path` with explicit allocator, IO, and optional OS environment map (useful in tests).
     pub fn loadWith(
         allocator: std.mem.Allocator,
         io: std.Io,
         os_env: ?*const std.process.Environ.Map,
         path: []const u8,
     ) !Env {
+        // Step 1: Initialize the empty key-value map.
         var env = Env{
             .allocator = allocator,
             .os_env = os_env,
@@ -23,34 +29,40 @@ pub const Env = struct {
         };
         errdefer env.deinit();
 
+        // Step 2: Read the `.env` file if it exists; missing files are allowed in production.
         const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
-            error.FileNotFound => return env, // .env is optional in production
+            error.FileNotFound => return env,
             else => return err,
         };
         defer allocator.free(content);
 
+        // Step 3: Parse lines into the internal map.
         try env.parseContent(content);
         return env;
     }
 
+    /// Parses `.env` text (`KEY=VALUE`), ignoring comments/blank lines and stripping matching quotes.
     pub fn parseContent(self: *Env, content: []const u8) !void {
         var lines = std.mem.splitScalar(u8, content, '\n');
         while (lines.next()) |raw_line| {
+            // Step 1: Trim whitespace and skip empty lines or `#` comments.
             const line = std.mem.trim(u8, raw_line, " \t\r");
             if (line.len == 0 or line[0] == '#') continue;
 
+            // Step 2: Split on the first `=` into key and value.
             const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
             const key = std.mem.trim(u8, line[0..eq], " \t");
             if (key.len == 0) continue;
             var val = std.mem.trim(u8, line[eq + 1 ..], " \t");
 
-            // Strip optional surrounding quotes
+            // Step 3: Strip matching single or double quotes around the value.
             if (val.len >= 2 and ((val[0] == '"' and val[val.len - 1] == '"') or
                 (val[0] == '\'' and val[val.len - 1] == '\'')))
             {
                 val = val[1 .. val.len - 1];
             }
 
+            // Step 4: Store owned copies, freeing any previous value if the key repeats.
             const v_dup = try self.allocator.dupe(u8, val);
             errdefer self.allocator.free(v_dup);
 
@@ -66,6 +78,7 @@ pub const Env = struct {
         }
     }
 
+    /// Frees all owned keys and values loaded from `.env`.
     pub fn deinit(self: *Env) void {
         var it = self.map.iterator();
         while (it.next()) |entry| {
@@ -75,7 +88,7 @@ pub const Env = struct {
         self.map.deinit();
     }
 
-    /// Reads OS env first, then `.env` file, then returns `default`.
+    /// Looks up `key` in OS env first, then `.env`, falling back to `default`.
     pub fn get(self: *const Env, key: []const u8, default: []const u8) []const u8 {
         if (self.os_env) |os| {
             if (os.get(key)) |v| return v;
@@ -83,7 +96,7 @@ pub const Env = struct {
         return self.map.get(key) orelse default;
     }
 
-    /// Fails fast at startup if a required secret (e.g. `JWT_SECRET`) is missing.
+    /// Looks up a required key, returning `error.MissingEnvVar` if unset in both OS env and `.env`.
     pub fn require(self: *const Env, key: []const u8) ![]const u8 {
         if (self.os_env) |os| {
             if (os.get(key)) |v| return v;
@@ -96,6 +109,7 @@ pub const Env = struct {
         };
     }
 
+    /// Parses an integer environment variable, falling back to `default` if unset or invalid.
     pub fn getInt(self: *const Env, comptime T: type, key: []const u8, default: T) T {
         const raw = self.get(key, "");
         if (raw.len == 0) return default;

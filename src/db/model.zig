@@ -1,3 +1,7 @@
+//! Comptime ORM (`Model(T)`) generating SQL queries directly from Zig structs.
+//! Supports full CRUD (`create`, `update`, `findById`, `findBy`, `all`, `deleteById`, `count`),
+//! comptime projections (`exclude`, `select`, `Omit`, `Pick`), and relationships (`hasMany`, `hasOne`, `belongsTo`).
+
 const std = @import("std");
 const pg = @import("pg");
 const Uuid = @import("../types/uuid.zig").Uuid;
