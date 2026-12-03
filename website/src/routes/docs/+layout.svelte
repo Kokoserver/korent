@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { base } from '$app/paths';
 	import { docs, navGroups } from '$lib/docs';
 
 	let { children } = $props();
@@ -17,9 +18,9 @@
 				<div class="group-label">{group}</div>
 				{#each docs.filter((d) => d.group === group) as item}
 					<a
-						href={`/docs/${item.slug}`}
+						href={`${base}/docs/${item.slug}`}
 						class="sidebar-link"
-						class:active={page.url.pathname === `/docs/${item.slug}`}
+						class:active={page.url.pathname === `${base}/docs/${item.slug}`}
 						onclick={() => (mobileOpen = false)}
 					>
 						{item.title}

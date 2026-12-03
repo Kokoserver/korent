@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 
 	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.3.0"';
@@ -79,8 +80,8 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 			</p>
 
 			<div class="cta-row">
-				<a href="/docs/quickstart" class="btn-primary">Read the Docs</a>
-				<a href="/docs/orm" class="btn-secondary">Explore ORM</a>
+				<a href={`${base}/docs/quickstart`} class="btn-primary">Read the Docs</a>
+				<a href={`${base}/docs/orm`} class="btn-secondary">Explore ORM</a>
 			</div>
 
 			<div class="install-bar">
@@ -102,7 +103,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 
 		<div class="feature-grid">
 			{#each features as f}
-				<a href={f.href} class="feature-card">
+				<a href={`${base}${f.href}`} class="feature-card">
 					<h3>{f.title}</h3>
 					<p>{f.desc}</p>
 					<span class="card-link">Read guide &rarr;</span>
