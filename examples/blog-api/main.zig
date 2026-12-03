@@ -115,7 +115,7 @@ fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
 fn me(ctx: *korent.Context, user: korent.AuthUser) !void {
     const uid = korent.Uuid.parse(user.sub) catch return ctx.status(401, .{ .detail = "Invalid token subject" });
 
-    const profile = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, uid)) orelse {
+    const profile = (try korent.Model(User).exclude().findById(ctx.db, uid)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
     try ctx.ok(profile);

@@ -338,7 +338,7 @@ const Post = struct {
 				id: 'crud-projections',
 				heading: 'CRUD, Column Exclusion & Relationships',
 				paragraphs: [
-					'All SQL strings are assembled at comptime. Use exclude(&.{ .password_hash }) or select(&.{ .id, .username }) to omit sensitive columns at the SQL SELECT level so Postgres never even transfers them.'
+					'All SQL strings are assembled at comptime. Use exclude() to omit fields declared in the model hidden list, excludeFields(...) for an explicit projection, or select(&.{ .id, .username }) to choose columns.'
 				],
 				code: [
 					{
@@ -349,7 +349,7 @@ const Post = struct {
 
     // SQL: SELECT id, username, email, bio, is_active FROM users WHERE id = $1 LIMIT 1
     const user = (try korent.Model(User)
-        .exclude(&.{.password_hash})
+        .exclude()
         .findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
 
     const posts = try korent.Model(User).hasMany(db, ctx.arena, Post, .user_id, user_id);
@@ -369,7 +369,7 @@ const Post = struct {
 						lang: 'zig',
 						title: 'Paginated projected query',
 						code: `const page = try korent.Query(User)
-    .exclude(&.{.password_hash})
+    .exclude()
     .init(db, ctx.arena)
     .orderBy(.username, .asc)
     .paginate("is_active = $1", .{true}, 1, 20);
