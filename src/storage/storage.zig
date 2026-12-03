@@ -1,0 +1,37 @@
+const std = @import("std");
+const StorageConfig = @import("../core/config.zig").StorageConfig;
+const LocalBackend = @import("local.zig").LocalBackend;
+const S3Backend = @import("s3.zig").S3Backend;
+
+pub const Storage = union(enum) {
+    local: LocalBackend,
+    s3: S3Backend,
+
+    pub fn init(io: std.Io, cfg: StorageConfig) !Storage {
+        return switch (cfg) {
+            .local => |c| .{ .local = try LocalBackend.init(io, c) },
+            .s3 => |c| .{ .s3 = S3Backend.init(io, c) },
+        };
+    }
+
+    pub fn put(self: Storage, allocator: std.mem.Allocator, key: []const u8, data: []const u8, content_type: []const u8) !void {
+        switch (self) {
+            .local => |b| try b.put(allocator, key, data),
+            .s3 => |b| try b.put(allocator, key, data, content_type),
+        }
+    }
+
+    pub fn get(self: Storage, allocator: std.mem.Allocator, key: []const u8) ![]u8 {
+        return switch (self) {
+            .local => |b| b.get(allocator, key, 50 * 1024 * 1024), // 50 MB default cap
+            .s3 => |b| b.get(allocator, key),
+        };
+    }
+
+    pub fn delete(self: Storage, allocator: std.mem.Allocator, key: []const u8) !void {
+        switch (self) {
+            .local => |b| try b.delete(allocator, key),
+            .s3 => |b| try b.delete(allocator, key),
+        }
+    }
+};
