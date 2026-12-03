@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1>Korent</h1>
+<h1>⚡ Korent</h1>
 
 <p>
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
@@ -30,21 +30,21 @@
 
 ---
 
-## Features
+## ⚙️ Features
 
-- **Comptime Routing** — Zero-reflection route matching, typed extractors, and custom middleware
-- **Built-in Validation** — Declarative field, array, and nested object validation with automatic `422` errors
-- **Automatic OpenAPI** — Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
-- **Comptime ORM & Migrations** — Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
-- **Auth & Security** — Argon2id passwords, HS256 JWT access/refresh tokens, Redis revocation, CORS, and rate limiting
-- **Storage & Background Jobs** — Local disk, pure-Zig SigV4 S3, pure-Zig Redis client, and JSON worker queues
-- **Realtime Ready** — Native WebSocket rooms (`WsHub`) and Server-Sent Events (`SSE`)
-- **Single-Binary Deploy** — Built-in CLI (`serve`, `migrate`, `worker`), health probes, JSON logs, and `FROM scratch` Docker support
-- **Cross-Platform** — Linux, Windows, and macOS on Zig 0.16.0
+- ⚡ **Comptime Routing** — Zero-reflection route matching, typed extractors, and custom middleware
+- 🛡️ **Built-in Validation** — Declarative field, array, and nested object validation with automatic `422` errors
+- 📝 **Automatic OpenAPI** — Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
+- 🗄️ **Comptime ORM & Migrations** — Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
+- 🔐 **Auth & Security** — Argon2id passwords, HS256 JWT access/refresh tokens, Redis revocation, CORS, and rate limiting
+- ☁️ **Storage & Background Jobs** — Local disk, pure-Zig SigV4 S3, pure-Zig Redis client, and JSON worker queues
+- 🔌 **Realtime Ready** — Native WebSocket rooms (`WsHub`) and Server-Sent Events (`SSE`)
+- 🚀 **Single-Binary Deploy** — Built-in CLI (`serve`, `migrate`, `worker`), health probes, JSON logs, and `FROM scratch` Docker support
+- 🌐 **Cross-Platform** — Linux, Windows, and macOS on Zig 0.16.0
 
 ---
 
-## Installation
+## 📦 Installation
 
 Requires **Zig 0.16.0**. Add Korent to your `build.zig.zon`:
 
@@ -65,7 +65,7 @@ exe.root_module.addImport("korent", korent_dep.module("korent"));
 
 ---
 
-## Quick Start
+## 🚀 Quick Start
 
 ```zig
 const std = @import("std");
@@ -148,7 +148,7 @@ Then open:
 
 ---
 
-## Declarative Models, ORM & Migrations
+## 🗄️ Declarative Models, ORM & Migrations
 
 Define PostgreSQL tables directly as Zig structs. Korent auto-generates the `CREATE TABLE IF NOT EXISTS` DDL at comptime, strips `hidden` fields from JSON, and lets you exclude columns at the SQL `SELECT` level:
 
@@ -192,7 +192,7 @@ fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
 
 ---
 
-## Single-Binary CLI & Production Deployment
+## 🛠️ Single-Binary CLI & Production Deployment
 
 Every Korent binary ships with a built-in CLI:
 
@@ -216,7 +216,7 @@ Ready-to-use `systemd` units are included in [`deploy/korent-api.service`](./dep
 
 ---
 
-## Testing
+## 🧪 Testing
 
 Test routes, middleware, cookies, validation, and JWT auth in-memory with zero TCP sockets using `korent.TestClient`:
 
@@ -228,7 +228,7 @@ See the full starter app with Postgres, Redis, and MinIO in [`examples/blog-api/
 
 ---
 
-## Architecture
+## 🏗️ Architecture
 
 | Module | Path | Responsibility |
 | :--- | :--- | :--- |
@@ -244,7 +244,7 @@ See the full starter app with Postgres, Redis, and MinIO in [`examples/blog-api/
 
 ---
 
-## Contributing & License
+## 🤝 Contributing & License
 
 Contributions are welcome—see [CONTRIBUTING.md](./CONTRIBUTING.md) and [CHANGELOG.md](./CHANGELOG.md).
 
