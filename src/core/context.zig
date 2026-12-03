@@ -21,7 +21,7 @@ pub const CookieOpts = struct {
     max_age: ?i64 = null,
     http_only: bool = true,
     secure: bool = true,
-    same_site: enum { strict, lax, none } = .lax,
+    same_site: config.SameSite = .lax,
 };
 
 /// Request-scoped context injected into any handler accepting `*korent.Context`.
@@ -91,6 +91,69 @@ pub const Context = struct {
     /// Expires a cookie immediately (`Max-Age=0`).
     pub fn clearCookie(self: *Context, name: []const u8) !void {
         try self.setCookie(name, "", .{ .max_age = 0 });
+    }
+
+    /// Signs an access JWT and sets it as an `HttpOnly` auth cookie using `AuthConfig` settings.
+    pub fn setAuthCookie(self: *Context, sub: []const u8, role: []const u8) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        const cookie_name = auth_cfg.cookie_name orelse return error.CookieAuthDisabled;
+        const token = try jwt.signForUser(self.arena, self.io, auth_cfg, sub, role);
+        try self.setCookie(cookie_name, token, .{
+            .path = auth_cfg.cookie_path,
+            .max_age = @intCast(auth_cfg.token_ttl_seconds),
+            .http_only = true,
+            .secure = auth_cfg.cookie_secure,
+            .same_site = auth_cfg.cookie_same_site,
+        });
+        return token;
+    }
+
+    /// Signs a refresh JWT and sets it as an `HttpOnly` refresh cookie using `AuthConfig` settings.
+    pub fn setRefreshCookie(self: *Context, sub: []const u8, role: []const u8) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        const token = try jwt.signRefreshToken(self.arena, self.io, auth_cfg, sub, role, auth_cfg.refresh_ttl_seconds);
+        try self.setCookie(auth_cfg.refresh_cookie_name, token, .{
+            .path = auth_cfg.cookie_path,
+            .max_age = @intCast(auth_cfg.refresh_ttl_seconds),
+            .http_only = true,
+            .secure = auth_cfg.cookie_secure,
+            .same_site = auth_cfg.cookie_same_site,
+        });
+        return token;
+    }
+
+    /// Verifies the refresh JWT stored in `AuthConfig.refresh_cookie_name` (including Redis revocation check).
+    pub fn verifyRefreshCookie(self: *Context) !jwt.Claims {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        const token = self.cookie(auth_cfg.refresh_cookie_name) orelse return error.MissingRefreshCookie;
+        const claims = try jwt.verify(self.arena, self.io, auth_cfg.jwt_secret, token);
+        if (self.redis) |rc| {
+            if (claims.jti) |jti| {
+                if (jwt.isRevoked(self.arena, rc, jti)) return error.TokenRevoked;
+            }
+        }
+        return claims;
+    }
+
+    /// Clears both the access and refresh auth cookies immediately (`Max-Age=0`).
+    pub fn clearAuthCookies(self: *Context) !void {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        if (auth_cfg.cookie_name) |cname| {
+            try self.setCookie(cname, "", .{
+                .path = auth_cfg.cookie_path,
+                .max_age = 0,
+                .http_only = true,
+                .secure = auth_cfg.cookie_secure,
+                .same_site = auth_cfg.cookie_same_site,
+            });
+        }
+        try self.setCookie(auth_cfg.refresh_cookie_name, "", .{
+            .path = auth_cfg.cookie_path,
+            .max_age = 0,
+            .http_only = true,
+            .secure = auth_cfg.cookie_secure,
+            .same_site = auth_cfg.cookie_same_site,
+        });
     }
 
     /// Signs a new HS256 access token for `sub` and `role`.

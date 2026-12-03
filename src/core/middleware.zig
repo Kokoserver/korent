@@ -48,6 +48,9 @@ pub fn beforeRequest(
         res.header("Access-Control-Allow-Origin", c.allow_origin);
         res.header("Access-Control-Allow-Methods", c.allow_methods);
         res.header("Access-Control-Allow-Headers", c.allow_headers);
+        if (c.allow_credentials) {
+            res.header("Access-Control-Allow-Credentials", "true");
+        }
         res.header("Access-Control-Max-Age", c.max_age);
 
         if (req.method == .OPTIONS) {

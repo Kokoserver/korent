@@ -226,17 +226,24 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 const ParamT = p.type.?;
                 if (ParamT == *Context) {
                     args[i] = &ctx;
-                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_auth_extractor")) {
+                } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor"))) {
                     const auth_cfg = h.auth orelse {
                         return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
                     };
-                    const auth_hdr = req.header("authorization") orelse {
-                        return ctx.status(401, .{ .detail = "Missing Authorization header" });
+                    const token = blk: {
+                        if (req.header("authorization")) |auth_hdr| {
+                            if (!std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
+                                return ctx.status(401, .{ .detail = "Invalid Authorization header format" });
+                            }
+                            break :blk auth_hdr["Bearer ".len..];
+                        }
+                        if (auth_cfg.cookie_name) |cname| {
+                            if (ctx.cookie(cname)) |cookie_tok| {
+                                if (cookie_tok.len > 0) break :blk cookie_tok;
+                            }
+                        }
+                        return ctx.status(401, .{ .detail = "Missing authentication credentials" });
                     };
-                    if (!std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
-                        return ctx.status(401, .{ .detail = "Invalid Authorization header format" });
-                    }
-                    const token = auth_hdr["Bearer ".len..];
                     const claims = jwt.verify(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
                         const msg = switch (err) {
                             error.Expired => "Token expired",
@@ -251,34 +258,10 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                             }
                         }
                     }
-                    args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
-                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_role_extractor")) {
-                    const auth_cfg = h.auth orelse {
-                        return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
-                    };
-                    const auth_hdr = req.header("authorization") orelse {
-                        return ctx.status(401, .{ .detail = "Missing Authorization header" });
-                    };
-                    if (!std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
-                        return ctx.status(401, .{ .detail = "Invalid Authorization header format" });
-                    }
-                    const token = auth_hdr["Bearer ".len..];
-                    const claims = jwt.verify(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
-                        const msg = switch (err) {
-                            error.Expired => "Token expired",
-                            else => "Invalid authentication token",
-                        };
-                        return ctx.status(401, .{ .detail = msg });
-                    };
-                    if (h.redis) |rc| {
-                        if (claims.jti) |jti| {
-                            if (jwt.isRevoked(req.arena, rc, jti)) {
-                                return ctx.status(401, .{ .detail = "Token has been revoked" });
-                            }
+                    if (@hasDecl(ParamT, "is_role_extractor")) {
+                        if (!std.mem.eql(u8, claims.role, ParamT.required)) {
+                            return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
                         }
-                    }
-                    if (!std.mem.eql(u8, claims.role, ParamT.required)) {
-                        return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
                     }
                     args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {

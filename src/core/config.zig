@@ -17,10 +17,22 @@ pub const DocsConfig = struct {
     openapi_path: []const u8 = "/openapi.json",
 };
 
-/// HS256 JWT authentication settings.
+/// SameSite cookie attribute policy.
+pub const SameSite = enum { strict, lax, none };
+
+/// HS256 JWT authentication settings (supports both HttpOnly cookies and Bearer headers).
 pub const AuthConfig = struct {
     jwt_secret: []const u8,
     token_ttl_seconds: u64 = 3600,
+    refresh_ttl_seconds: u64 = 60 * 60 * 24 * 7,
+    /// Cookie name checked automatically by `AuthUser` / `RequireRole` (set to `null` for Bearer-only).
+    cookie_name: ?[]const u8 = "korent_session",
+    /// Cookie name used by `ctx.setRefreshCookie` and `ctx.verifyRefreshCookie`.
+    refresh_cookie_name: []const u8 = "korent_refresh",
+    /// Mark auth cookies `Secure` (default `true`; set `false` for local HTTP development).
+    cookie_secure: bool = true,
+    cookie_same_site: SameSite = .lax,
+    cookie_path: []const u8 = "/",
 };
 
 /// PostgreSQL connection pool settings for `pg.zig`.
@@ -65,6 +77,7 @@ pub const CorsConfig = struct {
     allow_origin: []const u8 = "*",
     allow_methods: []const u8 = "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     allow_headers: []const u8 = "Content-Type, Authorization, X-Request-ID",
+    allow_credentials: bool = false,
     max_age: []const u8 = "86400",
 };
 
