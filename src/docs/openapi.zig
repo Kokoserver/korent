@@ -119,7 +119,7 @@ fn buildOperation(
     const summary = try std.fmt.allocPrint(arena, "{s} {s}", .{ methodUpper(method), oa_path });
     try op.put(arena, "summary", .{ .string = summary });
 
-    if (meta.params.len > 0) {
+    if (meta.params.len > 0 or meta.query_params.len > 0) {
         var params_arr = std.json.Array.init(arena);
         for (meta.params) |param| {
             var p_obj: std.json.ObjectMap = .empty;
@@ -130,6 +130,20 @@ fn buildOperation(
             var schema: std.json.ObjectMap = .empty;
             try schema.put(arena, "type", .{ .string = param.schema_type });
             if (param.format) |fmt| {
+                try schema.put(arena, "format", .{ .string = fmt });
+            }
+            try p_obj.put(arena, "schema", .{ .object = schema });
+            try params_arr.append(.{ .object = p_obj });
+        }
+        for (meta.query_params) |qp| {
+            var p_obj: std.json.ObjectMap = .empty;
+            try p_obj.put(arena, "name", .{ .string = qp.name });
+            try p_obj.put(arena, "in", .{ .string = "query" });
+            try p_obj.put(arena, "required", .{ .bool = qp.required });
+
+            var schema: std.json.ObjectMap = .empty;
+            try schema.put(arena, "type", .{ .string = qp.schema_type });
+            if (qp.format) |fmt| {
                 try schema.put(arena, "format", .{ .string = fmt });
             }
             try p_obj.put(arena, "schema", .{ .object = schema });

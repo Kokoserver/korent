@@ -24,6 +24,7 @@ pub const TestClient = struct {
             auth_bearer: ?[]const u8 = null,
             param_name: ?[]const u8 = null,
             param_value: ?[]const u8 = null,
+            query: []const struct { []const u8, []const u8 } = &.{},
         },
     ) !TestResponse {
         var ht = httpz.testing.init(.{});
@@ -38,6 +39,9 @@ pub const TestClient = struct {
         }
         if (opts.param_name) |k| {
             if (opts.param_value) |v| ht.param(k, v);
+        }
+        for (opts.query) |kv| {
+            ht.query(kv[0], kv[1]);
         }
 
         switch (route) {

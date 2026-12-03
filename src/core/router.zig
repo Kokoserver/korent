@@ -20,10 +20,30 @@ pub const AuthUser = struct {
     role: []const u8,
 };
 
+/// Typed URL query string extractor (e.g. `q: korent.QueryParams(ListQuery)`).
+pub fn QueryParams(comptime T: type) type {
+    return struct {
+        pub const is_query_extractor = true;
+        pub const Inner = T;
+        data: T,
+    };
+}
+
+/// Role-based JWT guard extractor (returns 401 if unauthenticated, 403 if role does not match).
+pub fn RequireRole(comptime required_role: []const u8) type {
+    return struct {
+        pub const is_role_extractor = true;
+        pub const required = required_role;
+        sub: []const u8,
+        role: []const u8,
+    };
+}
+
 pub const ParamMeta = struct {
     name: []const u8,
     schema_type: []const u8,
     format: ?[]const u8 = null,
+    required: bool = true,
 };
 
 pub const FieldSchema = struct {
@@ -38,6 +58,7 @@ pub const FieldSchema = struct {
 
 pub const RouteMeta = struct {
     params: []const ParamMeta = &.{},
+    query_params: []const ParamMeta = &.{},
     body_fields: []const FieldSchema = &.{},
     requires_auth: bool = false,
 };
@@ -169,6 +190,42 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         return ctx.status(401, .{ .detail = msg });
                     };
                     args[i] = .{ .sub = claims.sub, .role = claims.role };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_role_extractor")) {
+                    const auth_cfg = h.auth orelse {
+                        return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
+                    };
+                    const auth_hdr = req.header("authorization") orelse {
+                        return ctx.status(401, .{ .detail = "Missing Authorization header" });
+                    };
+                    if (!std.mem.startsWith(u8, auth_hdr, "Bearer ")) {
+                        return ctx.status(401, .{ .detail = "Invalid Authorization header format" });
+                    }
+                    const token = auth_hdr["Bearer ".len..];
+                    const claims = jwt.verify(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
+                        const msg = switch (err) {
+                            error.Expired => "Token expired",
+                            else => "Invalid authentication token",
+                        };
+                        return ctx.status(401, .{ .detail = msg });
+                    };
+                    if (!std.mem.eql(u8, claims.role, ParamT.required)) {
+                        return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
+                    }
+                    args[i] = .{ .sub = claims.sub, .role = claims.role };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
+                    const qs = try req.query();
+                    const parsed = parseQueryStruct(ParamT.Inner, qs) catch |err| {
+                        return ctx.status(400, .{ .detail = switch (err) {
+                            error.MissingQueryParam => "Missing required query parameter",
+                            else => "Invalid query parameter",
+                        } });
+                    };
+                    var errors: std.ArrayList(validation.FieldError) = .empty;
+                    try validation.validateStruct(req.arena, parsed, "", &errors);
+                    if (errors.items.len > 0) {
+                        return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
+                    }
+                    args[i] = .{ .data = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
                     const parsed = req.json(ParamT.Inner) catch {
                         return ctx.status(400, .{ .detail = "Invalid JSON payload" });
@@ -204,6 +261,7 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
     comptime {
         const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
         var params: []const ParamMeta = &.{};
+        var query_params: []const ParamMeta = &.{};
         var body_fields: []const FieldSchema = &.{};
         var requires_auth = false;
         var param_idx: usize = 0;
@@ -212,8 +270,10 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             const ParamT = p.type.?;
             if (ParamT == *Context) {
                 continue;
-            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_auth_extractor")) {
+            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor"))) {
                 requires_auth = true;
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
+                query_params = extractQueryParams(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
                 body_fields = extractStructFields(ParamT.Inner);
             } else {
@@ -229,10 +289,62 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
 
         return .{
             .params = params,
+            .query_params = query_params,
             .body_fields = body_fields,
             .requires_auth = requires_auth,
         };
     }
+}
+
+fn extractQueryParams(comptime T: type) []const ParamMeta {
+    comptime {
+        const info = @typeInfo(T);
+        if (info != .@"struct") return &.{};
+        var out: []const ParamMeta = &.{};
+        for (info.@"struct".fields) |f| {
+            const is_opt = @typeInfo(f.type) == .optional;
+            const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
+            const required = !is_opt and f.default_value_ptr == null;
+            out = out ++ &[_]ParamMeta{.{
+                .name = f.name,
+                .schema_type = jsonTypeFor(BaseT),
+                .format = jsonFormatFor(BaseT),
+                .required = required,
+            }};
+        }
+        return out;
+    }
+}
+
+const QueryParseError = error{ MissingQueryParam, InvalidQueryParam };
+
+fn parseQueryStruct(comptime T: type, qs: anytype) QueryParseError!T {
+    var out: T = undefined;
+    inline for (@typeInfo(T).@"struct".fields) |f| {
+        const is_opt = @typeInfo(f.type) == .optional;
+        const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
+
+        if (qs.get(f.name)) |raw| {
+            const parsed = parseQueryScalar(BaseT, raw) catch return error.InvalidQueryParam;
+            @field(out, f.name) = parsed;
+        } else if (f.default_value_ptr) |def_ptr| {
+            const def: *const f.type = @ptrCast(@alignCast(def_ptr));
+            @field(out, f.name) = def.*;
+        } else if (is_opt) {
+            @field(out, f.name) = null;
+        } else {
+            return error.MissingQueryParam;
+        }
+    }
+    return out;
+}
+
+fn parseQueryScalar(comptime T: type, raw: []const u8) !T {
+    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "is_validated_field") and @hasField(T, "value")) {
+        const inner_val = try parseParam(@TypeOf(@as(T, undefined).value), raw);
+        return .{ .value = inner_val };
+    }
+    return parseParam(T, raw);
 }
 
 fn extractStructFields(comptime T: type) []const FieldSchema {
