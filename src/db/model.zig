@@ -184,6 +184,8 @@ fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @h
     return value;
 }
 
+const hidden_fields_marker = "__korent_hidden_fields";
+
 fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime FieldT: type) type {
     const fields = @typeInfo(T).@"struct".fields;
     inline for (fields) |field| {
@@ -191,10 +193,12 @@ fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime Fie
             @compileError("Cannot load relation '" ++ field_name ++ "' because " ++ @typeName(T) ++ " already has that field");
         }
     }
+    const has_hidden_marker = @hasField(T, hidden_fields_marker);
+    const extra_fields: usize = if (has_hidden_marker) 1 else 2;
 
-    comptime var names: [fields.len + 1][]const u8 = undefined;
-    comptime var types: [fields.len + 1]type = undefined;
-    comptime var attrs: [fields.len + 1]std.builtin.Type.StructField.Attributes = undefined;
+    comptime var names: [fields.len + extra_fields][]const u8 = undefined;
+    comptime var types: [fields.len + extra_fields]type = undefined;
+    comptime var attrs: [fields.len + extra_fields]std.builtin.Type.StructField.Attributes = undefined;
     inline for (fields, 0..) |field, i| {
         names[i] = field.name;
         types[i] = field.type;
@@ -204,21 +208,35 @@ fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime Fie
             .default_value_ptr = field.default_value_ptr,
         };
     }
-    names[fields.len] = field_name;
-    types[fields.len] = FieldT;
-    attrs[fields.len] = .{
-        .@"comptime" = false,
-        .@"align" = @alignOf(FieldT),
-        .default_value_ptr = null,
-    };
+    if (!has_hidden_marker) {
+        names[fields.len] = hidden_fields_marker;
+        types[fields.len] = []const []const u8;
+        attrs[fields.len] = .{ .@"comptime" = false, .@"align" = @alignOf([]const []const u8), .default_value_ptr = null };
+    }
+    const relation_index = fields.len + @intFromBool(!has_hidden_marker);
+    names[relation_index] = field_name;
+    types[relation_index] = FieldT;
+    attrs[relation_index] = .{ .@"comptime" = false, .@"align" = @alignOf(FieldT), .default_value_ptr = null };
     return @Struct(.auto, null, &names, &types, &attrs);
 }
 
-fn withFieldValue(comptime OutT: type, parent: anytype, comptime field_name: []const u8, field_value: anytype) OutT {
+fn modelHiddenFields(comptime ModelT: type) []const []const u8 {
+    if (@hasDecl(ModelT, "hidden")) return ModelT.hidden;
+    return &.{};
+}
+
+fn withFieldValue(
+    comptime OutT: type,
+    parent: anytype,
+    comptime field_name: []const u8,
+    field_value: anytype,
+    hidden_fields: []const []const u8,
+) OutT {
     var output: OutT = undefined;
     inline for (@typeInfo(@TypeOf(parent)).@"struct".fields) |field| {
         @field(output, field.name) = @field(parent, field.name);
     }
+    @field(output, hidden_fields_marker) = hidden_fields;
     @field(output, field_name) = field_value;
     return output;
 }
@@ -289,13 +307,13 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                     if (comptime belongs_to_field != null) {
                         const fk_name = belongs_to_field.?;
                         const related = try BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
-                        return withFieldValue(OutT, parent, relation_name, related);
+                        return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
                     }
 
                     const fk_name = comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(RelatedT), fk_name);
                     const related = try BaseModel(ParentT).hasMany(source, RelatedT, fk_col, fieldValue(parent.id));
-                    return withFieldValue(OutT, parent, relation_name, related);
+                    return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
                 }
 
                 /// Loads a has-many relation with optional pagination.
@@ -313,7 +331,7 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                     const fk_name = comptime hasManyForeignKeyForModel(ParentT, ChildT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
                     const related = try BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
-                    return withFieldValue(OutT, parent, relation_name, related);
+                    return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
                 }
             };
         }
