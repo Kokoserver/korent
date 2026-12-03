@@ -19,6 +19,7 @@ pub const S3 = config.S3;
 pub const Redis = config.Redis;
 pub const Cors = config.Cors;
 pub const RateLimit = config.RateLimit;
+pub const LiveKit = config.LiveKit;
 pub const MiddlewareFn = config.MiddlewareFn;
 
 /// Request context, HTTP status constants, and response visibility wrapper.
@@ -98,6 +99,7 @@ pub const Env = @import("core/env.zig").Env;
 pub const WsHub = @import("realtime/websocket.zig").Hub;
 pub const WsConn = @import("httpz").websocket.Conn;
 pub const sse = @import("realtime/sse.zig");
+pub const livekit = @import("realtime/livekit.zig");
 
 /// Top-level Korent application handle created by `Korent(cfg)`.
 pub const App = struct {

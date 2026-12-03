@@ -9,6 +9,14 @@ pub const FieldError = struct {
     message: []const u8,
 };
 
+pub fn parseJsonValue(comptime T: type, allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !T {
+    return std.json.innerParse(T, allocator, source, options);
+}
+
+pub fn stringifyJsonValue(value: anytype, jw: anytype) !void {
+    try jw.write(value);
+}
+
 // ============================================================================
 // String & Text Validators
 // ============================================================================
@@ -53,12 +61,12 @@ pub fn StringField(comptime opts: StringOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -85,12 +93,12 @@ pub const EmailField = struct {
     }
 
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-        const raw = try std.json.innerParse([]const u8, allocator, source, options);
+        const raw = try parseJsonValue([]const u8, allocator, source, options);
         return .{ .value = raw };
     }
 
     pub fn jsonStringify(self: @This(), jw: anytype) !void {
-        try jw.write(self.value);
+        try stringifyJsonValue(self.value, jw);
     }
 };
 
@@ -117,12 +125,12 @@ pub const UrlField = struct {
     }
 
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-        const raw = try std.json.innerParse([]const u8, allocator, source, options);
+        const raw = try parseJsonValue([]const u8, allocator, source, options);
         return .{ .value = raw };
     }
 
     pub fn jsonStringify(self: @This(), jw: anytype) !void {
-        try jw.write(self.value);
+        try stringifyJsonValue(self.value, jw);
     }
 };
 
@@ -155,12 +163,12 @@ pub fn SlugField(comptime opts: SlugOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -205,12 +213,12 @@ pub fn PasswordField(comptime opts: PasswordOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -241,12 +249,12 @@ pub const PhoneField = struct {
     }
 
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-        const raw = try std.json.innerParse([]const u8, allocator, source, options);
+        const raw = try parseJsonValue([]const u8, allocator, source, options);
         return .{ .value = raw };
     }
 
     pub fn jsonStringify(self: @This(), jw: anytype) !void {
-        try jw.write(self.value);
+        try stringifyJsonValue(self.value, jw);
     }
 };
 
@@ -272,12 +280,12 @@ pub const DateField = struct {
     }
 
     pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-        const raw = try std.json.innerParse([]const u8, allocator, source, options);
+        const raw = try parseJsonValue([]const u8, allocator, source, options);
         return .{ .value = raw };
     }
 
     pub fn jsonStringify(self: @This(), jw: anytype) !void {
-        try jw.write(self.value);
+        try stringifyJsonValue(self.value, jw);
     }
 };
 
@@ -299,12 +307,12 @@ pub fn ChoiceField(comptime choices: []const []const u8) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -344,12 +352,12 @@ pub fn IntField(comptime opts: anytype) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse(T, allocator, source, options);
+            const raw = try parseJsonValue(T, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -383,12 +391,12 @@ pub fn FloatField(comptime opts: anytype) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse(T, allocator, source, options);
+            const raw = try parseJsonValue(T, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -429,12 +437,12 @@ pub fn ArrayField(comptime ElemT: type, comptime opts: ArrayOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const parsed = try std.json.innerParse([]const ElemT, allocator, source, options);
+            const parsed = try parseJsonValue([]const ElemT, allocator, source, options);
             return .{ .items = parsed };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.items);
+            try stringifyJsonValue(self.items, jw);
         }
     };
 }

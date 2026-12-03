@@ -90,6 +90,13 @@ pub const RateLimitConfig = struct {
     window_seconds: u64 = 60,
 };
 
+/// LiveKit server credentials for 1:1/group WebRTC calls, screen sharing, and recording.
+pub const LiveKitConfig = struct {
+    url: []const u8,
+    api_key: []const u8,
+    api_secret: []const u8,
+};
+
 /// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
@@ -105,6 +112,7 @@ pub const Config = struct {
     redis: ?RedisConfig = null,
     cors: ?CorsConfig = null,
     rate_limit: ?RateLimitConfig = null,
+    livekit: ?LiveKitConfig = null,
     middleware: []const MiddlewareFn = &.{},
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
@@ -144,6 +152,11 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
 
 /// Helper constructor for `CorsConfig`.
 pub fn Cors(cfg: CorsConfig) CorsConfig {
+    return cfg;
+}
+
+/// Helper constructor for `LiveKitConfig`.
+pub fn LiveKit(cfg: LiveKitConfig) LiveKitConfig {
     return cfg;
 }
 

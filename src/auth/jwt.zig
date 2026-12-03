@@ -32,6 +32,11 @@ pub const Error = error{
 
 /// Signs `claims` into an HS256 JWT string (`<header>.<payload>.<signature>`).
 pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![]u8 {
+    return signPayload(allocator, secret, claims);
+}
+
+/// Serializes and signs an arbitrary JSON payload using the HS256 JWT format.
+pub fn signPayload(allocator: std.mem.Allocator, secret: []const u8, payload: anytype) ![]u8 {
     // Step 1: Base64url-encode the fixed HS256 header.
     const header_b64_len = b64url.Encoder.calcSize(jwt_header_json.len);
     const header_b64 = try allocator.alloc(u8, header_b64_len);
@@ -39,7 +44,7 @@ pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![
     _ = b64url.Encoder.encode(header_b64, jwt_header_json);
 
     // Step 2: Serialize and base64url-encode the claims JSON payload.
-    const payload_json = try std.json.Stringify.valueAlloc(allocator, claims, .{ .emit_null_optional_fields = false });
+    const payload_json = try std.json.Stringify.valueAlloc(allocator, payload, .{ .emit_null_optional_fields = false });
     defer allocator.free(payload_json);
 
     const payload_b64_len = b64url.Encoder.calcSize(payload_json.len);

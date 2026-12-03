@@ -30,6 +30,7 @@ pub const Handler = struct {
     rate_limit: ?config.RateLimitConfig = null,
     middleware: []const config.MiddlewareFn = &.{},
     hub: ?*ws.Hub = null,
+    livekit: ?config.LiveKitConfig = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
 
@@ -66,6 +67,7 @@ pub const Handler = struct {
                 .redis = self.redis,
                 .jobs = self.jobs,
                 .hub = self.hub,
+                .livekit = self.livekit,
             };
             for (self.middleware) |mw| {
                 if (!(try mw(&ctx))) {
@@ -225,6 +227,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .rate_limit = cfg.rate_limit,
         .middleware = cfg.middleware,
         .hub = &hub,
+        .livekit = cfg.livekit,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
     };

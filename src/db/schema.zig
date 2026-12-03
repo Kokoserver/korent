@@ -90,12 +90,12 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -123,12 +123,12 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -149,12 +149,12 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
         value: []const u8,
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
             return .{ .value = raw };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -175,11 +175,11 @@ pub fn BoolField(comptime opts: BoolFieldOpts) type {
         value: bool,
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            return .{ .value = try std.json.innerParse(bool, allocator, source, options) };
+            return .{ .value = try validation.parseJsonValue(bool, allocator, source, options) };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -228,11 +228,11 @@ pub fn IntField(comptime opts: anytype) type {
         }
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            return .{ .value = try std.json.innerParse(T, allocator, source, options) };
+            return .{ .value = try validation.parseJsonValue(T, allocator, source, options) };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -253,11 +253,11 @@ pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
         value: i64,
 
         pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
-            return .{ .value = try std.json.innerParse(i64, allocator, source, options) };
+            return .{ .value = try validation.parseJsonValue(i64, allocator, source, options) };
         }
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
-            try jw.write(self.value);
+            try validation.stringifyJsonValue(self.value, jw);
         }
     };
 }
@@ -297,6 +297,20 @@ pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) typ
 // Comptime Auto-DDL Generator (Django-style: Struct -> CREATE TABLE SQL)
 // ============================================================================
 
+fn columnConstraintSuffix(
+    comptime is_primary: bool,
+    comptime is_nullable: bool,
+    comptime is_unique: bool,
+    comptime default_expr: ?[]const u8,
+) []const u8 {
+    var suffix: []const u8 = "";
+    if (is_primary) suffix = suffix ++ " PRIMARY KEY";
+    if (!is_nullable and !is_primary) suffix = suffix ++ " NOT NULL";
+    if (is_unique) suffix = suffix ++ " UNIQUE";
+    if (default_expr) |def| suffix = suffix ++ " DEFAULT " ++ def;
+    return suffix;
+}
+
 /// Generates `CREATE TABLE IF NOT EXISTS ...` PostgreSQL DDL at comptime directly from a model struct `T`.
 /// Supports Django-style `korent.db.*Field`, `korent.validation.*Field`, `Uuid`, and plain Zig types (`?T` = nullable).
 pub fn createTableSql(comptime T: type) []const u8 {
@@ -326,10 +340,7 @@ pub fn createTableSql(comptime T: type) []const u8 {
                 null;
 
             sql = sql ++ "    " ++ f.name ++ " " ++ col_sql_type;
-            if (is_primary) sql = sql ++ " PRIMARY KEY";
-            if (!is_nullable and !is_primary) sql = sql ++ " NOT NULL";
-            if (is_unique) sql = sql ++ " UNIQUE";
-            if (default_expr) |def| sql = sql ++ " DEFAULT " ++ def;
+            sql = sql ++ columnConstraintSuffix(is_primary, is_nullable, is_unique, default_expr);
 
             if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_foreign_key")) {
                 fk_clauses = fk_clauses ++ ",\n    FOREIGN KEY (" ++ f.name ++ ") REFERENCES " ++ BaseT.fk_table ++ "(" ++ BaseT.fk_column ++ ")";
@@ -409,6 +420,21 @@ pub const Column = struct {
         return self;
     }
 };
+
+fn appendColumnConstraints(
+    buf: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    col: Column,
+    include_primary: bool,
+) !void {
+    if (include_primary and col.is_primary) try buf.appendSlice(allocator, " PRIMARY KEY");
+    if (!col.is_nullable and !col.is_primary) try buf.appendSlice(allocator, " NOT NULL");
+    if (col.is_unique) try buf.appendSlice(allocator, " UNIQUE");
+    if (col.default_expr) |def| {
+        try buf.appendSlice(allocator, " DEFAULT ");
+        try buf.appendSlice(allocator, def);
+    }
+}
 
 pub const ForeignKeyDef = struct {
     column: []const u8,
@@ -500,13 +526,7 @@ pub fn validateIdentifier(ident: []const u8) !void {
             try buf.appendSlice(a, col.name);
             try buf.appendSlice(a, " ");
             try buf.appendSlice(a, col.sql_type);
-            if (col.is_primary) try buf.appendSlice(a, " PRIMARY KEY");
-            if (!col.is_nullable and !col.is_primary) try buf.appendSlice(a, " NOT NULL");
-            if (col.is_unique) try buf.appendSlice(a, " UNIQUE");
-            if (col.default_expr) |def| {
-                try buf.appendSlice(a, " DEFAULT ");
-                try buf.appendSlice(a, def);
-            }
+            try appendColumnConstraints(&buf, a, col, true);
         }
 
         for (self.foreign_keys.items) |fk| {
@@ -544,12 +564,7 @@ pub fn validateIdentifier(ident: []const u8) !void {
             try buf.appendSlice(a, col.name);
             try buf.append(a, ' ');
             try buf.appendSlice(a, col.sql_type);
-            if (!col.is_nullable and !col.is_primary) try buf.appendSlice(a, " NOT NULL");
-            if (col.is_unique) try buf.appendSlice(a, " UNIQUE");
-            if (col.default_expr) |def| {
-                try buf.appendSlice(a, " DEFAULT ");
-                try buf.appendSlice(a, def);
-            }
+            try appendColumnConstraints(&buf, a, col, false);
             try buf.append(a, ';');
         }
         return buf.toOwnedSlice(a);

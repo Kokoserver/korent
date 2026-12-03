@@ -29,8 +29,6 @@ pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) 
     if (keep_count == 0) @compileError("Omit() cannot exclude all fields of " ++ @typeName(T));
 
     comptime var names: [keep_count][]const u8 = undefined;
-    comptime var types: [keep_count]type = undefined;
-    comptime var attrs: [keep_count]std.builtin.Type.StructField.Attributes = undefined;
     comptime var idx: usize = 0;
     inline for (all_fields) |f| {
         comptime var skip = false;
@@ -39,16 +37,10 @@ pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) 
         }
         if (!skip) {
             names[idx] = f.name;
-            types[idx] = f.type;
-            attrs[idx] = .{
-                .@"comptime" = f.is_comptime,
-                .@"align" = f.alignment,
-                .default_value_ptr = f.default_value_ptr,
-            };
             idx += 1;
         }
     }
-    return @Struct(.auto, null, &names, &types, &attrs);
+    return projectStruct(T, &names);
 }
 
 /// Creates a projected struct type containing ONLY the fields of `T` listed in `included`.
@@ -57,23 +49,34 @@ pub fn Pick(comptime T: type, comptime included: []const std.meta.FieldEnum(T)) 
     const all_fields = @typeInfo(T).@"struct".fields;
 
     comptime var names: [included.len][]const u8 = undefined;
-    comptime var types: [included.len]type = undefined;
-    comptime var attrs: [included.len]std.builtin.Type.StructField.Attributes = undefined;
+    _ = all_fields;
     inline for (included, 0..) |inc, idx| {
-        const target_name = @tagName(inc);
+        names[idx] = @tagName(inc);
+    }
+    return projectStruct(T, &names);
+}
+
+fn projectStruct(comptime T: type, comptime names: []const []const u8) type {
+    const all_fields = @typeInfo(T).@"struct".fields;
+    comptime var types: [names.len]type = undefined;
+    comptime var attrs: [names.len]std.builtin.Type.StructField.Attributes = undefined;
+
+    inline for (names, 0..) |name, idx| {
+        var found = false;
         inline for (all_fields) |f| {
-            if (comptime std.mem.eql(u8, f.name, target_name)) {
-                names[idx] = f.name;
+            if (comptime std.mem.eql(u8, f.name, name)) {
                 types[idx] = f.type;
                 attrs[idx] = .{
                     .@"comptime" = f.is_comptime,
                     .@"align" = f.alignment,
                     .default_value_ptr = f.default_value_ptr,
                 };
+                found = true;
             }
         }
+        if (!found) @compileError("Unknown field '" ++ name ++ "' in projection of " ++ @typeName(T));
     }
-    return @Struct(.auto, null, &names, &types, &attrs);
+    return @Struct(.auto, null, names, &types, &attrs);
 }
 
 /// Read-only ORM projection for `Model(T).exclude(...)` and `Model(T).select(...)`.

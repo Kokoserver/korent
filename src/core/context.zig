@@ -14,6 +14,7 @@ const redis_mod = @import("../jobs/redis.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
 const sse_mod = @import("../realtime/sse.zig");
+const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
 
 const RequestUserSlot = struct {
@@ -49,6 +50,7 @@ pub const Context = struct {
     redis: ?*redis_mod.Client = null,
     jobs: ?JobQueue = null,
     hub: ?*ws.Hub = null,
+    livekit: ?config.LiveKitConfig = null,
 
     /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
@@ -218,6 +220,20 @@ pub const Context = struct {
         const ct = self.header("content-type") orelse return error.InvalidContentType;
         const body = self.req.body() orelse return error.MalformedMultipart;
         return multipart_mod.parse(self.arena, ct, body, max_file_bytes);
+    }
+
+    /// Signs a LiveKit WebRTC room token using `ctx.livekit` and `ctx.arena`.
+    pub fn livekitToken(self: *Context, opts: livekit_mod.TokenOptions) ![]u8 {
+        const lk = self.livekit orelse return error.LiveKitNotConfigured;
+        return livekit_mod.createToken(self.arena, self.io, lk, opts);
+    }
+
+    /// Verifies an incoming LiveKit webhook request (`Authorization` JWT + SHA-256 body hash).
+    pub fn verifyLivekitWebhook(self: *Context) !livekit_mod.WebhookEvent {
+        const lk = self.livekit orelse return error.LiveKitNotConfigured;
+        const auth_hdr = self.header("authorization") orelse return error.InvalidFormat;
+        const body = self.req.body() orelse return error.InvalidBodyHash;
+        return livekit_mod.verifyWebhook(self.arena, self.io, lk, auth_hdr, body);
     }
 
     /// Creates an arena-backed Server-Sent Events (`text/event-stream`) builder.

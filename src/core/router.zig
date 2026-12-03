@@ -195,44 +195,28 @@ pub const Route = union(enum) {
 };
 
 pub fn Get(comptime pattern: []const u8, comptime handler: anytype) Route {
-    return .{ .path = .{
-        .method = .GET,
-        .pattern = pattern,
-        .action = wrap(pattern, handler),
-        .meta = comptime extractMeta(pattern, handler),
-    } };
+    return methodRoute(.GET, pattern, handler);
 }
 
 pub fn Post(comptime pattern: []const u8, comptime handler: anytype) Route {
-    return .{ .path = .{
-        .method = .POST,
-        .pattern = pattern,
-        .action = wrap(pattern, handler),
-        .meta = comptime extractMeta(pattern, handler),
-    } };
+    return methodRoute(.POST, pattern, handler);
 }
 
 pub fn Put(comptime pattern: []const u8, comptime handler: anytype) Route {
-    return .{ .path = .{
-        .method = .PUT,
-        .pattern = pattern,
-        .action = wrap(pattern, handler),
-        .meta = comptime extractMeta(pattern, handler),
-    } };
+    return methodRoute(.PUT, pattern, handler);
 }
 
 pub fn Patch(comptime pattern: []const u8, comptime handler: anytype) Route {
-    return .{ .path = .{
-        .method = .PATCH,
-        .pattern = pattern,
-        .action = wrap(pattern, handler),
-        .meta = comptime extractMeta(pattern, handler),
-    } };
+    return methodRoute(.PATCH, pattern, handler);
 }
 
 pub fn Delete(comptime pattern: []const u8, comptime handler: anytype) Route {
+    return methodRoute(.DELETE, pattern, handler);
+}
+
+fn methodRoute(comptime method: httpz.Method, comptime pattern: []const u8, comptime handler: anytype) Route {
     return .{ .path = .{
-        .method = .DELETE,
+        .method = method,
         .pattern = pattern,
         .action = wrap(pattern, handler),
         .meta = comptime extractMeta(pattern, handler),
@@ -262,6 +246,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
                 .redis = h.redis,
                 .jobs = h.jobs,
                 .hub = h.hub,
+                .livekit = h.livekit,
             };
             if (try mw(&ctx)) {
                 try inner.action(h, req, res);
@@ -327,6 +312,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 .redis = h.redis,
                 .jobs = h.jobs,
                 .hub = h.hub,
+                .livekit = h.livekit,
             };
             var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
             comptime var param_idx: usize = 0;
