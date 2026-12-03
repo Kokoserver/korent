@@ -52,12 +52,10 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 }
 
 fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    const db = ctx.db orelse return ctx.status(500, .{ .detail = "Database not configured" });
-
-    const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(db, ctx.arena, user_id)) orelse {
+    const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
-    const posts = try korent.Model(User).hasMany(db, ctx.arena, Post, .user_id, user_id);
+    const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
 
     try ctx.ok(.{
         .user = user,

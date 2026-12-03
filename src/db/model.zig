@@ -5,7 +5,6 @@
 
 const std = @import("std");
 const db_iface = @import("database.zig");
-const Database = db_iface.Database;
 const Value = db_iface.Value;
 const Row = db_iface.Row;
 
@@ -102,19 +101,37 @@ pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
             return select_all_sql ++ " WHERE " ++ @tagName(col) ++ " = $1 LIMIT 1";
         }
 
-        pub fn findById(db: Database, allocator: std.mem.Allocator, id: anytype) !?OutT {
+        pub fn findById(source: anytype, id: anytype) !?OutT {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return findByIdWithAllocator(request_db.database, request_db.allocator, id);
+        }
+
+        pub fn findByIdWithAllocator(source: anytype, allocator: std.mem.Allocator, id: anytype) !?OutT {
+            const db = try db_iface.resolveDatabase(source);
             const q = db_iface.sqlForDialect(select_by_id_sql, db.dialect);
             const row = (try db.queryOne(allocator, q, &.{Value.from(id)})) orelse return null;
             return try hydrateStruct(OutT, row, allocator);
         }
 
-        pub fn findBy(db: Database, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(BaseT), value: anytype) !?OutT {
+        pub fn findBy(source: anytype, comptime col: std.meta.FieldEnum(BaseT), value: anytype) !?OutT {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return findByWithAllocator(request_db.database, request_db.allocator, col, value);
+        }
+
+        pub fn findByWithAllocator(source: anytype, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(BaseT), value: anytype) !?OutT {
+            const db = try db_iface.resolveDatabase(source);
             const q = db_iface.sqlForDialect(comptime findBySql(col), db.dialect);
             const row = (try db.queryOne(allocator, q, &.{Value.from(value)})) orelse return null;
             return try hydrateStruct(OutT, row, allocator);
         }
 
-        pub fn all(db: Database, allocator: std.mem.Allocator) ![]OutT {
+        pub fn all(source: anytype) ![]OutT {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return allWithAllocator(request_db.database, request_db.allocator);
+        }
+
+        pub fn allWithAllocator(source: anytype, allocator: std.mem.Allocator) ![]OutT {
+            const db = try db_iface.resolveDatabase(source);
             const rows = try db.queryAll(allocator, select_all_sql, &.{});
             const items = try allocator.alloc(OutT, rows.len);
             for (rows, 0..) |row, i| {
@@ -166,13 +183,13 @@ pub fn Model(comptime T: type) type {
         };
 
         /// Exclude specific columns from the SQL `SELECT` and returned struct at comptime.
-        /// Example: `Model(User).exclude(&.{ .password_hash }).findById(db, ctx.arena, id)`
+        /// Example: `Model(User).exclude(&.{ .password_hash }).findById(ctx.db, id)`
         pub fn exclude(comptime excluded: []const std.meta.FieldEnum(T)) type {
             return ProjectedModel(T, Omit(T, excluded));
         }
 
         /// Select ONLY specific columns in the SQL `SELECT` and returned struct at comptime.
-        /// Example: `Model(User).select(&.{ .id, .username }).all(db, ctx.arena)`
+        /// Example: `Model(User).select(&.{ .id, .username }).all(ctx.db)`
         pub fn select(comptime included: []const std.meta.FieldEnum(T)) type {
             return ProjectedModel(T, Pick(T, included));
         }
@@ -200,8 +217,28 @@ pub fn Model(comptime T: type) type {
             };
         }
 
-        /// INSERT a new record and return the saved row.
-        pub fn create(db: Database, allocator: std.mem.Allocator, item: T) !T {
+        /// INSERT a new record using the request-bound allocator.
+        pub fn create(source: anytype, item: anytype) !T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return createWithAllocator(request_db.database, request_db.allocator, item);
+        }
+
+        /// INSERT a new record with an explicit allocator.
+        pub fn createWithAllocator(source: anytype, allocator: std.mem.Allocator, item: anytype) !T {
+            const db = try db_iface.resolveDatabase(source);
+            const ItemT = @TypeOf(item);
+            if (@typeInfo(ItemT) != .@"struct") {
+                @compileError("Model.create() expects a struct of field values");
+            }
+            const item_fields = @typeInfo(ItemT).@"struct".fields;
+            if (item_fields.len != fields.len) {
+                @compileError("Model.create() expects all fields of " ++ @typeName(T));
+            }
+            inline for (item_fields) |f| {
+                if (!@hasField(T, f.name)) {
+                    @compileError("Field '" ++ f.name ++ "' does not exist on model " ++ @typeName(T));
+                }
+            }
             var params: [fields.len]Value = undefined;
             inline for (fields, 0..) |f, i| {
                 params[i] = Value.from(@field(item, f.name));
@@ -211,8 +248,15 @@ pub fn Model(comptime T: type) type {
             return try hydrate(row, allocator);
         }
 
+        /// Partial or full UPDATE by ID using the request-bound allocator.
+        pub fn update(source: anytype, id: anytype, patch: anytype) !?T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return updateWithAllocator(request_db.database, request_db.allocator, id, patch);
+        }
+
         /// Partial or full UPDATE by ID using any struct whose fields are a subset of T.
-        pub fn update(db: Database, allocator: std.mem.Allocator, id: anytype, patch: anytype) !?T {
+        pub fn updateWithAllocator(source: anytype, allocator: std.mem.Allocator, id: anytype, patch: anytype) !?T {
+            const db = try db_iface.resolveDatabase(source);
             const PatchT = @TypeOf(patch);
             const p_fields = @typeInfo(PatchT).@"struct".fields;
             const q = db_iface.sqlForDialect(comptime updateSql(PatchT), db.dialect);
@@ -227,22 +271,43 @@ pub fn Model(comptime T: type) type {
             return try hydrate(row, allocator);
         }
 
-        /// SELECT by primary key `id`.
-        pub fn findById(db: Database, allocator: std.mem.Allocator, id: anytype) !?T {
+        /// SELECT by primary key `id` using the request-bound allocator.
+        pub fn findById(source: anytype, id: anytype) !?T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return findByIdWithAllocator(request_db.database, request_db.allocator, id);
+        }
+
+        /// SELECT by primary key `id` with an explicit allocator.
+        pub fn findByIdWithAllocator(source: anytype, allocator: std.mem.Allocator, id: anytype) !?T {
+            const db = try db_iface.resolveDatabase(source);
             const q = db_iface.sqlForDialect(select_by_id_sql, db.dialect);
             const row = (try db.queryOne(allocator, q, &.{Value.from(id)})) orelse return null;
             return try hydrate(row, allocator);
         }
 
-        /// Comptime-checked single-column lookup (e.g. `Model(User).findBy(db, ctx.arena, .email, "a@b.com")`).
-        pub fn findBy(db: Database, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
+        /// Comptime-checked single-column lookup using the request-bound allocator.
+        pub fn findBy(source: anytype, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return findByWithAllocator(request_db.database, request_db.allocator, col, value);
+        }
+
+        /// Comptime-checked single-column lookup with an explicit allocator.
+        pub fn findByWithAllocator(source: anytype, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
+            const db = try db_iface.resolveDatabase(source);
             const q = db_iface.sqlForDialect(comptime findBySql(col), db.dialect);
             const row = (try db.queryOne(allocator, q, &.{Value.from(value)})) orelse return null;
             return try hydrate(row, allocator);
         }
 
-        /// SELECT all rows.
-        pub fn all(db: Database, allocator: std.mem.Allocator) ![]T {
+        /// SELECT all rows using the request-bound allocator.
+        pub fn all(source: anytype) ![]T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return allWithAllocator(request_db.database, request_db.allocator);
+        }
+
+        /// SELECT all rows with an explicit allocator.
+        pub fn allWithAllocator(source: anytype, allocator: std.mem.Allocator) ![]T {
+            const db = try db_iface.resolveDatabase(source);
             const rows = try db.queryAll(allocator, select_all_sql, &.{});
             const items = try allocator.alloc(T, rows.len);
             for (rows, 0..) |row, i| {
@@ -252,28 +317,42 @@ pub fn Model(comptime T: type) type {
         }
 
         /// DELETE by primary key `id`.
-        pub fn deleteById(db: Database, id: anytype) !bool {
+        pub fn deleteById(source: anytype, id: anytype) !bool {
+            const db = try db_iface.resolveDatabase(source);
             const q = db_iface.sqlForDialect(delete_by_id_sql, db.dialect);
             const affected = try db.exec(q, &.{Value.from(id)});
             return affected > 0;
         }
 
         /// COUNT(*) rows in table.
-        pub fn count(db: Database) !i64 {
+        pub fn count(source: anytype) !i64 {
+            const db = try db_iface.resolveDatabase(source);
             var buf: [128]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             const row = (try db.queryOne(fba.allocator(), count_sql, &.{})) orelse return 0;
             return try row.get(i64, 0, fba.allocator());
         }
 
-        /// One-to-Many: e.g. `Model(User).hasMany(db, ctx.arena, Post, .user_id, user.id)`
+        /// One-to-Many using the request-bound allocator.
         pub fn hasMany(
-            db: Database,
+            source: anytype,
+            comptime Child: type,
+            comptime fk_col: std.meta.FieldEnum(Child),
+            parent_id: anytype,
+        ) ![]Child {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return hasManyWithAllocator(request_db.database, request_db.allocator, Child, fk_col, parent_id);
+        }
+
+        /// One-to-Many: e.g. `Model(User).hasManyWithAllocator(db, allocator, Post, .user_id, user.id)`
+        pub fn hasManyWithAllocator(
+            source: anytype,
             allocator: std.mem.Allocator,
             comptime Child: type,
             comptime fk_col: std.meta.FieldEnum(Child),
             parent_id: anytype,
         ) ![]Child {
+            const db = try db_iface.resolveDatabase(source);
             const child_fields = @typeInfo(Child).@"struct".fields;
             comptime var child_cols: []const u8 = "";
             inline for (child_fields, 0..) |f, i| {
@@ -291,25 +370,44 @@ pub fn Model(comptime T: type) type {
             return items;
         }
 
-        /// One-to-One: e.g. `Model(User).hasOne(db, ctx.arena, Profile, .user_id, user.id)`
+        /// One-to-One using the request-bound allocator.
         pub fn hasOne(
-            db: Database,
+            source: anytype,
+            comptime Child: type,
+            comptime fk_col: std.meta.FieldEnum(Child),
+            parent_id: anytype,
+        ) !?Child {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return hasOneWithAllocator(request_db.database, request_db.allocator, Child, fk_col, parent_id);
+        }
+
+        pub fn hasOneWithAllocator(
+            source: anytype,
             allocator: std.mem.Allocator,
             comptime Child: type,
             comptime fk_col: std.meta.FieldEnum(Child),
             parent_id: anytype,
         ) !?Child {
-            return Model(Child).findBy(db, allocator, fk_col, parent_id);
+            return Model(Child).findByWithAllocator(source, allocator, fk_col, parent_id);
         }
 
-        /// Inverse (Many-to-One): e.g. `Model(Post).belongsTo(db, ctx.arena, User, post.user_id)`
+        /// Inverse (Many-to-One) using the request-bound allocator.
         pub fn belongsTo(
-            db: Database,
+            source: anytype,
+            comptime Parent: type,
+            fk_value: anytype,
+        ) !?Parent {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return belongsToWithAllocator(request_db.database, request_db.allocator, Parent, fk_value);
+        }
+
+        pub fn belongsToWithAllocator(
+            source: anytype,
             allocator: std.mem.Allocator,
             comptime Parent: type,
             fk_value: anytype,
         ) !?Parent {
-            return Model(Parent).findById(db, allocator, fk_value);
+            return Model(Parent).findByIdWithAllocator(source, allocator, fk_value);
         }
 
         pub fn hydrate(row: Row, allocator: std.mem.Allocator) !T {

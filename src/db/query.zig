@@ -46,6 +46,15 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             return .{ .db = db, .allocator = allocator };
         }
 
+        pub fn fromDatabase(source: anytype) !Self {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return .{ .db = request_db.database, .allocator = request_db.allocator };
+        }
+
+        pub fn fromDatabaseWithAllocator(source: anytype, allocator: std.mem.Allocator) !Self {
+            return .{ .db = try db_iface.resolveDatabase(source), .allocator = allocator };
+        }
+
         /// Exclude specific columns from the SQL `SELECT` and returned struct at comptime.
         pub fn exclude(comptime excluded: []const std.meta.FieldEnum(BaseT)) type {
             return ProjectedQuery(BaseT, Omit(BaseT, excluded));

@@ -100,6 +100,12 @@ pub const LiveKitConfig = struct {
 /// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
+/// Application startup callback. Runs after built-in subsystems are initialized and before the HTTP server listens.
+pub const StartupFn = *const fn (io: std.Io, allocator: std.mem.Allocator) anyerror!void;
+
+/// Application shutdown callback. Runs when the HTTP server exits, including startup or listen failures.
+pub const ShutdownFn = *const fn (io: std.Io, allocator: std.mem.Allocator) anyerror!void;
+
 /// Root configuration passed to `korent.Korent(.{ ... })`.
 pub const Config = struct {
     port: u16 = 8080,
@@ -118,6 +124,8 @@ pub const Config = struct {
     migrations: []const Migration = &.{},
     worker_queue: []const u8 = "default",
     worker_handler: ?WorkerFn = null,
+    on_startup: ?StartupFn = null,
+    on_shutdown: ?ShutdownFn = null,
 };
 
 /// Helper constructor for `DocsConfig`.
