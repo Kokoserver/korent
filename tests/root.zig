@@ -7,4 +7,5 @@ test {
     _ = @import("realtime_test.zig");
     _ = @import("storage_test.zig");
     _ = @import("validation_test.zig");
+    _ = @import("security_test.zig");
 }

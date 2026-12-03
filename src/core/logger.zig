@@ -1,5 +1,5 @@
 //! Zero-allocation structured JSON logger for `std.Options.logFn`.
-//! Emits one-line JSON records to stderr for log aggregators (Loki, Datadog, journalctl).
+//! Emits properly JSON-escaped one-line records to stderr to prevent log injection.
 
 const std = @import("std");
 
@@ -21,11 +21,11 @@ pub fn jsonLogFn(
     const w = std.debug.lockStderr(&buffer).terminal().writer;
     defer std.debug.unlockStderr();
 
-    // Step 3: Format and emit the JSON line.
+    // Step 3: Format and emit the JSON-escaped log line.
     formatJsonLog(w, ts, level, scope, format, args) catch {};
 }
 
-/// Formats a single JSON log record into any `std.Io.Writer`.
+/// Formats a single JSON log record into `w`, escaping special characters in the message.
 pub fn formatJsonLog(
     w: *std.Io.Writer,
     ts: i64,
@@ -38,6 +38,28 @@ pub fn formatJsonLog(
         "{{\"ts\":{d},\"level\":\"{s}\",\"scope\":\"{s}\",\"msg\":\"",
         .{ ts, @tagName(level), @tagName(scope) },
     );
-    try w.print(format, args);
+
+    var msg_buf: [2048]u8 = undefined;
+    var fbs = std.Io.Writer.fixed(&msg_buf);
+    fbs.print(format, args) catch {};
+    try writeJsonEscaped(w, fbs.buffered());
+
     try w.writeAll("\"}\n");
+}
+
+fn writeJsonEscaped(w: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+    for (bytes) |c| {
+        switch (c) {
+            '"' => try w.writeAll("\\\""),
+            '\\' => try w.writeAll("\\\\"),
+            '\n' => try w.writeAll("\\n"),
+            '\r' => try w.writeAll("\\r"),
+            '\t' => try w.writeAll("\\t"),
+            else => if (c < 0x20) {
+                try w.print("\\u{x:0>4}", .{c});
+            } else {
+                try w.writeByte(c);
+            },
+        }
+    }
 }

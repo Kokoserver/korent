@@ -79,9 +79,14 @@ pub fn verify(allocator: std.mem.Allocator, io: std.Io, secret: []const u8, toke
     return verifyAt(allocator, secret, token, now);
 }
 
+const max_token_bytes: usize = 8192;
+
 /// Verifies `token` against `secret` at an explicit Unix timestamp `now_sec`.
 pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const u8, now_sec: i64) Error!Claims {
-    // Step 1: Split into exactly 3 dot-separated segments.
+    // Step 1: Guard against empty secrets, oversized tokens, and invalid segment counts.
+    if (secret.len == 0) return error.InvalidSignature;
+    if (token.len == 0 or token.len > max_token_bytes) return error.InvalidFormat;
+
     var it = std.mem.splitScalar(u8, token, '.');
     const header_b64 = it.next() orelse return error.InvalidFormat;
     const payload_b64 = it.next() orelse return error.InvalidFormat;
@@ -117,6 +122,9 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
     defer parsed_header.deinit();
     if (!std.mem.eql(u8, parsed_header.value.alg, "HS256")) {
         return error.InvalidHeader;
+    }
+    if (parsed_header.value.typ) |typ| {
+        if (!std.mem.eql(u8, typ, "JWT")) return error.InvalidHeader;
     }
 
     // Step 4: Decode payload JSON into Claims and check expiration.

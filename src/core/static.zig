@@ -16,10 +16,13 @@ pub fn Static(comptime url_prefix: []const u8, comptime root_dir: []const u8) ro
                 return;
             };
 
-            // Step 2: Reject directory traversal or absolute path attempts.
-            if (std.mem.indexOf(u8, rel, "..") != null or
-                std.mem.startsWith(u8, rel, "/") or
-                std.mem.startsWith(u8, rel, "\\"))
+            // Step 2: Reject directory traversal, null bytes, backslashes, or absolute/drive paths.
+            if (rel.len == 0 or
+                std.mem.indexOf(u8, rel, "..") != null or
+                std.mem.indexOfScalar(u8, rel, 0) != null or
+                std.mem.indexOfScalar(u8, rel, '\\') != null or
+                std.mem.indexOfScalar(u8, rel, ':') != null or
+                std.mem.startsWith(u8, rel, "/"))
             {
                 res.status = 403;
                 return;

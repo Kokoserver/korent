@@ -56,6 +56,14 @@ pub const Hub = struct {
                     break;
                 }
             }
+            // Remove empty room entries to prevent unbounded memory growth from transient rooms.
+            if (list.items.len == 0) {
+                if (self.rooms.fetchRemove(room)) |removed| {
+                    var rem_list = removed.value;
+                    rem_list.deinit(self.allocator);
+                    self.allocator.free(removed.key);
+                }
+            }
         }
     }
 

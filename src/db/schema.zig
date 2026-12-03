@@ -423,7 +423,17 @@ pub const Blueprint = struct {
         return &self.foreign_keys.items[self.foreign_keys.items.len - 1];
     }
 
+/// Validates that a dynamic SQL identifier contains only `[a-zA-Z0-9_]` and does not start with a digit.
+pub fn validateIdentifier(ident: []const u8) !void {
+    if (ident.len == 0 or ident.len > 63) return error.InvalidSqlIdentifier;
+    if (std.ascii.isDigit(ident[0])) return error.InvalidSqlIdentifier;
+    for (ident) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidSqlIdentifier;
+    }
+}
+
     pub fn toCreateSql(self: *const Blueprint) ![]u8 {
+        try validateIdentifier(self.table_name);
         var buf: std.ArrayList(u8) = .empty;
         const a = self.allocator;
 
@@ -432,6 +442,7 @@ pub const Blueprint = struct {
         try buf.appendSlice(a, " (\n");
 
         for (self.columns.items, 0..) |col, i| {
+            try validateIdentifier(col.name);
             if (i > 0) try buf.appendSlice(a, ",\n");
             try buf.appendSlice(a, "    ");
             try buf.appendSlice(a, col.name);
@@ -447,6 +458,9 @@ pub const Blueprint = struct {
         }
 
         for (self.foreign_keys.items) |fk| {
+            try validateIdentifier(fk.column);
+            try validateIdentifier(fk.ref_table);
+            try validateIdentifier(fk.ref_column);
             try buf.appendSlice(a, ",\n    FOREIGN KEY (");
             try buf.appendSlice(a, fk.column);
             try buf.appendSlice(a, ") REFERENCES ");
@@ -488,6 +502,7 @@ pub const Schema = struct {
     }
 
     pub fn dropIfExists(self: *Schema, table_name: []const u8) !void {
+        try Blueprint.validateIdentifier(table_name);
         const sql = try std.fmt.allocPrint(self.allocator, "DROP TABLE IF EXISTS {s} CASCADE;", .{table_name});
         _ = try self.conn.exec(sql, .{});
     }

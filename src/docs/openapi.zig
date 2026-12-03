@@ -61,8 +61,14 @@ pub fn buildSpecJson(
 }
 
 /// Build an interactive HTML documentation page (Scalar UI) pointing at `docs.openapi_path`.
+/// Escapes `docs.title` and `docs.openapi_path` to prevent HTML/attribute XSS injection.
 /// Caller owns the returned slice.
 pub fn buildDocsHtml(allocator: std.mem.Allocator, docs: config.DocsConfig) ![]u8 {
+    const safe_title = try htmlEscape(allocator, docs.title);
+    defer allocator.free(safe_title);
+    const safe_url = try htmlEscape(allocator, docs.openapi_path);
+    defer allocator.free(safe_url);
+
     return std.fmt.allocPrint(
         allocator,
         \\<!doctype html>
@@ -79,8 +85,24 @@ pub fn buildDocsHtml(allocator: std.mem.Allocator, docs: config.DocsConfig) ![]u
         \\</html>
         \\
     ,
-        .{ docs.title, docs.openapi_path },
+        .{ safe_title, safe_url },
     );
+}
+
+fn htmlEscape(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (input) |c| {
+        switch (c) {
+            '&' => try out.appendSlice(allocator, "&amp;"),
+            '<' => try out.appendSlice(allocator, "&lt;"),
+            '>' => try out.appendSlice(allocator, "&gt;"),
+            '"' => try out.appendSlice(allocator, "&quot;"),
+            '\'' => try out.appendSlice(allocator, "&#x27;"),
+            else => try out.append(allocator, c),
+        }
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 fn collectPaths(

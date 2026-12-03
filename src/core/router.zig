@@ -132,6 +132,11 @@ pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Rou
                 return;
             };
             const room = req.param("room") orelse "global";
+            if (room.len == 0 or room.len > 128) {
+                res.status = 400;
+                try res.json(.{ .detail = "Invalid WebSocket room name" }, .{});
+                return;
+            }
             const ws_ctx = ws.Client.Context{
                 .hub = hub,
                 .room = room,

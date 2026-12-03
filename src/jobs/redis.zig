@@ -4,6 +4,8 @@
 const std = @import("std");
 const RedisConfig = @import("../core/config.zig").RedisConfig;
 
+const max_bulk_bytes: usize = 64 * 1024 * 1024;
+
 pub const Client = struct {
     io: std.Io,
     stream: std.Io.net.Stream,
@@ -112,7 +114,9 @@ pub const Client = struct {
             '$' => {
                 const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
                 if (len < 0) return allocator.dupe(u8, "");
-                const out = try allocator.alloc(u8, @intCast(len));
+                const ulen: usize = @intCast(len);
+                if (ulen > max_bulk_bytes) return error.RedisReplyTooLarge;
+                const out = try allocator.alloc(u8, ulen);
                 errdefer allocator.free(out);
                 try reader.readSliceAll(out);
                 try reader.discardAll(2); // trailing \r\n
@@ -151,6 +155,7 @@ fn readBulkString(allocator: std.mem.Allocator, reader: *std.Io.Reader, discard:
     if (len < 0) return null;
 
     const ulen: usize = @intCast(len);
+    if (ulen > max_bulk_bytes) return error.RedisReplyTooLarge;
     if (discard) {
         try reader.discardAll(ulen + 2);
         return null;

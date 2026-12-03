@@ -179,7 +179,10 @@ fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(Cre
     }
 
     if (ctx.hub) |hub| {
-        const msg = std.fmt.allocPrint(ctx.arena, "{{\"event\":\"post_created\",\"title\":\"{s}\"}}", .{post.title.value}) catch "";
+        const msg = std.json.Stringify.valueAlloc(ctx.arena, .{
+            .event = "post_created",
+            .title = post.title.value,
+        }, .{}) catch "";
         if (msg.len > 0) hub.broadcast("posts", msg, null);
     }
 

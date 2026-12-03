@@ -1,0 +1,70 @@
+const std = @import("std");
+const korent = @import("korent");
+
+test "LocalBackend blocks path traversal, absolute paths, drive letters, and null bytes" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const backend = try korent.LocalBackend.init(io, .{ .dir = ".zig-cache/korent_sec_uploads" });
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(allocator, "../escape.txt", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.get(allocator, "/etc/passwd", 1024));
+    try std.testing.expectError(error.InvalidStorageKey, backend.delete(allocator, "C:\\Windows\\win.ini"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(allocator, "bad\x00key", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(allocator, "", "x"));
+}
+
+test "formatJsonLog escapes quotes and newlines to prevent log injection" {
+    const allocator = std.testing.allocator;
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    defer aw.deinit();
+
+    const hostile = "ok\",\"level\":\"err\",\"msg\":\"forged\nline2";
+    try korent.logger.formatJsonLog(&aw.writer, 1_700_000_000, .info, .http, "path={s}", .{hostile});
+    const out = aw.written();
+
+    // Must remain a single valid JSON line parseable by std.json.
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, out, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("info", parsed.value.object.get("level").?.string);
+}
+
+test "buildDocsHtml escapes HTML special characters to prevent XSS" {
+    const allocator = std.testing.allocator;
+    const html = try korent.openapi.buildDocsHtml(allocator, .{
+        .title = "<script>alert(1)</script>",
+        .openapi_path = "/openapi.json\" onload=\"alert(1)",
+    });
+    defer allocator.free(html);
+
+    try std.testing.expect(std.mem.indexOf(u8, html, "<script>alert(1)</script>") == null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "&lt;script&gt;alert(1)&lt;/script&gt;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "&quot; onload=&quot;") != null);
+}
+
+test "middleware.isSafeRequestId rejects CRLF, whitespace, and oversized IDs" {
+    try std.testing.expect(korent.middleware.isSafeRequestId("req-1234-abcd"));
+    try std.testing.expect(!korent.middleware.isSafeRequestId(""));
+    try std.testing.expect(!korent.middleware.isSafeRequestId("bad\r\nX-Evil: 1"));
+    try std.testing.expect(!korent.middleware.isSafeRequestId("has space"));
+    try std.testing.expect(!korent.middleware.isSafeRequestId("a" ** 129));
+}
+
+test "jwt rejects empty secret and oversized tokens" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.InvalidSignature, korent.jwt.verifyAt(allocator, "", "a.b.c", 100));
+
+    const huge = try allocator.alloc(u8, 9000);
+    defer allocator.free(huge);
+    @memset(huge, 'a');
+    try std.testing.expectError(error.InvalidFormat, korent.jwt.verifyAt(allocator, "secret", huge, 100));
+}
+
+test "Blueprint rejects SQL injection in table and column identifiers" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    var bp = korent.Blueprint.init(alloc, "users; DROP TABLE users;--");
+    _ = try bp.uuid("id");
+    try std.testing.expectError(error.InvalidSqlIdentifier, bp.toCreateSql());
+}
