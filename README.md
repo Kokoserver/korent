@@ -114,15 +114,15 @@ pub fn main(init: std.process.Init) !void {
         .port = env.getInt(u16, "PORT", 8080),
         .cors = korent.Cors(.{}),
         .docs = korent.Docs(.{ .title = "My Korent API", .version = "0.1.0" }),
-        .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "dev-secret") }),
-        .routes = &.{
+        .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "") }),
+        .routes = korent.Routes(.{
             korent.Get("/", health),
-            korent.Include("/users", &.{
+            korent.Include("/users", korent.Routes(.{
                 korent.Get("", listUsers),
                 korent.Post("", createUser),
-            }),
+            })),
             korent.Get("/admin", adminOnly),
-        },
+        }),
     });
     defer app.deinit();
 

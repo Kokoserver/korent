@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added `Routes(.{ ... })` for simpler reusable route groups.
+- Made JWT revocation checks and configured rate limiting fail closed when Redis is unavailable.
+- Rate limiting now uses the socket peer address rather than untrusted `X-Forwarded-For`, with a per-client bucket.
+- Rejects JWT secrets shorter than 32 bytes at server startup and removes hard-coded example fallbacks.
+
 ## v0.3.0
 
 ### Added

@@ -57,14 +57,14 @@ const app = korent.Korent(.{
         korent.csrfProtect(&.{ "http://localhost:5173", "https://app.example.com" }),
         korent.loadUser(User),
     },
-    .routes = &.{
-        korent.Include("/api", &.{
+    .routes = korent.Routes(.{
+        korent.Include("/api", korent.Routes(.{
             korent.Post("/login", login),
             korent.Get("/me", me).returns(User),
-        }),
+        })),
         // Single-binary SPA hosting (optional): serves Vite `dist/` with index.html fallback
         korent.StaticSpa("./frontend/dist"),
-    },
+    }),
 });
 ```
 

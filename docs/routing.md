@@ -8,8 +8,11 @@
 - `korent.Patch(pattern, handler)`
 - `korent.Delete(pattern, handler)`
 - `korent.Include(prefix, &.{ ... })`
+- `korent.Routes(.{ ... })` — creates a reusable route slice for export from a route module
 - `korent.Ws("/ws/:room", onMessage)`
 - `korent.Static("/static", "./public")`
+
+For example, export `pub const routes = korent.Routes(.{ korent.Get("", listPosts) });` from `routes/posts.zig`, then mount it with `korent.Include("/posts", @import("routes/posts.zig").routes)`.
 
 ## Comptime Extractors
 
@@ -26,3 +29,6 @@ Declare extractors directly as handler parameters—Korent parses, validates, an
 - **Global**: `.middleware = &.{ myMiddleware }` in `Korent(.{ ... })`.
 - **Per-route**: `korent.Guard(myMiddleware, korent.Get("/secret", handler))`.
 - Return `true` to continue, or `false` after writing a response.
+- When using cookie-based authentication on state-changing routes, add `korent.csrfProtect(&.{ ... })` to the middleware list.
+- JWT secrets must contain at least 32 bytes; generate a random secret and set `JWT_SECRET` rather than using a source-code fallback.
+- Configured Redis rate limiting fails closed with `503` if Redis is unavailable. It keys by the socket peer IP (not `X-Forwarded-For`); behind a proxy, requests share the proxy's bucket.
