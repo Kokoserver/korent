@@ -55,8 +55,13 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             return .{ .db = try db_iface.resolveDatabase(source), .allocator = allocator };
         }
 
-        /// Exclude specific columns from the SQL `SELECT` and returned struct at comptime.
-        pub fn exclude(comptime excluded: []const std.meta.FieldEnum(BaseT)) type {
+        /// Exclude the columns declared in `BaseT.hidden` from the SQL `SELECT` and output type.
+        pub fn exclude() type {
+            return ProjectedQuery(BaseT, model_mod.OmitHidden(BaseT));
+        }
+
+        /// Exclude explicit columns when a projection differs from `BaseT.hidden`.
+        pub fn excludeFields(comptime excluded: []const std.meta.FieldEnum(BaseT)) type {
             return ProjectedQuery(BaseT, Omit(BaseT, excluded));
         }
 

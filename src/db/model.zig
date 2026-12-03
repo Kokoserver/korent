@@ -43,6 +43,28 @@ pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) 
     return projectStruct(T, &names);
 }
 
+fn hiddenFieldEnums(comptime T: type) []const std.meta.FieldEnum(T) {
+    if (!@hasDecl(T, "hidden")) return &.{};
+
+    comptime var fields: [T.hidden.len]std.meta.FieldEnum(T) = undefined;
+    inline for (T.hidden, 0..) |hidden_name, i| {
+        var found = false;
+        inline for (@typeInfo(T).@"struct".fields) |field| {
+            if (std.mem.eql(u8, hidden_name, field.name)) {
+                fields[i] = @field(std.meta.FieldEnum(T), field.name);
+                found = true;
+            }
+        }
+        if (!found) @compileError("Unknown hidden field '" ++ hidden_name ++ "' on " ++ @typeName(T));
+    }
+    return &fields;
+}
+
+/// Creates a projected type containing all fields except those declared in `T.hidden`.
+pub fn OmitHidden(comptime T: type) type {
+    return Omit(T, hiddenFieldEnums(T));
+}
+
 /// Creates a projected struct type containing ONLY the fields of `T` listed in `included`.
 pub fn Pick(comptime T: type, comptime included: []const std.meta.FieldEnum(T)) type {
     if (included.len == 0) @compileError("Pick() must select at least one field of " ++ @typeName(T));
@@ -79,7 +101,7 @@ fn projectStruct(comptime T: type, comptime names: []const []const u8) type {
     return @Struct(.auto, null, names, &types, &attrs);
 }
 
-/// Read-only ORM projection for `Model(T).exclude(...)` and `Model(T).select(...)`.
+/// Read-only ORM projection for `Model(T).exclude()` and `Model(T).select(...)`.
 pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
     const out_fields = @typeInfo(OutT).@"struct".fields;
     comptime var cols: []const u8 = "";
@@ -499,9 +521,13 @@ pub fn Model(comptime T: type) type {
             pub const count = count_sql;
         };
 
-        /// Exclude specific columns from the SQL `SELECT` and returned struct at comptime.
-        /// Example: `Model(User).exclude(&.{ .password_hash }).findById(ctx.db, id)`
-        pub fn exclude(comptime excluded: []const std.meta.FieldEnum(T)) type {
+        /// Exclude the columns declared in `T.hidden` from the SQL `SELECT` and output type.
+        pub fn exclude() type {
+            return ProjectedModel(T, OmitHidden(T));
+        }
+
+        /// Exclude explicit columns when a projection differs from `T.hidden`.
+        pub fn excludeFields(comptime excluded: []const std.meta.FieldEnum(T)) type {
             return ProjectedModel(T, Omit(T, excluded));
         }
 

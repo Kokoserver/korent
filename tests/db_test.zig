@@ -36,19 +36,26 @@ test "Model generates full CRUD comptime SQL queries" {
 test "Model.exclude and Model.select omit unwanted columns from SQL and output struct" {
     const User = struct {
         pub const table_name = "users";
+        pub const hidden = &.{"password_hash"};
         id: korent.Uuid,
         username: []const u8,
         email: []const u8,
         password_hash: []const u8,
     };
 
-    const PublicUserQuery = korent.Model(User).exclude(&.{.password_hash});
+    const PublicUserQuery = korent.Model(User).exclude();
     try std.testing.expectEqualStrings(
         "SELECT id, username, email FROM users WHERE id = $1 LIMIT 1",
         PublicUserQuery.sql.select_by_id,
     );
     try std.testing.expect(!@hasField(PublicUserQuery.Output, "password_hash"));
     try std.testing.expect(@hasField(PublicUserQuery.Output, "username"));
+
+    const ExplicitProjection = korent.Model(User).excludeFields(&.{.email});
+    try std.testing.expectEqualStrings(
+        "SELECT id, username, password_hash FROM users WHERE id = $1 LIMIT 1",
+        ExplicitProjection.sql.select_by_id,
+    );
 
     const SlimUserQuery = korent.Model(User).select(&.{ .id, .username });
     try std.testing.expectEqualStrings(
@@ -86,12 +93,13 @@ test "Query.exclude and Query.select build projected SQL and COUNT SQL" {
     const allocator = std.testing.allocator;
     const User = struct {
         pub const table_name = "users";
+        pub const hidden = &.{"password_hash"};
         id: i64,
         username: []const u8,
         password_hash: []const u8,
     };
 
-    const q = (korent.Query(User).exclude(&.{.password_hash}){ .allocator = allocator })
+    const q = (korent.Query(User).exclude(){ .allocator = allocator })
         .orderBy(.username, .asc)
         .limit(10);
     const sql = try q.buildSql("id > $1");

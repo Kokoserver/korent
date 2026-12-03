@@ -180,7 +180,7 @@ const Post = struct {
 fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     // SQL: SELECT id, username, email, bio FROM users WHERE id = $1 LIMIT 1
     const user = (try korent.Model(User)
-        .exclude(&.{.password_hash})
+        .exclude()
         .findById(ctx.db, user_id)) orelse return ctx.notFound("User not found");
 
     const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);

@@ -38,9 +38,10 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 ## CRUD, Projections, Relationships & Pagination
 
 ```zig
-// `hidden` only redacts Context JSON responses. Use `exclude` when the query
-// itself should omit a column; without it, the full model remains available.
-const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id);
+// `hidden` redacts Context JSON by default. Calling exclude() explicitly uses
+// that list to omit columns from SQL; excludeFields(...) supports custom columns.
+// Without either projection, the full model remains available for application logic.
+const user = try korent.Model(User).exclude().findById(ctx.db, user_id);
 
 // Explicit relationship loading
 const explicit_posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
