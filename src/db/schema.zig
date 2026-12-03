@@ -1,0 +1,491 @@
+const std = @import("std");
+const pg = @import("pg");
+const Uuid = @import("../types/uuid.zig").Uuid;
+
+pub const OnDelete = enum {
+    cascade,
+    set_null,
+    restrict,
+
+    pub fn toSql(self: OnDelete) []const u8 {
+        return switch (self) {
+            .cascade => "CASCADE",
+            .set_null => "SET NULL",
+            .restrict => "RESTRICT",
+        };
+    }
+};
+
+// ============================================================================
+// Django-Style Declarative Model Fields (comptime DDL + validation + JSON)
+// ============================================================================
+
+pub const UuidFieldOpts = struct {
+    primary_key: bool = false,
+    unique: bool = false,
+};
+
+pub fn UuidField(comptime opts: UuidFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const ValueType = Uuid;
+        pub const sql_type: []const u8 = "UUID";
+        pub const is_primary: bool = opts.primary_key;
+        pub const is_unique: bool = opts.unique;
+        pub const default_sql: ?[]const u8 = null;
+
+        value: Uuid,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try Uuid.jsonParse(allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try self.value.jsonStringify(jw);
+        }
+    };
+}
+
+pub const CharFieldOpts = struct {
+    min_len: usize = 0,
+    max_len: u16 = 255,
+    unique: bool = false,
+    default: ?[]const u8 = null,
+};
+
+pub fn CharField(comptime opts: CharFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{opts.max_len});
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = opts.unique;
+        pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
+        pub const min_len: usize = opts.min_len;
+        pub const max_len: usize = opts.max_len;
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            if (self.value.len < opts.min_len) return "String is too short";
+            if (self.value.len > opts.max_len) return "String is too long";
+            return null;
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const EmailFieldOpts = struct {
+    unique: bool = false,
+};
+
+pub fn EmailField(comptime opts: EmailFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = "VARCHAR(255)";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = opts.unique;
+        pub const default_sql: ?[]const u8 = null;
+        pub const openapi_format: ?[]const u8 = "email";
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            const at = std.mem.indexOfScalar(u8, self.value, '@') orelse return "Invalid email address";
+            if (at == 0 or std.mem.indexOfScalarPos(u8, self.value, at + 1, '.') == null) {
+                return "Invalid email address";
+            }
+            return null;
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const TextFieldOpts = struct {
+    default: ?[]const u8 = null,
+};
+
+pub fn TextField(comptime opts: TextFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = "TEXT";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = false;
+        pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
+
+        value: []const u8,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try std.json.innerParse([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const BoolFieldOpts = struct {
+    default: ?bool = null,
+};
+
+pub fn BoolField(comptime opts: BoolFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const ValueType = bool;
+        pub const sql_type: []const u8 = "BOOLEAN";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = false;
+        pub const default_sql: ?[]const u8 = if (opts.default) |d| (if (d) "true" else "false") else null;
+
+        value: bool,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try std.json.innerParse(bool, allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const IntFieldOpts = struct {
+    primary_key: bool = false,
+    unique: bool = false,
+    default: ?i64 = null,
+};
+
+pub fn IntField(comptime opts: IntFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const ValueType = i32;
+        pub const sql_type: []const u8 = "INTEGER";
+        pub const is_primary: bool = opts.primary_key;
+        pub const is_unique: bool = opts.unique;
+        pub const default_sql: ?[]const u8 = if (opts.default) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
+
+        value: i32,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try std.json.innerParse(i32, allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const TimestampFieldOpts = struct {
+    auto_now_add: bool = false,
+};
+
+pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const ValueType = i64;
+        pub const sql_type: []const u8 = "TIMESTAMPTZ";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = false;
+        pub const default_sql: ?[]const u8 = if (opts.auto_now_add) "NOW()" else null;
+
+        value: i64,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try std.json.innerParse(i64, allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try jw.write(self.value);
+        }
+    };
+}
+
+pub const ForeignKeyOpts = struct {
+    ref_column: []const u8 = "id",
+    on_delete: ?OnDelete = .cascade,
+};
+
+/// Declarative Django-style ForeignKey referencing `ParentModel` (e.g. `ForeignKey(User, .{ .on_delete = .cascade })`).
+pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) type {
+    return struct {
+        pub const is_db_field = true;
+        pub const is_foreign_key = true;
+        pub const ValueType = Uuid;
+        pub const sql_type: []const u8 = "UUID";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = false;
+        pub const default_sql: ?[]const u8 = null;
+        pub const fk_table: []const u8 = ParentModel.table_name;
+        pub const fk_column: []const u8 = opts.ref_column;
+        pub const fk_on_delete: ?OnDelete = opts.on_delete;
+
+        value: Uuid,
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try Uuid.jsonParse(allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try self.value.jsonStringify(jw);
+        }
+    };
+}
+
+// ============================================================================
+// Comptime Auto-DDL Generator (Django-style: Struct -> CREATE TABLE SQL)
+// ============================================================================
+
+/// Generates `CREATE TABLE IF NOT EXISTS ...` PostgreSQL DDL at comptime directly from a model struct `T`.
+/// Supports Django-style `korent.db.*Field`, `korent.validation.*Field`, `Uuid`, and plain Zig types (`?T` = nullable).
+pub fn createTableSql(comptime T: type) []const u8 {
+    return comptime blk: {
+        const fields = @typeInfo(T).@"struct".fields;
+        var sql: []const u8 = "CREATE TABLE IF NOT EXISTS " ++ T.table_name ++ " (\n";
+        var fk_clauses: []const u8 = "";
+
+        for (fields, 0..) |f, i| {
+            if (i > 0) sql = sql ++ ",\n";
+
+            const is_nullable = @typeInfo(f.type) == .optional;
+            const BaseT = if (is_nullable) @typeInfo(f.type).optional.child else f.type;
+
+            const col_sql_type = inferSqlType(BaseT);
+            const is_primary = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                BaseT.is_primary
+            else
+                std.mem.eql(u8, f.name, "id");
+            const is_unique = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                BaseT.is_unique
+            else
+                false;
+            const default_expr: ?[]const u8 = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                BaseT.default_sql
+            else
+                null;
+
+            sql = sql ++ "    " ++ f.name ++ " " ++ col_sql_type;
+            if (is_primary) sql = sql ++ " PRIMARY KEY";
+            if (!is_nullable and !is_primary) sql = sql ++ " NOT NULL";
+            if (is_unique) sql = sql ++ " UNIQUE";
+            if (default_expr) |def| sql = sql ++ " DEFAULT " ++ def;
+
+            if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_foreign_key")) {
+                fk_clauses = fk_clauses ++ ",\n    FOREIGN KEY (" ++ f.name ++ ") REFERENCES " ++ BaseT.fk_table ++ "(" ++ BaseT.fk_column ++ ")";
+                if (BaseT.fk_on_delete) |act| {
+                    fk_clauses = fk_clauses ++ " ON DELETE " ++ act.toSql();
+                }
+            }
+        }
+
+        break :blk sql ++ fk_clauses ++ "\n);";
+    };
+}
+
+fn inferSqlType(comptime T: type) []const u8 {
+    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "is_db_field")) {
+        return T.sql_type;
+    }
+    if (T == Uuid) return "UUID";
+    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "is_validated_field")) {
+        if (@hasDecl(T, "max_len") and T.max_len < std.math.maxInt(usize)) {
+            return std.fmt.comptimePrint("VARCHAR({d})", .{T.max_len});
+        }
+        return "VARCHAR(255)";
+    }
+    if (T == []const u8 or T == []u8) return "TEXT";
+    if (T == bool) return "BOOLEAN";
+    return switch (@typeInfo(T)) {
+        .int => |info| if (info.bits <= 32) "INTEGER" else "BIGINT",
+        .float => "DOUBLE PRECISION",
+        else => "TEXT",
+    };
+}
+
+// ============================================================================
+// Imperative Schema Runner (supports both Auto-DDL `sync(Model)` & manual Blueprint)
+// ============================================================================
+
+pub const Column = struct {
+    name: []const u8,
+    sql_type: []const u8,
+    is_primary: bool = false,
+    is_unique: bool = false,
+    is_nullable: bool = false,
+    default_expr: ?[]const u8 = null,
+
+    pub fn primary(self: *Column) *Column {
+        self.is_primary = true;
+        return self;
+    }
+    pub fn unique(self: *Column) *Column {
+        self.is_unique = true;
+        return self;
+    }
+    pub fn nullable(self: *Column) *Column {
+        self.is_nullable = true;
+        return self;
+    }
+    pub fn default(self: *Column, expr: []const u8) *Column {
+        self.default_expr = expr;
+        return self;
+    }
+};
+
+pub const ForeignKeyDef = struct {
+    column: []const u8,
+    ref_column: []const u8 = "id",
+    ref_table: []const u8 = "",
+    on_delete: ?OnDelete = null,
+
+    pub fn references(self: *ForeignKeyDef, col: []const u8) *ForeignKeyDef {
+        self.ref_column = col;
+        return self;
+    }
+    pub fn on(self: *ForeignKeyDef, table: []const u8) *ForeignKeyDef {
+        self.ref_table = table;
+        return self;
+    }
+    pub fn onDelete(self: *ForeignKeyDef, action: OnDelete) *ForeignKeyDef {
+        self.on_delete = action;
+        return self;
+    }
+};
+
+pub const Blueprint = struct {
+    allocator: std.mem.Allocator,
+    table_name: []const u8,
+    columns: std.ArrayList(Column) = .empty,
+    foreign_keys: std.ArrayList(ForeignKeyDef) = .empty,
+
+    pub fn init(allocator: std.mem.Allocator, table_name: []const u8) Blueprint {
+        return .{ .allocator = allocator, .table_name = table_name };
+    }
+
+    fn addCol(self: *Blueprint, name: []const u8, sql_type: []const u8) !*Column {
+        try self.columns.append(self.allocator, .{ .name = name, .sql_type = sql_type });
+        return &self.columns.items[self.columns.items.len - 1];
+    }
+
+    pub fn uuid(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "UUID");
+    }
+    pub fn string(self: *Blueprint, name: []const u8, max_len: u16) !*Column {
+        return self.addCol(name, try std.fmt.allocPrint(self.allocator, "VARCHAR({d})", .{max_len}));
+    }
+    pub fn text(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "TEXT");
+    }
+    pub fn integer(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "INTEGER");
+    }
+    pub fn bigInt(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "BIGINT");
+    }
+    pub fn boolean(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "BOOLEAN");
+    }
+    pub fn timestamp(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "TIMESTAMPTZ");
+    }
+    pub fn timestamps(self: *Blueprint) !void {
+        _ = (try self.timestamp("created_at")).default("NOW()");
+        _ = (try self.timestamp("updated_at")).default("NOW()");
+    }
+    pub fn foreign(self: *Blueprint, column: []const u8) !*ForeignKeyDef {
+        try self.foreign_keys.append(self.allocator, .{ .column = column });
+        return &self.foreign_keys.items[self.foreign_keys.items.len - 1];
+    }
+
+    pub fn toCreateSql(self: *const Blueprint) ![]u8 {
+        var buf: std.ArrayList(u8) = .empty;
+        const a = self.allocator;
+
+        try buf.appendSlice(a, "CREATE TABLE ");
+        try buf.appendSlice(a, self.table_name);
+        try buf.appendSlice(a, " (\n");
+
+        for (self.columns.items, 0..) |col, i| {
+            if (i > 0) try buf.appendSlice(a, ",\n");
+            try buf.appendSlice(a, "    ");
+            try buf.appendSlice(a, col.name);
+            try buf.appendSlice(a, " ");
+            try buf.appendSlice(a, col.sql_type);
+            if (col.is_primary) try buf.appendSlice(a, " PRIMARY KEY");
+            if (!col.is_nullable and !col.is_primary) try buf.appendSlice(a, " NOT NULL");
+            if (col.is_unique) try buf.appendSlice(a, " UNIQUE");
+            if (col.default_expr) |def| {
+                try buf.appendSlice(a, " DEFAULT ");
+                try buf.appendSlice(a, def);
+            }
+        }
+
+        for (self.foreign_keys.items) |fk| {
+            try buf.appendSlice(a, ",\n    FOREIGN KEY (");
+            try buf.appendSlice(a, fk.column);
+            try buf.appendSlice(a, ") REFERENCES ");
+            try buf.appendSlice(a, fk.ref_table);
+            try buf.appendSlice(a, "(");
+            try buf.appendSlice(a, fk.ref_column);
+            try buf.appendSlice(a, ")");
+            if (fk.on_delete) |act| {
+                try buf.appendSlice(a, " ON DELETE ");
+                try buf.appendSlice(a, act.toSql());
+            }
+        }
+
+        try buf.appendSlice(a, "\n);");
+        return buf.toOwnedSlice(a);
+    }
+};
+
+pub const Schema = struct {
+    conn: *pg.Conn,
+    allocator: std.mem.Allocator,
+
+    /// Django-style: auto-creates the table directly from a Zig Model struct at comptime.
+    pub fn sync(self: *Schema, comptime ModelT: type) !void {
+        const sql = comptime createTableSql(ModelT);
+        _ = try self.conn.exec(sql, .{});
+    }
+
+    /// Eloquent-style: creates a table using an imperative Blueprint closure.
+    pub fn create(
+        self: *Schema,
+        table_name: []const u8,
+        comptime build_fn: *const fn (*Blueprint) anyerror!void,
+    ) !void {
+        var bp = Blueprint.init(self.allocator, table_name);
+        try build_fn(&bp);
+        const sql = try bp.toCreateSql();
+        _ = try self.conn.exec(sql, .{});
+    }
+
+    pub fn dropIfExists(self: *Schema, table_name: []const u8) !void {
+        const sql = try std.fmt.allocPrint(self.allocator, "DROP TABLE IF EXISTS {s} CASCADE;", .{table_name});
+        _ = try self.conn.exec(sql, .{});
+    }
+};
