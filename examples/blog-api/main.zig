@@ -198,12 +198,10 @@ fn getAuthorPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     const author = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
-    const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
+    const Relations = korent.ModelRegistry(.{ User, Post });
+    const author_with_posts = try Relations.Model(User).load(Post, ctx.db, author);
 
-    try ctx.ok(.{
-        .author = author,
-        .posts = posts,
-    });
+    try ctx.ok(.{ .author = author_with_posts });
 }
 
 fn uploadAvatar(ctx: *korent.Context, user: korent.AuthUser) !void {

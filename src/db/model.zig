@@ -184,6 +184,45 @@ fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @h
     return value;
 }
 
+fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime FieldT: type) type {
+    const fields = @typeInfo(T).@"struct".fields;
+    inline for (fields) |field| {
+        if (std.mem.eql(u8, field.name, field_name)) {
+            @compileError("Cannot load relation '" ++ field_name ++ "' because " ++ @typeName(T) ++ " already has that field");
+        }
+    }
+
+    comptime var names: [fields.len + 1][]const u8 = undefined;
+    comptime var types: [fields.len + 1]type = undefined;
+    comptime var attrs: [fields.len + 1]std.builtin.Type.StructField.Attributes = undefined;
+    inline for (fields, 0..) |field, i| {
+        names[i] = field.name;
+        types[i] = field.type;
+        attrs[i] = .{
+            .@"comptime" = field.is_comptime,
+            .@"align" = field.alignment,
+            .default_value_ptr = field.default_value_ptr,
+        };
+    }
+    names[fields.len] = field_name;
+    types[fields.len] = FieldT;
+    attrs[fields.len] = .{
+        .@"comptime" = false,
+        .@"align" = @alignOf(FieldT),
+        .default_value_ptr = null,
+    };
+    return @Struct(.auto, null, &names, &types, &attrs);
+}
+
+fn withFieldValue(comptime OutT: type, parent: anytype, comptime field_name: []const u8, field_value: anytype) OutT {
+    var output: OutT = undefined;
+    inline for (@typeInfo(@TypeOf(parent)).@"struct".fields) |field| {
+        @field(output, field.name) = @field(parent, field.name);
+    }
+    @field(output, field_name) = field_value;
+    return output;
+}
+
 fn hasManyForeignKeyForModel(comptime ParentT: type, comptime ChildT: type) ?[]const u8 {
     comptime var name: ?[]const u8 = null;
     inline for (@typeInfo(ChildT).@"struct".fields) |field| {
@@ -204,7 +243,7 @@ fn isRegisteredModel(comptime Models: anytype, comptime TargetT: type) bool {
     return false;
 }
 
-fn relationResultType(comptime ParentT: type, comptime RelatedT: type, comptime Models: anytype) type {
+fn relationValueType(comptime ParentT: type, comptime RelatedT: type, comptime Models: anytype) type {
     if (!isRegisteredModel(Models, RelatedT)) {
         @compileError(@typeName(RelatedT) ++ " is not registered in ModelRegistry");
     }
@@ -218,6 +257,21 @@ fn relationResultType(comptime ParentT: type, comptime RelatedT: type, comptime 
     @compileError("No ForeignKey relation between " ++ @typeName(ParentT) ++ " and " ++ @typeName(RelatedT));
 }
 
+fn relationFieldName(comptime ParentT: type, comptime RelatedT: type) []const u8 {
+    if (belongsToFieldForModel(ParentT, RelatedT)) |field_name| {
+        return if (std.mem.endsWith(u8, field_name, "_id"))
+            field_name[0 .. field_name.len - "_id".len]
+        else
+            field_name;
+    }
+    return RelatedT.table_name;
+}
+
+fn nestedResultType(comptime ParentOutT: type, comptime ParentT: type, comptime RelatedT: type, comptime Models: anytype) type {
+    const value_type = relationValueType(ParentT, RelatedT, Models);
+    return withFieldType(ParentOutT, relationFieldName(ParentT, RelatedT), value_type);
+}
+
 /// Compile-time registry for type-safe relation loading.
 pub fn ModelRegistry(comptime Models: anytype) type {
     return struct {
@@ -227,32 +281,39 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                 pub fn load(
                     comptime RelatedT: type,
                     source: anytype,
-                    parent: ParentT,
-                ) !relationResultType(ParentT, RelatedT, Models) {
+                    parent: anytype,
+                ) !nestedResultType(@TypeOf(parent), ParentT, RelatedT, Models) {
+                    const OutT = nestedResultType(@TypeOf(parent), ParentT, RelatedT, Models);
+                    const relation_name = comptime relationFieldName(ParentT, RelatedT);
                     const belongs_to_field = comptime belongsToFieldForModel(ParentT, RelatedT);
                     if (comptime belongs_to_field != null) {
                         const fk_name = belongs_to_field.?;
-                        return BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
+                        const related = try BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
+                        return withFieldValue(OutT, parent, relation_name, related);
                     }
 
                     const fk_name = comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(RelatedT), fk_name);
-                    return BaseModel(ParentT).hasMany(source, RelatedT, fk_col, fieldValue(parent.id));
+                    const related = try BaseModel(ParentT).hasMany(source, RelatedT, fk_col, fieldValue(parent.id));
+                    return withFieldValue(OutT, parent, relation_name, related);
                 }
 
                 /// Loads a has-many relation with optional pagination.
                 pub fn loadWithOptions(
                     comptime ChildT: type,
                     source: anytype,
-                    parent: ParentT,
+                    parent: anytype,
                     options: LoadOptions,
-                ) !relationResultType(ParentT, ChildT, Models) {
+                ) !nestedResultType(@TypeOf(parent), ParentT, ChildT, Models) {
                     if (comptime belongsToFieldForModel(ParentT, ChildT) != null) {
                         @compileError("loadWithOptions only supports has-many relations; use load for belongs-to");
                     }
+                    const OutT = nestedResultType(@TypeOf(parent), ParentT, ChildT, Models);
+                    const relation_name = comptime relationFieldName(ParentT, ChildT);
                     const fk_name = comptime hasManyForeignKeyForModel(ParentT, ChildT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
-                    return BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
+                    const related = try BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
+                    return withFieldValue(OutT, parent, relation_name, related);
                 }
             };
         }

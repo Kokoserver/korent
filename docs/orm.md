@@ -45,15 +45,16 @@ const user = try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db,
 const explicit_posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
 
 // Discover relations by model type and ForeignKey metadata (no relation-name strings).
+// Loaded relations are added to the returned parent value under the relation key.
 const Relations = korent.ModelRegistry(.{ User, Post });
-const posts = try Relations.Model(User).loadWithOptions(
+const author_with_posts = try Relations.Model(User).loadWithOptions(
     Post,
     ctx.db,
     user,
     .{ .limit = 10, .offset = 20 },
 );
-const author = try Relations.Model(Post).load(User, ctx.db, post);
-// `posts` and `author` are returned separately; they are not attached to `user` or `post`.
+const post_with_author = try Relations.Model(Post).load(User, ctx.db, post);
+// Nested author JSON shape: { "author": { "id": ..., "username": ..., "posts": [...] } }
 
 // Paginated query
 const query = try korent.Query(Post).fromDatabase(ctx.db);

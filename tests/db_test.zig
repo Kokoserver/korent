@@ -322,13 +322,17 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     const request_db = korent.RequestDatabase{ .database = db, .allocator = alloc };
     const user = User{ .id = std.mem.zeroes(korent.Uuid), .name = "Ada" };
 
-    const posts = try Relations.Model(User).loadWithOptions(
+    const user_with_posts = try Relations.Model(User).loadWithOptions(
         Post,
         request_db,
         user,
         .{ .limit = 10, .offset = 20 },
     );
-    try std.testing.expectEqual(@as(usize, 0), posts.len);
+    try std.testing.expectEqual(@as(usize, 0), user_with_posts.posts.len);
+    try std.testing.expectEqual(user.id, user_with_posts.id);
+    const user_json = try std.json.Stringify.valueAlloc(alloc, user_with_posts, .{});
+    try std.testing.expect(std.mem.indexOf(u8, user_json, "\"name\":\"Ada\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, user_json, "\"posts\":[]") != null);
     try std.testing.expectEqualStrings(
         "SELECT id, user_id, title FROM posts WHERE user_id = ? LIMIT 10 OFFSET 20",
         mock.last_sql,
@@ -340,7 +344,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         .user_id = .{ .value = user.id },
         .title = "Relations",
     };
-    const author = try Relations.Model(Post).load(User, request_db, post);
-    try std.testing.expect(author == null);
+    const post_with_author = try Relations.Model(Post).load(User, request_db, post);
+    try std.testing.expect(post_with_author.user == null);
     try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id = ? LIMIT 1", mock.last_sql);
 }
