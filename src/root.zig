@@ -72,6 +72,8 @@ pub const valibot = @import("docs/valibot.zig");
 
 /// Database pool, comptime ORM, query builder, schema builder, and migrations.
 pub const Model = @import("db/model.zig").Model;
+pub const ModelRegistry = @import("db/model.zig").ModelRegistry;
+pub const LoadOptions = @import("db/model.zig").LoadOptions;
 pub const Omit = @import("db/model.zig").Omit;
 pub const Pick = @import("db/model.zig").Pick;
 pub const Query = @import("db/query.zig").Query;

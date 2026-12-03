@@ -7,6 +7,7 @@ const std = @import("std");
 const db_iface = @import("database.zig");
 const Value = db_iface.Value;
 const Row = db_iface.Row;
+const BaseModel = Model;
 
 /// Creates a projected struct type containing all fields of `T` EXCEPT those listed in `excluded`.
 pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
@@ -150,6 +151,145 @@ pub fn hydrateStruct(comptime OutT: type, row: Row, allocator: std.mem.Allocator
         @field(item, f.name) = try row.get(f.type, i, allocator);
     }
     return item;
+}
+
+pub const LoadOptions = struct {
+    limit: ?usize = null,
+    offset: ?usize = null,
+};
+
+fn foreignKeyModel(comptime FieldT: type) type {
+    const BaseT = if (@typeInfo(FieldT) == .optional) @typeInfo(FieldT).optional.child else FieldT;
+    if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_foreign_key")) {
+        return BaseT.fk_model;
+    }
+    return void;
+}
+
+fn belongsToTarget(comptime ParentT: type, comptime relation_name: []const u8) type {
+    const fields = @typeInfo(ParentT).@"struct".fields;
+    comptime var Target: type = void;
+    inline for (fields) |field| {
+        const RelatedT = foreignKeyModel(field.type);
+        const alias = if (std.mem.endsWith(u8, field.name, "_id"))
+            field.name[0 .. field.name.len - "_id".len]
+        else
+            field.name;
+        if (RelatedT != void and std.mem.eql(u8, alias, relation_name)) {
+            if (Target != void) @compileError("Ambiguous belongs-to relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
+            Target = RelatedT;
+        }
+    }
+    return Target;
+}
+
+fn belongsToFieldName(comptime ParentT: type, comptime relation_name: []const u8) []const u8 {
+    inline for (@typeInfo(ParentT).@"struct".fields) |field| {
+        const RelatedT = foreignKeyModel(field.type);
+        const alias = if (std.mem.endsWith(u8, field.name, "_id"))
+            field.name[0 .. field.name.len - "_id".len]
+        else
+            field.name;
+        if (RelatedT != void and std.mem.eql(u8, alias, relation_name)) return field.name;
+    }
+    unreachable;
+}
+
+fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @hasField(@TypeOf(value), "value")) @TypeOf(value.value) else @TypeOf(value) {
+    if (@typeInfo(@TypeOf(value)) == .@"struct" and @hasField(@TypeOf(value), "value")) return value.value;
+    return value;
+}
+
+fn hasManyTarget(comptime ParentT: type, comptime relation_name: []const u8, comptime Models: anytype) type {
+    comptime var ChildT: type = void;
+    inline for (Models) |Candidate| {
+        if (Candidate != ParentT and @hasDecl(Candidate, "table_name") and
+            std.mem.eql(u8, Candidate.table_name, relation_name))
+        {
+            inline for (@typeInfo(Candidate).@"struct".fields) |field| {
+                if (foreignKeyModel(field.type) == ParentT) {
+                    if (ChildT != void) @compileError("Ambiguous has-many relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
+                    ChildT = Candidate;
+                }
+            }
+        }
+    }
+    return ChildT;
+}
+
+fn hasManyForeignKeyName(comptime ParentT: type, comptime ChildT: type) []const u8 {
+    comptime var name: ?[]const u8 = null;
+    inline for (@typeInfo(ChildT).@"struct".fields) |field| {
+        if (foreignKeyModel(field.type) == ParentT) {
+            if (name != null) @compileError("Multiple foreign keys from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT));
+            name = field.name;
+        }
+    }
+    return name orelse @compileError("No foreign key from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT));
+}
+
+/// Compile-time registry used to resolve has-many relations from a child's table name.
+pub fn ModelRegistry(comptime Models: anytype) type {
+    return struct {
+        pub fn Model(comptime ParentT: type) type {
+            return struct {
+                fn resultType(comptime relation_name: []const u8) type {
+                    const RelatedT = belongsToTarget(ParentT, relation_name);
+                    if (RelatedT != void) return ?RelatedT;
+
+                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
+                    if (ChildT == void) {
+                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
+                    }
+                    return []ChildT;
+                }
+
+                /// Loads a belongs-to relation by its foreign key or a has-many relation by child table name.
+                pub fn load(
+                    comptime relation_name: []const u8,
+                    source: anytype,
+                    parent: ParentT,
+                ) !resultType(relation_name) {
+                    const RelatedT = belongsToTarget(ParentT, relation_name);
+                    if (comptime RelatedT != void) {
+                        const fk_name = comptime belongsToFieldName(ParentT, relation_name);
+                        return BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
+                    }
+
+                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
+                    if (comptime ChildT == void) {
+                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
+                    }
+                    const fk_name = comptime hasManyForeignKeyName(ParentT, ChildT);
+                    const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
+                    return BaseModel(ParentT).hasMany(source, ChildT, fk_col, fieldValue(parent.id));
+                }
+
+                /// Loads a has-many relation with optional pagination.
+                pub fn loadWithOptions(
+                    comptime relation_name: []const u8,
+                    source: anytype,
+                    parent: ParentT,
+                    options: LoadOptions,
+                ) !resultType(relation_name) {
+                    const RelatedT = belongsToTarget(ParentT, relation_name);
+                    if (comptime RelatedT != void) {
+                        if (options.limit != null or options.offset != null) return error.InvalidLoadOptions;
+                        const fk_name = comptime belongsToFieldName(ParentT, relation_name);
+                        return BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
+                    }
+
+                    const ChildT = hasManyTarget(ParentT, relation_name, Models);
+                    if (comptime ChildT == void) {
+                        @compileError("Unknown relation '" ++ relation_name ++ "' on " ++ @typeName(ParentT));
+                    }
+                    const fk_name = comptime hasManyForeignKeyName(ParentT, ChildT);
+                    const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
+                    return BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
+                }
+            };
+        }
+    };
 }
 
 pub fn Model(comptime T: type) type {
@@ -352,6 +492,28 @@ pub fn Model(comptime T: type) type {
             comptime fk_col: std.meta.FieldEnum(Child),
             parent_id: anytype,
         ) ![]Child {
+            return hasManyPaginatedWithAllocator(source, allocator, Child, fk_col, parent_id, .{});
+        }
+
+        pub fn hasManyPaginated(
+            source: anytype,
+            comptime Child: type,
+            comptime fk_col: std.meta.FieldEnum(Child),
+            parent_id: anytype,
+            options: LoadOptions,
+        ) ![]Child {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return hasManyPaginatedWithAllocator(request_db.database, request_db.allocator, Child, fk_col, parent_id, options);
+        }
+
+        pub fn hasManyPaginatedWithAllocator(
+            source: anytype,
+            allocator: std.mem.Allocator,
+            comptime Child: type,
+            comptime fk_col: std.meta.FieldEnum(Child),
+            parent_id: anytype,
+            options: LoadOptions,
+        ) ![]Child {
             const db = try db_iface.resolveDatabase(source);
             const child_fields = @typeInfo(Child).@"struct".fields;
             comptime var child_cols: []const u8 = "";
@@ -359,10 +521,23 @@ pub fn Model(comptime T: type) type {
                 if (i > 0) child_cols = child_cols ++ ", ";
                 child_cols = child_cols ++ f.name;
             }
-            const pg_sql = "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1";
-            const q = db_iface.sqlForDialect(pg_sql, db.dialect);
+            var sql_buf: std.ArrayList(u8) = .empty;
+            defer sql_buf.deinit(allocator);
+            try sql_buf.appendSlice(allocator, "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1");
+            if (options.limit) |limit| {
+                var buf: [32]u8 = undefined;
+                try sql_buf.appendSlice(allocator, try std.fmt.bufPrint(&buf, " LIMIT {d}", .{limit}));
+            }
+            if (options.offset) |offset| {
+                var buf: [32]u8 = undefined;
+                try sql_buf.appendSlice(allocator, try std.fmt.bufPrint(&buf, " OFFSET {d}", .{offset}));
+            }
+            const pg_sql = try sql_buf.toOwnedSlice(allocator);
+            defer allocator.free(pg_sql);
+            const formatted = try db_iface.formatSql(allocator, db.dialect, pg_sql);
+            defer if (formatted.owned) allocator.free(formatted.sql);
 
-            const rows = try db.queryAll(allocator, q, &.{Value.from(parent_id)});
+            const rows = try db.queryAll(allocator, formatted.sql, &.{Value.from(parent_id)});
             const items = try allocator.alloc(Child, rows.len);
             for (rows, 0..) |row, i| {
                 items[i] = try Model(Child).hydrate(row, allocator);

@@ -272,6 +272,7 @@ pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) typ
     return struct {
         pub const is_db_field = true;
         pub const is_foreign_key = true;
+        pub const fk_model: type = ParentModel;
         pub const ValueType = Uuid;
         pub const sql_type: []const u8 = "UUID";
         pub const is_primary: bool = false;
