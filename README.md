@@ -150,7 +150,7 @@ Then open:
 
 ## 🗄️ Declarative Models, ORM & Migrations
 
-Define PostgreSQL tables directly as Zig structs. Korent auto-generates the `CREATE TABLE IF NOT EXISTS` DDL at comptime, strips `hidden` fields from JSON, and lets you exclude columns at the SQL `SELECT` level:
+Define PostgreSQL tables directly as Zig structs. Korent auto-generates the `CREATE TABLE IF NOT EXISTS` DDL at comptime, omits `hidden` fields from reads and JSON by default, and supports explicit full-column reads with `includeAll()`:
 
 ```zig
 const m = korent.models;
@@ -179,9 +179,7 @@ const Post = struct {
 
 fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     // SQL: SELECT id, username, email, bio FROM users WHERE id = $1 LIMIT 1
-    const user = (try korent.Model(User)
-        .exclude()
-        .findById(ctx.db, user_id)) orelse return ctx.notFound("User not found");
+    const user = (try korent.Model(User).findById(ctx.db, user_id)) orelse return ctx.notFound("User not found");
 
     const posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);
     try ctx.ok(.{ .user = user, .posts = posts });

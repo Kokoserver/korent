@@ -16,7 +16,7 @@
 - `korent.Patch(...)` route constructor and `Context` cookie helpers (`cookie`, `setCookie`, `clearCookie`).
 - Custom middleware hooks: global `Config.middleware` and per-route `korent.Guard(mw, route)`.
 - Complete FastAPI/IANA `korent.status` constants (1xx–5xx + WebSocket close codes) and optional-message `Context.err` / shorthand error helpers (`badRequest`, `unauthorized`, `forbidden`, `notFound`, `conflict`, `serverError`, `noContent`).
-- Comptime `Model(T).exclude()`, `Model(T).select(...)`, `Query(T).exclude()`, `Query(T).select(...)`, `Page(T)` pagination, and `pub const hidden` JSON filtering.
+- Model and Query reads omit `hidden` fields by default; `includeAll()` opts into every column. Comptime `excludeFields(...)`, `select(...)`, `Page(T)` pagination, and `pub const hidden` JSON filtering.
 - Schema evolution: `Schema.alter`, `Schema.dropColumn`, `Schema.createIndex`, `Schema.dropIndex`, and `migrate:rollback` CLI command.
 - Full `examples/blog-api/` reference app with `docker-compose.yml` (Postgres + Redis + MinIO) and live-service CI job.
 - `CONTRIBUTING.md` and consistent module/step-by-step comments across `src/`.

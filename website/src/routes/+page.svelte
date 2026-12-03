@@ -29,9 +29,7 @@ const User = struct {
 
 fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
     const db = ctx.db orelse return ctx.serverError(null);
-    const user = (try korent.Model(User)
-        .exclude()
-        .findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
+    const user = (try korent.Model(User).findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
     try ctx.ok(user);
 }`;
 

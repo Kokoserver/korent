@@ -7,7 +7,7 @@ const m = korent.models;
 
 const User = struct {
     pub const table_name = "users";
-    pub const hidden = &.{"password_hash"}; // response serialization only; ORM queries still load this field
+    pub const hidden = &.{"password_hash"}; // omitted from ORM reads and JSON by default
 
     id: m.UuidField(.{ .primary_key = true }),
     username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
@@ -38,10 +38,10 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 ## CRUD, Projections, Relationships & Pagination
 
 ```zig
-// `hidden` redacts Context JSON by default. Calling exclude() explicitly uses
-// that list to omit columns from SQL; excludeFields(...) supports custom columns.
-// Without either projection, the full model remains available for application logic.
-const user = try korent.Model(User).exclude().findById(ctx.db, user_id);
+// Model and Query reads omit `hidden` fields by default. `includeAll()` explicitly
+// opts into reading every column; `excludeFields(...)` supports custom projections.
+const user = try korent.Model(User).findById(ctx.db, user_id);
+const user_with_hash = try korent.Model(User).includeAll().findById(ctx.db, user_id);
 
 // Explicit relationship loading
 const explicit_posts = try korent.Model(User).hasMany(ctx.db, Post, .user_id, user_id);

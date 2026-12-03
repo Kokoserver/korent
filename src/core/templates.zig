@@ -222,7 +222,7 @@ pub const full_users_route_zig =
     \\}
     \\
     \\pub fn getById(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    \\    const user = (try korent.Model(User).exclude().findById(ctx.db, user_id)) orelse {
+    \\    const user = (try korent.Model(User).findById(ctx.db, user_id)) orelse {
     \\        return ctx.notFound("User not found");
     \\    };
     \\    try ctx.ok(user);
