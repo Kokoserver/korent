@@ -1,5 +1,6 @@
 test {
     _ = @import("auth_test.zig");
+    _ = @import("cache_test.zig");
     _ = @import("core_test.zig");
     _ = @import("db_test.zig");
     _ = @import("docs_test.zig");

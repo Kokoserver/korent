@@ -12,6 +12,7 @@ const Context = context_mod.Context;
 const db_pool = @import("../db/pool.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
+const cache_mod = @import("../cache/cache.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const middleware = @import("middleware.zig");
 const ws = @import("../realtime/websocket.zig");
@@ -25,6 +26,7 @@ pub const Handler = struct {
     db: ?db_pool.Database = null,
     storage: ?Storage = null,
     redis: ?*redis_mod.Client = null,
+    cache: ?cache_mod.Cache = null,
     jobs: ?JobQueue = null,
     cors: ?config.CorsConfig = null,
     rate_limit: ?config.RateLimitConfig = null,
@@ -65,6 +67,7 @@ pub const Handler = struct {
                 .db = if (self.db) |db| db.forRequest(req.arena) else null,
                 .storage = self.storage,
                 .redis = self.redis,
+                .cache = self.cache,
                 .jobs = self.jobs,
                 .hub = self.hub,
                 .livekit = self.livekit,
@@ -209,6 +212,16 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     const redis_ptr: ?*redis_mod.Client = if (redis_client != null) &redis_client.? else null;
     const jobs_inst: ?JobQueue = if (redis_ptr) |rp| .{ .client = rp } else null;
 
+    var mem_cache: ?cache_mod.MemoryCache = null;
+    defer if (mem_cache) |*mc| mc.deinit();
+    const cache_inst: ?cache_mod.Cache = if (cfg.cache) |c_cfg| switch (c_cfg) {
+        .memory => |mc| blk: {
+            mem_cache = cache_mod.MemoryCache.init(io, allocator, mc.max_entries);
+            break :blk .{ .memory = &mem_cache.? };
+        },
+        .redis => if (redis_ptr) |rp| .{ .redis = rp } else return error.RedisNotConfigured,
+    } else null;
+
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
 
@@ -224,6 +237,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .db = db_conn,
         .storage = storage_inst,
         .redis = redis_ptr,
+        .cache = cache_inst,
         .jobs = jobs_inst,
         .cors = cfg.cors,
         .rate_limit = cfg.rate_limit,

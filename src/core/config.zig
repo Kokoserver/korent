@@ -95,6 +95,16 @@ pub const RateLimitConfig = struct {
     window_seconds: u64 = 60,
 };
 
+/// Cache backend configuration (`memory` bounded TTL cache or `redis`).
+pub const MemoryCacheConfig = struct {
+    max_entries: usize = 4096,
+};
+
+pub const CacheConfig = union(enum) {
+    memory: MemoryCacheConfig,
+    redis: void,
+};
+
 /// LiveKit server credentials for 1:1/group WebRTC calls, screen sharing, and recording.
 pub const LiveKitConfig = struct {
     url: []const u8,
@@ -159,6 +169,7 @@ pub const Config = struct {
     db: ?DatabaseConfig = null,
     storage: ?StorageConfig = null,
     redis: ?RedisConfig = null,
+    cache: ?CacheConfig = null,
     cors: ?CorsConfig = null,
     rate_limit: ?RateLimitConfig = null,
     livekit: ?LiveKitConfig = null,
@@ -219,6 +230,16 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
 /// Helper constructor for `CorsConfig`.
 pub fn Cors(cfg: CorsConfig) CorsConfig {
     return cfg;
+}
+
+/// Helper constructor for an in-memory bounded TTL cache.
+pub fn MemoryCache(cfg: MemoryCacheConfig) CacheConfig {
+    return .{ .memory = cfg };
+}
+
+/// Helper constructor for a Redis-backed cache (requires `Config.redis`).
+pub fn RedisCache() CacheConfig {
+    return .{ .redis = {} };
 }
 
 /// Helper constructor for `LiveKitConfig`.

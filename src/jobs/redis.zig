@@ -11,6 +11,11 @@ pub const Client = struct {
     stream: std.Io.net.Stream,
     mutex: std.Io.Mutex = .init,
 
+    pub const PoppedJob = struct {
+        queue: []u8,
+        payload: []u8,
+    };
+
     pub fn connect(io: std.Io, cfg: RedisConfig) !Client {
         const addr = try std.Io.net.IpAddress.parse(cfg.host, cfg.port);
         const stream = try addr.connect(io, .{ .mode = .stream });
@@ -29,6 +34,16 @@ pub const Client = struct {
 
     pub fn deinit(self: *Client) void {
         self.stream.close(self.io);
+    }
+
+    pub fn set(self: *Client, allocator: std.mem.Allocator, key: []const u8, value: []const u8) !void {
+        const reply = try self.command(allocator, &.{ "SET", key, value });
+        allocator.free(reply);
+    }
+
+    pub fn del(self: *Client, allocator: std.mem.Allocator, key: []const u8) !void {
+        const reply = try self.command(allocator, &.{ "DEL", key });
+        allocator.free(reply);
     }
 
     pub fn setEx(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64, value: []const u8) !void {
@@ -81,19 +96,37 @@ pub const Client = struct {
 
     /// Blocks until a job arrives on `queue` and returns the JSON payload.
     pub fn brpop(self: *Client, allocator: std.mem.Allocator, queue: []const u8) ![]u8 {
+        const popped = try self.brpopQueues(allocator, &.{queue});
+        allocator.free(popped.queue);
+        return popped.payload;
+    }
+
+    /// Blocks until a job arrives on any queue and returns both its queue and JSON payload.
+    pub fn brpopQueues(self: *Client, allocator: std.mem.Allocator, queues: []const []const u8) !PoppedJob {
+        if (queues.len == 0) return error.NoQueuesProvided;
+
+        const args = try allocator.alloc([]const u8, queues.len + 2);
+        defer allocator.free(args);
+        args[0] = "BRPOP";
+        for (queues, 0..) |queue, i| args[i + 1] = queue;
+        args[args.len - 1] = "0";
+
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        try self.writeResp(&.{ "BRPOP", queue, "0" });
+        try self.writeResp(args);
 
         // RESP2 Array reply: *2\r\n$<qlen>\r\n<queue>\r\n$<plen>\r\n<payload>\r\n
         var r_buf: [4096]u8 = undefined;
         var stream_reader = self.stream.reader(self.io, &r_buf);
         const reader = &stream_reader.interface;
 
-        _ = try readLine(reader); // *2
-        _ = try readBulkString(allocator, reader, true); // skip queue name
-        return (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+        const array_line = try readLine(reader);
+        if (!std.mem.eql(u8, array_line, "*2")) return error.InvalidRedisReply;
+        const queue = (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+        errdefer allocator.free(queue);
+        const payload = (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+        return .{ .queue = queue, .payload = payload };
     }
 
     fn command(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
