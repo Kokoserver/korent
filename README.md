@@ -175,7 +175,9 @@ const Post = struct {
 };
 
 // Register auto-migration in Korent(.{ ... }):
-// .migrations = &.{ korent.autoMigration(1, "init_schema", .{ User, Post }) },
+// .migrations = korent.Migrations(.{
+//     korent.autoMigration(1, "init_schema", .{ User, Post }),
+// }),
 
 fn getUserWithPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     // SQL: SELECT id, username, email, bio FROM users WHERE id = $1 LIMIT 1

@@ -104,9 +104,9 @@ pub fn main(init: std.process.Init) !void {
             .jwt_secret = env.get("JWT_SECRET", ""),
             .token_ttl_seconds = 3600,
         }),
-        .migrations = &.{
+        .migrations = korent.Migrations(.{
             korent.autoMigration(1, "init_schema", .{ User, Post }),
-        },
+        }),
         .routes = korent.Routes(.{
             korent.Get("/", welcome),
             korent.Post("/login", login),

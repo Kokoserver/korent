@@ -28,9 +28,9 @@ const Post = struct {
 ## Auto-Migrations & Evolution
 
 ```zig
-.migrations = &.{
+.migrations = korent.Migrations(.{
     korent.autoMigration(1, "init_schema", .{ User, Post }),
-},
+}),
 ```
 
 Run with `zig build run -- migrate` or revert the latest version with `zig build run -- migrate:rollback`. For manual table changes, use `Schema.alter`, `Schema.dropColumn`, `Schema.createIndex`, and `Schema.dropIndex`.

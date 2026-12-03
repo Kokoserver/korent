@@ -369,9 +369,9 @@ const Post = struct {
 };
 
 // Inside Korent(.{ ... }):
-.migrations = &.{
+.migrations = korent.Migrations(.{
     korent.autoMigration(1, "init_schema", .{ User, Post }),
-},`
+}),`
 					}
 				]
 			},
@@ -547,13 +547,14 @@ const downloaded = try store.get(ctx.arena, "avatars/u1.png");`
 				id: 'jobs',
 				heading: 'Redis & Background Job Workers',
 				paragraphs: [
-					'Enqueue any Zig struct as JSON from a route handler and process it with a dedicated worker process using a per-job arena.'
+					'Enqueue any Zig struct as JSON from a route handler. Register multiple queue-handler pairs with korent.Workers; the worker CLI blocks on all configured queues and dispatches each job to its matching handler.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Enqueue & process jobs',
+						title: 'Enqueue jobs across multiple queues',
 						code: `const EmailJob = struct { to: []const u8, subject: []const u8 };
+const NotificationJob = struct { user_id: u64, message: []const u8 };
 
 // Inside a route handler:
 if (ctx.jobs) |jobs| {
@@ -563,11 +564,21 @@ if (ctx.jobs) |jobs| {
     });
 }
 
-// Worker callback:
-fn processJob(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
+fn processEmail(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
     const job = try std.json.parseFromSliceLeaky(EmailJob, allocator, payload, .{});
     std.log.info("[{s}] Sending '{s}' to {s}", .{ queue, job.subject, job.to });
-}`
+}
+
+fn processNotification(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
+    const job = try std.json.parseFromSliceLeaky(NotificationJob, allocator, payload, .{});
+    std.log.info("[{s}] Notify user {d}: {s}", .{ queue, job.user_id, job.message });
+}
+
+// In Korent(.{ ... }):
+.workers = korent.Workers(.{
+    korent.Worker("emails", processEmail),
+    korent.Worker("notifications", processNotification),
+}),`
 					}
 				]
 			},
