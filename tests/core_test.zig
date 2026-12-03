@@ -222,3 +222,26 @@ test "RequireRole returns 401 when unauthenticated, 403 for wrong role, 200 for 
     try std.testing.expectEqual(@as(u16, 200), ok.status);
     try std.testing.expect(std.mem.indexOf(u8, ok.body, "\"admin\":\"u2\"") != null);
 }
+
+fn testErrHelper(ctx: *korent.Context) !void {
+    try ctx.err(korent.status.HTTP_404_NOT_FOUND, "Item not found");
+}
+
+fn testConflictHelper(ctx: *korent.Context) !void {
+    try ctx.conflict("Email already exists");
+}
+
+test "status constants and Context.err / shorthand error helpers return JSON detail" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+
+    const r1 = try client.call(korent.Get("/missing", testErrHelper), .{});
+    defer allocator.free(r1.body);
+    try std.testing.expectEqual(korent.status.HTTP_404_NOT_FOUND, r1.status);
+    try std.testing.expectEqualStrings("{\"detail\":\"Item not found\"}", r1.body);
+
+    const r2 = try client.call(korent.Post("/dup", testConflictHelper), .{});
+    defer allocator.free(r2.body);
+    try std.testing.expectEqual(korent.status.CONFLICT, r2.status);
+    try std.testing.expectEqualStrings("{\"detail\":\"Email already exists\"}", r2.body);
+}
