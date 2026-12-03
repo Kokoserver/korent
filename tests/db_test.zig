@@ -218,3 +218,86 @@ test "Arbitrary bit-width integers (u6, u8, u16, u32) and shared model/request v
     try std.testing.expectEqualStrings("level", errors.items[1].field);
     try std.testing.expectEqualStrings("port", errors.items[2].field);
 }
+
+test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites placeholders" {
+    const MockSqlite = struct {
+        last_sql: []const u8 = "",
+        last_param_count: usize = 0,
+        next_row: ?[]const korent.DbValue = null,
+
+        fn exec(ptr: *anyopaque, sql: []const u8, params: []const korent.DbValue) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_sql = sql;
+            self.last_param_count = params.len;
+            return 1;
+        }
+        fn queryOne(ptr: *anyopaque, _: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror!?korent.DbRow {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_sql = sql;
+            self.last_param_count = params.len;
+            if (self.next_row) |vals| return .{ .values = vals };
+            return null;
+        }
+        fn queryAll(ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror![]korent.DbRow {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_sql = sql;
+            self.last_param_count = params.len;
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(ptr: *anyopaque) anyerror!korent.Db {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.database();
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const vtable = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+
+        pub fn database(self: *@This()) korent.Db {
+            return .{ .ptr = @ptrCast(self), .vtable = &vtable, .dialect = .sqlite };
+        }
+    };
+
+    const Item = struct {
+        pub const table_name = "items";
+        id: i64,
+        name: []const u8,
+        rating: u6,
+    };
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    var mock = MockSqlite{};
+    const row_vals = [_]korent.DbValue{
+        .{ .int = 42 },
+        .{ .text = "widget" },
+        .{ .int = 55 },
+    };
+    mock.next_row = &row_vals;
+
+    const db = mock.database();
+
+    // 1. findById uses `?` placeholder for SQLite dialect and hydrates u6 safely
+    const found = (try korent.Model(Item).findById(db, alloc, @as(i64, 42))).?;
+    try std.testing.expectEqualStrings("SELECT id, name, rating FROM items WHERE id = ? LIMIT 1", mock.last_sql);
+    try std.testing.expectEqual(@as(usize, 1), mock.last_param_count);
+    try std.testing.expectEqual(@as(i64, 42), found.id);
+    try std.testing.expectEqualStrings("widget", found.name);
+    try std.testing.expectEqual(@as(u6, 55), found.rating);
+
+    // 2. deleteById uses `?` placeholder and returns true when affected > 0
+    const deleted = try korent.Model(Item).deleteById(db, @as(i64, 42));
+    try std.testing.expect(deleted);
+    try std.testing.expectEqualStrings("DELETE FROM items WHERE id = ?", mock.last_sql);
+}

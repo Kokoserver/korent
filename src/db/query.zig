@@ -1,10 +1,11 @@
 //! Chainable SQL query builder (`Query(T)`), pagination (`Page(T)`),
 //! column projections (`exclude`, `select`), and atomic `transaction` helper.
+//! Database-agnostic: works with any `Database` driver (PostgreSQL, SQLite, MySQL, or mock).
 
 const std = @import("std");
-const pg = @import("pg");
+const db_iface = @import("database.zig");
+const Database = db_iface.Database;
 const model_mod = @import("model.zig");
-const Model = model_mod.Model;
 const Omit = model_mod.Omit;
 const Pick = model_mod.Pick;
 
@@ -34,15 +35,15 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         const Self = @This();
         pub const Output = OutT;
 
-        pool: ?*pg.Pool = null,
+        db: ?Database = null,
         allocator: std.mem.Allocator,
         order_col: ?[]const u8 = null,
         order_dir: OrderDir = .asc,
         limit_val: ?usize = null,
         offset_val: ?usize = null,
 
-        pub fn init(pool: *pg.Pool, allocator: std.mem.Allocator) Self {
-            return .{ .pool = pool, .allocator = allocator };
+        pub fn init(db: Database, allocator: std.mem.Allocator) Self {
+            return .{ .db = db, .allocator = allocator };
         }
 
         /// Exclude specific columns from the SQL `SELECT` and returned struct at comptime.
@@ -116,34 +117,37 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         /// Executes the query with optional WHERE clause + parameterized args.
         pub fn fetch(self: Self, where_sql: ?[]const u8, args: anytype) ![]OutT {
-            const pool = self.pool orelse return error.DatabaseNotConfigured;
-            const query_sql = try self.buildSql(where_sql);
-            defer self.allocator.free(query_sql);
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const raw_sql = try self.buildSql(where_sql);
+            defer self.allocator.free(raw_sql);
 
-            var result = try pool.queryOpts(query_sql, args, .{ .allocator = self.allocator });
-            defer result.deinit();
+            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
+            defer if (formatted.owned) self.allocator.free(formatted.sql);
 
-            var list: std.ArrayList(OutT) = .empty;
-            while (try result.next()) |row| {
-                try list.append(self.allocator, try model_mod.hydrateStruct(OutT, row, self.allocator));
+            const params = db_iface.tupleToValues(args);
+            const rows = try db.queryAll(self.allocator, formatted.sql, &params);
+            const items = try self.allocator.alloc(OutT, rows.len);
+            for (rows, 0..) |row, i| {
+                items[i] = try model_mod.hydrateStruct(OutT, row, self.allocator);
             }
-            return list.toOwnedSlice(self.allocator);
+            return items;
         }
 
         /// Fetches a 1-indexed page of results along with `total` and `total_pages`.
         pub fn paginate(self: Self, where_sql: ?[]const u8, args: anytype, page_num: usize, per_page: usize) !Page(OutT) {
-            const pool = self.pool orelse return error.DatabaseNotConfigured;
+            const db = self.db orelse return error.DatabaseNotConfigured;
             const safe_page = if (page_num == 0) 1 else page_num;
             const safe_per_page = if (per_page == 0) 20 else per_page;
 
-            const count_sql = try self.buildCountSql(where_sql);
-            defer self.allocator.free(count_sql);
+            const raw_count_sql = try self.buildCountSql(where_sql);
+            defer self.allocator.free(raw_count_sql);
 
-            var count_row = try pool.row(count_sql, args);
-            const total: i64 = if (count_row) |*r| blk: {
-                defer r.deinit() catch {};
-                break :blk try r.get(i64, 0);
-            } else 0;
+            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_count_sql);
+            defer if (formatted.owned) self.allocator.free(formatted.sql);
+
+            const params = db_iface.tupleToValues(args);
+            const count_row = try db.queryOne(self.allocator, formatted.sql, &params);
+            const total: i64 = if (count_row) |r| try r.get(i64, 0, self.allocator) else 0;
 
             const paged = self.limit(safe_per_page).offset((safe_page - 1) * safe_per_page);
             const items = try paged.fetch(where_sql, args);
@@ -166,14 +170,12 @@ pub fn Query(comptime T: type) type {
     return ProjectedQuery(T, T);
 }
 
-/// Runs a callback inside a PostgreSQL transaction; rolls back automatically on any error.
-pub fn transaction(pool: *pg.Pool, ctx: anytype, comptime func: anytype) !void {
-    var conn = try pool.acquire();
-    defer conn.release();
+/// Runs a callback inside a database transaction; rolls back automatically on any error.
+pub fn transaction(db: Database, ctx: anytype, comptime func: anytype) !void {
+    const tx = try db.begin();
+    defer tx.release();
+    errdefer tx.rollback() catch {};
 
-    try conn.begin();
-    errdefer conn.rollback() catch {};
-
-    try func(conn, ctx);
-    try conn.commit();
+    try func(tx, ctx);
+    try tx.commit();
 }

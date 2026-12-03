@@ -1,10 +1,13 @@
 //! Comptime ORM (`Model(T)`) generating SQL queries directly from Zig structs.
+//! Database-agnostic: works with any `Database` driver (PostgreSQL, SQLite, MySQL, or mock).
 //! Supports full CRUD (`create`, `update`, `findById`, `findBy`, `all`, `deleteById`, `count`),
 //! comptime projections (`exclude`, `select`, `Omit`, `Pick`), and relationships (`hasMany`, `hasOne`, `belongsTo`).
 
 const std = @import("std");
-const pg = @import("pg");
-const Uuid = @import("../types/uuid.zig").Uuid;
+const db_iface = @import("database.zig");
+const Database = db_iface.Database;
+const Value = db_iface.Value;
+const Row = db_iface.Row;
 
 /// Creates a projected struct type containing all fields of `T` EXCEPT those listed in `excluded`.
 pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
@@ -96,126 +99,37 @@ pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
             return select_all_sql ++ " WHERE " ++ @tagName(col) ++ " = $1 LIMIT 1";
         }
 
-        pub fn findById(pool: *pg.Pool, allocator: std.mem.Allocator, id: anytype) !?OutT {
-            var row = (try pool.rowOpts(select_by_id_sql, .{unwrapValue(id)}, .{ .allocator = allocator })) orelse return null;
-            defer row.deinit() catch {};
+        pub fn findById(db: Database, allocator: std.mem.Allocator, id: anytype) !?OutT {
+            const q = db_iface.sqlForDialect(select_by_id_sql, db.dialect);
+            const row = (try db.queryOne(allocator, q, &.{Value.from(id)})) orelse return null;
             return try hydrateStruct(OutT, row, allocator);
         }
 
-        pub fn findBy(pool: *pg.Pool, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(BaseT), value: anytype) !?OutT {
-            const query_sql = comptime findBySql(col);
-            var row = (try pool.rowOpts(query_sql, .{unwrapValue(value)}, .{ .allocator = allocator })) orelse return null;
-            defer row.deinit() catch {};
+        pub fn findBy(db: Database, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(BaseT), value: anytype) !?OutT {
+            const q = db_iface.sqlForDialect(comptime findBySql(col), db.dialect);
+            const row = (try db.queryOne(allocator, q, &.{Value.from(value)})) orelse return null;
             return try hydrateStruct(OutT, row, allocator);
         }
 
-        pub fn all(pool: *pg.Pool, allocator: std.mem.Allocator) ![]OutT {
-            var result = try pool.queryOpts(select_all_sql, .{}, .{ .allocator = allocator });
-            defer result.deinit();
-
-            var list: std.ArrayList(OutT) = .empty;
-            while (try result.next()) |row| {
-                try list.append(allocator, try hydrateStruct(OutT, row, allocator));
+        pub fn all(db: Database, allocator: std.mem.Allocator) ![]OutT {
+            const rows = try db.queryAll(allocator, select_all_sql, &.{});
+            const items = try allocator.alloc(OutT, rows.len);
+            for (rows, 0..) |row, i| {
+                items[i] = try hydrateStruct(OutT, row, allocator);
             }
-            return list.toOwnedSlice(allocator);
+            return items;
         }
     };
 }
 
-pub fn hydrateStruct(comptime OutT: type, row: anytype, allocator: std.mem.Allocator) !OutT {
+/// Hydrates any Zig struct `OutT` from a driver-neutral `Row`.
+pub fn hydrateStruct(comptime OutT: type, row: Row, allocator: std.mem.Allocator) !OutT {
     const out_fields = @typeInfo(OutT).@"struct".fields;
     var item: OutT = undefined;
     inline for (out_fields, 0..) |f, i| {
-        @field(item, f.name) = try hydrateFieldValue(f.type, row, i, allocator);
+        @field(item, f.name) = try row.get(f.type, i, allocator);
     }
     return item;
-}
-
-fn PgWireInt(comptime T: type) type {
-    const info = @typeInfo(T).int;
-    if (info.signedness == .signed) {
-        if (info.bits <= 16) return i16;
-        if (info.bits <= 32) return i32;
-        if (info.bits <= 64) return i64;
-    } else {
-        if (info.bits <= 15) return i16;
-        if (info.bits <= 31) return i32;
-        if (info.bits <= 63) return i64;
-    }
-    @compileError("Integer type too wide for PostgreSQL BIGINT: " ++ @typeName(T));
-}
-
-fn hydrateScalar(comptime T: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !T {
-    if (T == Uuid) {
-        const raw = try row.get([]const u8, col_idx);
-        return .{ .bytes = raw[0..16].* };
-    }
-    if (T == []const u8) {
-        return try allocator.dupe(u8, try row.get([]const u8, col_idx));
-    }
-    if (@typeInfo(T) == .int) {
-        const WireT = PgWireInt(T);
-        const raw = try row.get(WireT, col_idx);
-        return std.math.cast(T, raw) orelse return error.IntegerOutOfRange;
-    }
-    return try row.get(T, col_idx);
-}
-
-fn hydrateOptScalar(comptime T: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !?T {
-    if (T == Uuid) {
-        const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
-        return .{ .bytes = raw[0..16].* };
-    }
-    if (T == []const u8) {
-        const raw = (try row.get(?[]const u8, col_idx)) orelse return null;
-        return try allocator.dupe(u8, raw);
-    }
-    if (@typeInfo(T) == .int) {
-        const WireT = PgWireInt(T);
-        const raw = (try row.get(?WireT, col_idx)) orelse return null;
-        return std.math.cast(T, raw) orelse return error.IntegerOutOfRange;
-    }
-    return try row.get(?T, col_idx);
-}
-
-fn hydrateFieldValue(comptime FT: type, row: anytype, col_idx: usize, allocator: std.mem.Allocator) !FT {
-    if (@typeInfo(FT) == .optional) {
-        const ChildT = @typeInfo(FT).optional.child;
-        if (@typeInfo(ChildT) == .@"struct" and (@hasDecl(ChildT, "is_db_field") or @hasDecl(ChildT, "is_validated_field"))) {
-            const val = (try hydrateOptScalar(ChildT.ValueType, row, col_idx, allocator)) orelse return null;
-            return .{ .value = val };
-        }
-        return try hydrateOptScalar(ChildT, row, col_idx, allocator);
-    }
-    if (@typeInfo(FT) == .@"struct" and (@hasDecl(FT, "is_db_field") or @hasDecl(FT, "is_validated_field"))) {
-        return .{ .value = try hydrateScalar(FT.ValueType, row, col_idx, allocator) };
-    }
-    return try hydrateScalar(FT, row, col_idx, allocator);
-}
-
-fn UnwrappedParamType(comptime FT: type) type {
-    if (@typeInfo(FT) == .optional) {
-        return ?UnwrappedParamType(@typeInfo(FT).optional.child);
-    }
-    if (FT == Uuid) return []const u8;
-    if (@typeInfo(FT) == .@"struct" and (@hasDecl(FT, "is_db_field") or @hasDecl(FT, "is_validated_field"))) {
-        return UnwrappedParamType(FT.ValueType);
-    }
-    if (@typeInfo(FT) == .int) return PgWireInt(FT);
-    return FT;
-}
-
-fn unwrapValue(val: anytype) UnwrappedParamType(@TypeOf(val)) {
-    const VT = @TypeOf(val);
-    if (@typeInfo(VT) == .optional) {
-        return if (val) |v| unwrapValue(v) else null;
-    }
-    if (VT == Uuid) return &val.bytes;
-    if (@typeInfo(VT) == .@"struct" and (@hasDecl(VT, "is_db_field") or @hasDecl(VT, "is_validated_field"))) {
-        return unwrapValue(val.value);
-    }
-    if (@typeInfo(VT) == .int) return @as(PgWireInt(VT), val);
-    return val;
 }
 
 pub fn Model(comptime T: type) type {
@@ -284,69 +198,74 @@ pub fn Model(comptime T: type) type {
         }
 
         /// INSERT a new record and return the saved row.
-        pub fn create(pool: *pg.Pool, allocator: std.mem.Allocator, item: T) !T {
-            const args = structToTuple(item);
-            var row = (try pool.rowOpts(insert_sql, args, .{ .allocator = allocator })) orelse {
-                return error.InsertFailed;
-            };
-            defer row.deinit() catch {};
+        pub fn create(db: Database, allocator: std.mem.Allocator, item: T) !T {
+            var params: [fields.len]Value = undefined;
+            inline for (fields, 0..) |f, i| {
+                params[i] = Value.from(@field(item, f.name));
+            }
+            const q = db_iface.sqlForDialect(insert_sql, db.dialect);
+            const row = (try db.queryOne(allocator, q, &params)) orelse return error.InsertFailed;
             return try hydrate(row, allocator);
         }
 
         /// Partial or full UPDATE by ID using any struct whose fields are a subset of T.
-        pub fn update(pool: *pg.Pool, allocator: std.mem.Allocator, id: anytype, patch: anytype) !?T {
+        pub fn update(db: Database, allocator: std.mem.Allocator, id: anytype, patch: anytype) !?T {
             const PatchT = @TypeOf(patch);
-            const update_sql = comptime updateSql(PatchT);
+            const p_fields = @typeInfo(PatchT).@"struct".fields;
+            const q = db_iface.sqlForDialect(comptime updateSql(PatchT), db.dialect);
 
-            const args = patchWithIdTuple(patch, id);
-            var row = (try pool.rowOpts(update_sql, args, .{ .allocator = allocator })) orelse return null;
-            defer row.deinit() catch {};
+            var params: [p_fields.len + 1]Value = undefined;
+            inline for (p_fields, 0..) |pf, i| {
+                params[i] = Value.from(@field(patch, pf.name));
+            }
+            params[p_fields.len] = Value.from(id);
+
+            const row = (try db.queryOne(allocator, q, &params)) orelse return null;
             return try hydrate(row, allocator);
         }
 
         /// SELECT by primary key `id`.
-        pub fn findById(pool: *pg.Pool, allocator: std.mem.Allocator, id: anytype) !?T {
-            var row = (try pool.rowOpts(select_by_id_sql, .{unwrapValue(id)}, .{ .allocator = allocator })) orelse return null;
-            defer row.deinit() catch {};
+        pub fn findById(db: Database, allocator: std.mem.Allocator, id: anytype) !?T {
+            const q = db_iface.sqlForDialect(select_by_id_sql, db.dialect);
+            const row = (try db.queryOne(allocator, q, &.{Value.from(id)})) orelse return null;
             return try hydrate(row, allocator);
         }
 
         /// Comptime-checked single-column lookup (e.g. `Model(User).findBy(db, ctx.arena, .email, "a@b.com")`).
-        pub fn findBy(pool: *pg.Pool, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
-            const query_sql = comptime findBySql(col);
-            var row = (try pool.rowOpts(query_sql, .{unwrapValue(value)}, .{ .allocator = allocator })) orelse return null;
-            defer row.deinit() catch {};
+        pub fn findBy(db: Database, allocator: std.mem.Allocator, comptime col: std.meta.FieldEnum(T), value: anytype) !?T {
+            const q = db_iface.sqlForDialect(comptime findBySql(col), db.dialect);
+            const row = (try db.queryOne(allocator, q, &.{Value.from(value)})) orelse return null;
             return try hydrate(row, allocator);
         }
 
         /// SELECT all rows.
-        pub fn all(pool: *pg.Pool, allocator: std.mem.Allocator) ![]T {
-            var result = try pool.queryOpts(select_all_sql, .{}, .{ .allocator = allocator });
-            defer result.deinit();
-
-            var list: std.ArrayList(T) = .empty;
-            while (try result.next()) |row| {
-                try list.append(allocator, try hydrate(row, allocator));
+        pub fn all(db: Database, allocator: std.mem.Allocator) ![]T {
+            const rows = try db.queryAll(allocator, select_all_sql, &.{});
+            const items = try allocator.alloc(T, rows.len);
+            for (rows, 0..) |row, i| {
+                items[i] = try hydrate(row, allocator);
             }
-            return list.toOwnedSlice(allocator);
+            return items;
         }
 
         /// DELETE by primary key `id`.
-        pub fn deleteById(pool: *pg.Pool, id: anytype) !bool {
-            const affected = (try pool.exec(delete_by_id_sql, .{unwrapValue(id)})) orelse 0;
+        pub fn deleteById(db: Database, id: anytype) !bool {
+            const q = db_iface.sqlForDialect(delete_by_id_sql, db.dialect);
+            const affected = try db.exec(q, &.{Value.from(id)});
             return affected > 0;
         }
 
         /// COUNT(*) rows in table.
-        pub fn count(pool: *pg.Pool) !i64 {
-            var row = (try pool.row(count_sql, .{})) orelse return 0;
-            defer row.deinit() catch {};
-            return try row.get(i64, 0);
+        pub fn count(db: Database) !i64 {
+            var buf: [128]u8 = undefined;
+            var fba = std.heap.FixedBufferAllocator.init(&buf);
+            const row = (try db.queryOne(fba.allocator(), count_sql, &.{})) orelse return 0;
+            return try row.get(i64, 0, fba.allocator());
         }
 
         /// One-to-Many: e.g. `Model(User).hasMany(db, ctx.arena, Post, .user_id, user.id)`
         pub fn hasMany(
-            pool: *pg.Pool,
+            db: Database,
             allocator: std.mem.Allocator,
             comptime Child: type,
             comptime fk_col: std.meta.FieldEnum(Child),
@@ -358,78 +277,40 @@ pub fn Model(comptime T: type) type {
                 if (i > 0) child_cols = child_cols ++ ", ";
                 child_cols = child_cols ++ f.name;
             }
+            const pg_sql = "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1";
+            const q = db_iface.sqlForDialect(pg_sql, db.dialect);
 
-            const query_sql = "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1";
-            var result = try pool.queryOpts(query_sql, .{unwrapValue(parent_id)}, .{ .allocator = allocator });
-            defer result.deinit();
-
-            var list: std.ArrayList(Child) = .empty;
-            while (try result.next()) |row| {
-                try list.append(allocator, try Model(Child).hydrate(row, allocator));
+            const rows = try db.queryAll(allocator, q, &.{Value.from(parent_id)});
+            const items = try allocator.alloc(Child, rows.len);
+            for (rows, 0..) |row, i| {
+                items[i] = try Model(Child).hydrate(row, allocator);
             }
-            return list.toOwnedSlice(allocator);
+            return items;
         }
 
         /// One-to-One: e.g. `Model(User).hasOne(db, ctx.arena, Profile, .user_id, user.id)`
         pub fn hasOne(
-            pool: *pg.Pool,
+            db: Database,
             allocator: std.mem.Allocator,
             comptime Child: type,
             comptime fk_col: std.meta.FieldEnum(Child),
             parent_id: anytype,
         ) !?Child {
-            return Model(Child).findBy(pool, allocator, fk_col, parent_id);
+            return Model(Child).findBy(db, allocator, fk_col, parent_id);
         }
 
         /// Inverse (Many-to-One): e.g. `Model(Post).belongsTo(db, ctx.arena, User, post.user_id)`
         pub fn belongsTo(
-            pool: *pg.Pool,
+            db: Database,
             allocator: std.mem.Allocator,
             comptime Parent: type,
             fk_value: anytype,
         ) !?Parent {
-            return Model(Parent).findById(pool, allocator, fk_value);
+            return Model(Parent).findById(db, allocator, fk_value);
         }
 
-        pub fn hydrate(row: anytype, allocator: std.mem.Allocator) !T {
+        pub fn hydrate(row: Row, allocator: std.mem.Allocator) !T {
             return hydrateStruct(T, row, allocator);
-        }
-
-        fn structToTuple(item: T) std.meta.Tuple(&blk: {
-            var types: [fields.len]type = undefined;
-            for (fields, 0..) |f, i| types[i] = UnwrappedParamType(f.type);
-            break :blk types;
-        }) {
-            var out: std.meta.Tuple(&blk: {
-                var types: [fields.len]type = undefined;
-                for (fields, 0..) |f, i| types[i] = UnwrappedParamType(f.type);
-                break :blk types;
-            }) = undefined;
-            inline for (fields, 0..) |f, i| {
-                out[i] = unwrapValue(@field(item, f.name));
-            }
-            return out;
-        }
-
-        fn patchWithIdTuple(patch: anytype, id: anytype) std.meta.Tuple(&blk: {
-            const p_fields = @typeInfo(@TypeOf(patch)).@"struct".fields;
-            var types: [p_fields.len + 1]type = undefined;
-            for (p_fields, 0..) |pf, i| types[i] = UnwrappedParamType(pf.type);
-            types[p_fields.len] = UnwrappedParamType(@TypeOf(id));
-            break :blk types;
-        }) {
-            const p_fields = @typeInfo(@TypeOf(patch)).@"struct".fields;
-            var out: std.meta.Tuple(&blk: {
-                var types: [p_fields.len + 1]type = undefined;
-                for (p_fields, 0..) |pf, i| types[i] = UnwrappedParamType(pf.type);
-                types[p_fields.len] = UnwrappedParamType(@TypeOf(id));
-                break :blk types;
-            }) = undefined;
-            inline for (p_fields, 0..) |pf, i| {
-                out[i] = unwrapValue(@field(patch, pf.name));
-            }
-            out[p_fields.len] = unwrapValue(id);
-            return out;
         }
     };
 }

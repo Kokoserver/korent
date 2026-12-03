@@ -71,6 +71,10 @@ pub const migrate = @import("db/migrate.zig");
 pub const Migration = migrate.Migration;
 pub const autoMigration = migrate.autoMigration;
 pub const db = @import("db/pool.zig");
+pub const Db = @import("db/database.zig").Database;
+pub const Dialect = @import("db/database.zig").Dialect;
+pub const DbValue = @import("db/database.zig").Value;
+pub const DbRow = @import("db/database.zig").Row;
 
 /// Storage backends, Redis background jobs, WebSockets, environment, and testing.
 pub const Storage = @import("storage/storage.zig").Storage;

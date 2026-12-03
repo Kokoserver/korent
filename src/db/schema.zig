@@ -2,9 +2,9 @@
 //! alongside an Eloquent-style imperative `Blueprint` and `Schema` runner.
 
 const std = @import("std");
-const pg = @import("pg");
 const Uuid = @import("../types/uuid.zig").Uuid;
 const validation = @import("../validation/fields.zig");
+const Database = @import("database.zig").Database;
 
 pub const OnDelete = enum {
     cascade,
@@ -573,13 +573,13 @@ pub fn validateIdentifier(ident: []const u8) !void {
 };
 
 pub const Schema = struct {
-    conn: *pg.Conn,
+    db: Database,
     allocator: std.mem.Allocator,
 
     /// Django-style: auto-creates the table directly from a Zig Model struct at comptime.
     pub fn sync(self: *Schema, comptime ModelT: type) !void {
         const sql = comptime createTableSql(ModelT);
-        _ = try self.conn.exec(sql, .{});
+        _ = try self.db.exec(sql, &.{});
     }
 
     /// Eloquent-style: creates a table using an imperative Blueprint closure.
@@ -591,7 +591,7 @@ pub const Schema = struct {
         var bp = Blueprint.init(self.allocator, table_name);
         try build_fn(&bp);
         const sql = try bp.toCreateSql();
-        _ = try self.conn.exec(sql, .{});
+        _ = try self.db.exec(sql, &.{});
     }
 
     /// Adds new columns to an existing table using a Blueprint closure.
@@ -603,7 +603,7 @@ pub const Schema = struct {
         var bp = Blueprint.init(self.allocator, table_name);
         try build_fn(&bp);
         const sql = try bp.toAlterAddSql();
-        if (sql.len > 0) _ = try self.conn.exec(sql, .{});
+        if (sql.len > 0) _ = try self.db.exec(sql, &.{});
     }
 
     /// Drops a single column if it exists.
@@ -611,7 +611,7 @@ pub const Schema = struct {
         try Blueprint.validateIdentifier(table_name);
         try Blueprint.validateIdentifier(column_name);
         const sql = try std.fmt.allocPrint(self.allocator, "ALTER TABLE {s} DROP COLUMN IF EXISTS {s};", .{ table_name, column_name });
-        _ = try self.conn.exec(sql, .{});
+        _ = try self.db.exec(sql, &.{});
     }
 
     /// Creates an index (or unique index) on `table_name(columns...)`.
@@ -623,19 +623,22 @@ pub const Schema = struct {
         unique_idx: bool,
     ) !void {
         const sql = try Blueprint.buildIndexSql(self.allocator, table_name, index_name, columns, unique_idx);
-        _ = try self.conn.exec(sql, .{});
+        _ = try self.db.exec(sql, &.{});
     }
 
     /// Drops an index if it exists.
     pub fn dropIndex(self: *Schema, index_name: []const u8) !void {
         try Blueprint.validateIdentifier(index_name);
         const sql = try std.fmt.allocPrint(self.allocator, "DROP INDEX IF EXISTS {s};", .{index_name});
-        _ = try self.conn.exec(sql, .{});
+        _ = try self.db.exec(sql, &.{});
     }
 
     pub fn dropIfExists(self: *Schema, table_name: []const u8) !void {
         try Blueprint.validateIdentifier(table_name);
-        const sql = try std.fmt.allocPrint(self.allocator, "DROP TABLE IF EXISTS {s} CASCADE;", .{table_name});
-        _ = try self.conn.exec(sql, .{});
+        const sql = if (self.db.dialect == .postgres)
+            try std.fmt.allocPrint(self.allocator, "DROP TABLE IF EXISTS {s} CASCADE;", .{table_name})
+        else
+            try std.fmt.allocPrint(self.allocator, "DROP TABLE IF EXISTS {s};", .{table_name});
+        _ = try self.db.exec(sql, &.{});
     }
 };

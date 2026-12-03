@@ -21,7 +21,7 @@ pub const Handler = struct {
 
     io: std.Io,
     auth: ?config.AuthConfig = null,
-    db: ?*db_pool.Pool = null,
+    db: ?db_pool.Database = null,
     storage: ?Storage = null,
     redis: ?*redis_mod.Client = null,
     jobs: ?JobQueue = null,
@@ -119,17 +119,10 @@ pub fn serveHealth(_: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
 
 /// Readiness probe handler (`GET /ready`) that verifies Postgres and Redis connectivity.
 pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
-    // Step 1: Ping PostgreSQL if configured.
+    // Step 1: Ping database if configured.
     var db_ok = true;
-    if (h.db) |pool| {
-        if (pool.row("SELECT 1", .{})) |maybe_row| {
-            if (maybe_row) |r| {
-                var row = r;
-                row.deinit() catch {};
-            }
-        } else |_| {
-            db_ok = false;
-        }
+    if (h.db) |db| {
+        db_ok = db.ping(res.arena);
     }
 
     // Step 2: Ping Redis if configured.
@@ -191,12 +184,12 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         }
     }
 
-    // Step 2: Connect optional subsystems (Postgres pool, Storage, Redis, WebSocket Hub).
-    var pool: ?*db_pool.Pool = null;
+    // Step 2: Connect optional subsystems (Database, Storage, Redis, WebSocket Hub).
+    var db_conn: ?db_pool.Database = null;
     if (cfg.db) |db_cfg| {
-        pool = try db_pool.connect(io, allocator, db_cfg);
+        db_conn = try db_pool.connect(io, allocator, db_cfg);
     }
-    defer if (pool) |p| p.deinit();
+    defer if (db_conn) |d| d.deinit();
 
     const storage_inst: ?Storage = if (cfg.storage) |s_cfg| try Storage.init(io, s_cfg) else null;
 
@@ -216,7 +209,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var handler = Handler{
         .io = io,
         .auth = cfg.auth,
-        .db = pool,
+        .db = db_conn,
         .storage = storage_inst,
         .redis = redis_ptr,
         .jobs = jobs_inst,

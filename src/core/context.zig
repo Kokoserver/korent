@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const httpz = @import("httpz");
-const pg = @import("pg");
+const Database = @import("../db/database.zig").Database;
 const Dict = @import("../types/dict.zig").Dict;
 const config = @import("config.zig");
 const status_mod = @import("status.zig");
@@ -31,7 +31,7 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     io: std.Io,
     auth: ?config.AuthConfig = null,
-    db: ?*pg.Pool = null,
+    db: ?Database = null,
     storage: ?Storage = null,
     redis: ?*redis_mod.Client = null,
     jobs: ?JobQueue = null,
