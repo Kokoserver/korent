@@ -208,10 +208,15 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
 
-    // Step 3: Initialize the http.zig server with our Handler.
+    // Step 3: Resolve auto cookie_secure based on cfg.debug and initialize the http.zig server.
+    var resolved_auth = cfg.auth;
+    if (resolved_auth) |*a| {
+        if (a.cookie_secure == null) a.cookie_secure = !cfg.debug;
+    }
+
     var handler = Handler{
         .io = io,
-        .auth = cfg.auth,
+        .auth = resolved_auth,
         .db = db_conn,
         .storage = storage_inst,
         .redis = redis_ptr,

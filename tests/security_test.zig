@@ -1,4 +1,5 @@
 const std = @import("std");
+const httpz = @import("httpz");
 const korent = @import("korent");
 
 test "LocalBackend blocks path traversal, absolute paths, drive letters, and null bytes" {
@@ -67,4 +68,86 @@ test "Blueprint rejects SQL injection in table and column identifiers" {
     var bp = korent.Blueprint.init(alloc, "users; DROP TABLE users;--");
     _ = try bp.uuid("id");
     try std.testing.expectError(error.InvalidSqlIdentifier, bp.toCreateSql());
+}
+
+test "csrfProtect allows safe methods and valid origins, blocks mismatched origins" {
+    const H = struct {
+        fn ok(ctx: *korent.Context) !void {
+            try ctx.ok(.{ .ok = true });
+        }
+    };
+
+    const csrf_mw = korent.csrfProtect(&.{ "http://localhost:5173", "https://app.example.com" });
+    const post_route = korent.Post("/submit", H.ok);
+    const io = std.testing.io;
+
+    // 1. POST with allowed Origin passes
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("origin", "http://localhost:5173");
+        var h = @import("korent").TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .middleware = &.{csrf_mw},
+        });
+        try h.handler.dispatch(post_route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+    }
+
+    // 2. POST with evil Origin returns 403 Forbidden
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("origin", "https://evil.attacker.com");
+        var h = @import("korent").TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .middleware = &.{csrf_mw},
+        });
+        try h.handler.dispatch(post_route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 403), ht.res.status);
+    }
+
+    // 3. POST with Cookie but no Origin/Referer returns 403 Forbidden
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("cookie", "korent_session=abc");
+        var h = @import("korent").TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .middleware = &.{csrf_mw},
+        });
+        try h.handler.dispatch(post_route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 403), ht.res.status);
+    }
+}
+
+test "multipart.parse extracts form fields, uploaded files, and enforces file size limits" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const ct = "multipart/form-data; boundary=----KorentBoundary";
+    const body =
+        "------KorentBoundary\r\n" ++
+        "Content-Disposition: form-data; name=\"title\"\r\n\r\n" ++
+        "Profile Avatar\r\n" ++
+        "------KorentBoundary\r\n" ++
+        "Content-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\n" ++
+        "Content-Type: image/png\r\n\r\n" ++
+        "\x89PNG\r\nDATA\r\n" ++
+        "------KorentBoundary--\r\n";
+
+    const form = try korent.multipart.parse(alloc, ct, body, 1024);
+    try std.testing.expectEqualStrings("Profile Avatar", form.field("title").?);
+
+    const f = form.file("avatar").?;
+    try std.testing.expectEqualStrings("me.png", f.filename);
+    try std.testing.expectEqualStrings("image/png", f.content_type);
+    try std.testing.expectEqualStrings("\x89PNG\r\nDATA", f.data);
+
+    // Enforces max_file_bytes
+    try std.testing.expectError(error.FileTooLarge, korent.multipart.parse(alloc, ct, body, 4));
 }

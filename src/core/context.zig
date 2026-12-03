@@ -14,6 +14,7 @@ const redis_mod = @import("../jobs/redis.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const ws = @import("../realtime/websocket.zig");
 const sse_mod = @import("../realtime/sse.zig");
+const multipart_mod = @import("multipart.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -135,7 +136,7 @@ pub const Context = struct {
             .path = auth_cfg.cookie_path,
             .max_age = @intCast(auth_cfg.token_ttl_seconds),
             .http_only = true,
-            .secure = auth_cfg.cookie_secure,
+            .secure = auth_cfg.cookie_secure orelse true,
             .same_site = auth_cfg.cookie_same_site,
         });
         return token;
@@ -149,7 +150,7 @@ pub const Context = struct {
             .path = auth_cfg.cookie_path,
             .max_age = @intCast(auth_cfg.refresh_ttl_seconds),
             .http_only = true,
-            .secure = auth_cfg.cookie_secure,
+            .secure = auth_cfg.cookie_secure orelse true,
             .same_site = auth_cfg.cookie_same_site,
         });
         return token;
@@ -176,7 +177,7 @@ pub const Context = struct {
                 .path = auth_cfg.cookie_path,
                 .max_age = 0,
                 .http_only = true,
-                .secure = auth_cfg.cookie_secure,
+                .secure = auth_cfg.cookie_secure orelse true,
                 .same_site = auth_cfg.cookie_same_site,
             });
         }
@@ -184,7 +185,7 @@ pub const Context = struct {
             .path = auth_cfg.cookie_path,
             .max_age = 0,
             .http_only = true,
-            .secure = auth_cfg.cookie_secure,
+            .secure = auth_cfg.cookie_secure orelse true,
             .same_site = auth_cfg.cookie_same_site,
         });
     }
@@ -205,6 +206,18 @@ pub const Context = struct {
     pub fn revokeToken(self: *Context, jti: []const u8, ttl_seconds: u64) !void {
         const rc = self.redis orelse return error.RedisNotConfigured;
         try jwt.revoke(self.arena, rc, jti, ttl_seconds);
+    }
+
+    /// Parses a `multipart/form-data` request body (up to 10 MB per file) into text fields and uploaded files.
+    pub fn multipart(self: *Context) !multipart_mod.MultipartForm {
+        return self.multipartWithLimit(10 * 1024 * 1024);
+    }
+
+    /// Parses a `multipart/form-data` request body with a custom per-file byte limit.
+    pub fn multipartWithLimit(self: *Context, max_file_bytes: usize) !multipart_mod.MultipartForm {
+        const ct = self.header("content-type") orelse return error.InvalidContentType;
+        const body = self.req.body() orelse return error.MalformedMultipart;
+        return multipart_mod.parse(self.arena, ct, body, max_file_bytes);
     }
 
     /// Creates an arena-backed Server-Sent Events (`text/event-stream`) builder.

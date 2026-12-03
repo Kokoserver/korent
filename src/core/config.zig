@@ -29,8 +29,8 @@ pub const AuthConfig = struct {
     cookie_name: ?[]const u8 = "korent_session",
     /// Cookie name used by `ctx.setRefreshCookie` and `ctx.verifyRefreshCookie`.
     refresh_cookie_name: []const u8 = "korent_refresh",
-    /// Mark auth cookies `Secure` (default `true`; set `false` for local HTTP development).
-    cookie_secure: bool = true,
+    /// Mark auth cookies `Secure` (`null` = auto: `true` in production, `false` when `Config.debug == true`).
+    cookie_secure: ?bool = null,
     cookie_same_site: SameSite = .lax,
     cookie_path: []const u8 = "/",
 };
@@ -75,6 +75,9 @@ pub const RedisConfig = struct {
 /// Cross-Origin Resource Sharing (CORS) response header settings.
 pub const CorsConfig = struct {
     allow_origin: []const u8 = "*",
+    /// Explicit origin allowlist (required by browsers when `allow_credentials = true`).
+    /// When non-empty, matching `Origin` headers are reflected with `Vary: Origin`.
+    allow_origins: []const []const u8 = &.{},
     allow_methods: []const u8 = "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     allow_headers: []const u8 = "Content-Type, Authorization, X-Request-ID",
     allow_credentials: bool = false,

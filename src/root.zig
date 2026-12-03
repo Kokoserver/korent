@@ -43,10 +43,15 @@ pub const Include = router.Include;
 pub const Guard = router.Guard;
 pub const Ws = router.Ws;
 pub const Static = @import("core/static.zig").Static;
+pub const StaticSpa = @import("core/static.zig").StaticSpa;
 pub const static = @import("core/static.zig");
+pub const multipart = @import("core/multipart.zig");
+pub const MultipartForm = multipart.MultipartForm;
+pub const MultipartFile = multipart.MultipartFile;
 pub const jsonLogFn = @import("core/logger.zig").jsonLogFn;
 pub const logger = @import("core/logger.zig");
 pub const middleware = @import("core/middleware.zig");
+pub const csrfProtect = middleware.csrfProtect;
 
 /// Built-in value types and comptime validation fields.
 pub const Dict = @import("types/dict.zig").Dict;
