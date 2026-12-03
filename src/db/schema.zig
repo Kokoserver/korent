@@ -27,6 +27,7 @@ pub const OnDelete = enum {
 pub const UuidFieldOpts = struct {
     primary_key: bool = false,
     unique: bool = false,
+    index: bool = false,
 };
 
 pub fn UuidField(comptime opts: UuidFieldOpts) type {
@@ -36,6 +37,7 @@ pub fn UuidField(comptime opts: UuidFieldOpts) type {
         pub const sql_type: []const u8 = "UUID";
         pub const is_primary: bool = opts.primary_key;
         pub const is_unique: bool = opts.unique;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = null;
 
         value: Uuid,
@@ -58,6 +60,7 @@ pub const CharFieldOpts = struct {
     prefix: ?[]const u8 = null,
     suffix: ?[]const u8 = null,
     unique: bool = false,
+    index: bool = false,
     default: ?[]const u8 = null,
 };
 
@@ -77,6 +80,7 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
         pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{opts.max_len});
         pub const is_primary: bool = false;
         pub const is_unique: bool = opts.unique;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
         pub const min_len: usize = opts.min_len;
         pub const max_len: usize = opts.max_len;
@@ -102,6 +106,7 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
 
 pub const EmailFieldOpts = struct {
     unique: bool = false,
+    index: bool = false,
 };
 
 pub fn EmailField(comptime opts: EmailFieldOpts) type {
@@ -112,6 +117,7 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
         pub const sql_type: []const u8 = "VARCHAR(255)";
         pub const is_primary: bool = false;
         pub const is_unique: bool = opts.unique;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = null;
         pub const openapi_type: []const u8 = "string";
         pub const openapi_format: ?[]const u8 = "email";
@@ -135,6 +141,7 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
 
 pub const TextFieldOpts = struct {
     default: ?[]const u8 = null,
+    index: bool = false,
 };
 
 pub fn TextField(comptime opts: TextFieldOpts) type {
@@ -144,6 +151,7 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
         pub const sql_type: []const u8 = "TEXT";
         pub const is_primary: bool = false;
         pub const is_unique: bool = false;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
 
         value: []const u8,
@@ -161,6 +169,7 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
 
 pub const BoolFieldOpts = struct {
     default: ?bool = null,
+    index: bool = false,
 };
 
 pub fn BoolField(comptime opts: BoolFieldOpts) type {
@@ -170,6 +179,7 @@ pub fn BoolField(comptime opts: BoolFieldOpts) type {
         pub const sql_type: []const u8 = "BOOLEAN";
         pub const is_primary: bool = false;
         pub const is_unique: bool = false;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| (if (d) "true" else "false") else null;
 
         value: bool,
@@ -193,6 +203,7 @@ pub fn IntField(comptime opts: anytype) type {
             !std.mem.eql(u8, f.name, "max") and
             !std.mem.eql(u8, f.name, "primary_key") and
             !std.mem.eql(u8, f.name, "unique") and
+            !std.mem.eql(u8, f.name, "index") and
             !std.mem.eql(u8, f.name, "default") and
             !std.mem.eql(u8, f.name, "type"))
         {
@@ -204,6 +215,7 @@ pub fn IntField(comptime opts: anytype) type {
     const max_bound: T = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(T);
     const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
     const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
     const default_val: ?T = if (@hasField(OptsT, "default")) opts.default else null;
 
     const Validator = validation.IntField(.{ .min = min_bound, .max = max_bound, .type = T });
@@ -217,6 +229,7 @@ pub fn IntField(comptime opts: anytype) type {
         pub const sql_type: []const u8 = pgIntSqlType(T);
         pub const is_primary: bool = primary_key_val;
         pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
         pub const default_sql: ?[]const u8 = if (default_val) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
@@ -239,6 +252,7 @@ pub fn IntField(comptime opts: anytype) type {
 
 pub const TimestampFieldOpts = struct {
     auto_now_add: bool = false,
+    index: bool = false,
 };
 
 pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
@@ -248,6 +262,7 @@ pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
         pub const sql_type: []const u8 = "TIMESTAMPTZ";
         pub const is_primary: bool = false;
         pub const is_unique: bool = false;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.auto_now_add) "NOW()" else null;
 
         value: i64,
@@ -265,6 +280,7 @@ pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
 pub const ForeignKeyOpts = struct {
     ref_column: []const u8 = "id",
     on_delete: ?OnDelete = .cascade,
+    index: bool = false,
 };
 
 /// Declarative Django-style ForeignKey referencing `ParentModel` (e.g. `ForeignKey(User, .{ .on_delete = .cascade })`).
@@ -277,6 +293,7 @@ pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) typ
         pub const sql_type: []const u8 = "UUID";
         pub const is_primary: bool = false;
         pub const is_unique: bool = false;
+        pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = null;
         pub const fk_table: []const u8 = ParentModel.table_name;
         pub const fk_column: []const u8 = opts.ref_column;
@@ -502,14 +519,14 @@ pub const Blueprint = struct {
         return &self.foreign_keys.items[self.foreign_keys.items.len - 1];
     }
 
-/// Validates that a dynamic SQL identifier contains only `[a-zA-Z0-9_]` and does not start with a digit.
-pub fn validateIdentifier(ident: []const u8) !void {
-    if (ident.len == 0 or ident.len > 63) return error.InvalidSqlIdentifier;
-    if (std.ascii.isDigit(ident[0])) return error.InvalidSqlIdentifier;
-    for (ident) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidSqlIdentifier;
+    /// Validates that a dynamic SQL identifier contains only `[a-zA-Z0-9_]` and does not start with a digit.
+    pub fn validateIdentifier(ident: []const u8) !void {
+        if (ident.len == 0 or ident.len > 63) return error.InvalidSqlIdentifier;
+        if (std.ascii.isDigit(ident[0])) return error.InvalidSqlIdentifier;
+        for (ident) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidSqlIdentifier;
+        }
     }
-}
 
     pub fn toCreateSql(self: *const Blueprint) ![]u8 {
         try validateIdentifier(self.table_name);
@@ -608,6 +625,17 @@ pub const Schema = struct {
     pub fn sync(self: *Schema, comptime ModelT: type) !void {
         const sql = comptime createTableSql(ModelT);
         _ = try self.db.exec(sql, &.{});
+
+        inline for (@typeInfo(ModelT).@"struct".fields) |field| {
+            const BaseT = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+            if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field")) {
+                if (@hasDecl(BaseT, "is_indexed") and BaseT.is_indexed and !BaseT.is_unique and !BaseT.is_primary) {
+                    const index_name = try std.fmt.allocPrint(self.allocator, "idx_{s}_{s}", .{ ModelT.table_name, field.name });
+                    defer self.allocator.free(index_name);
+                    try self.createIndex(ModelT.table_name, index_name, &.{field.name}, false);
+                }
+            }
+        }
     }
 
     /// Eloquent-style: creates a table using an imperative Blueprint closure.
@@ -651,6 +679,7 @@ pub const Schema = struct {
         unique_idx: bool,
     ) !void {
         const sql = try Blueprint.buildIndexSql(self.allocator, table_name, index_name, columns, unique_idx);
+        defer self.allocator.free(sql);
         _ = try self.db.exec(sql, &.{});
     }
 
