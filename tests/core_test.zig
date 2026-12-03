@@ -150,3 +150,75 @@ test "TestClient enforces AuthUser JWT authentication" {
     try std.testing.expectEqual(@as(u16, 200), ok.status);
     try std.testing.expect(std.mem.indexOf(u8, ok.body, "\"user-42\"") != null);
 }
+
+const SearchQuery = struct {
+    page: usize = 1,
+    per_page: usize = 20,
+    q: ?[]const u8 = null,
+};
+
+fn testSearch(ctx: *korent.Context, query: korent.QueryParams(SearchQuery)) !void {
+    try ctx.ok(.{
+        .page = query.data.page,
+        .per_page = query.data.per_page,
+        .q = query.data.q,
+    });
+}
+
+fn testAdminOnly(ctx: *korent.Context, admin: korent.RequireRole("admin")) !void {
+    try ctx.ok(.{ .admin = admin.sub });
+}
+
+test "QueryParams extracts typed query string with defaults and optionals" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+    const route = korent.Get("/search", testSearch);
+
+    // Uses defaults when omitted
+    const def_res = try client.call(route, .{});
+    defer allocator.free(def_res.body);
+    try std.testing.expectEqual(@as(u16, 200), def_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, def_res.body, "\"page\":1") != null);
+
+    // Parses provided values
+    const res = try client.call(route, .{
+        .query = &.{ .{ "page", "3" }, .{ "per_page", "50" }, .{ "q", "zig" } },
+    });
+    defer allocator.free(res.body);
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"page\":3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"q\":\"zig\"") != null);
+
+    // Invalid integer returns 400
+    const bad = try client.call(route, .{
+        .query = &.{.{ "page", "not-a-number" }},
+    });
+    defer allocator.free(bad.body);
+    try std.testing.expectEqual(@as(u16, 400), bad.status);
+}
+
+test "RequireRole returns 401 when unauthenticated, 403 for wrong role, 200 for matching role" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const auth_cfg = korent.Auth(.{ .jwt_secret = "role-secret", .token_ttl_seconds = 3600 });
+
+    var client = korent.TestClient.init(allocator, .{ .io = io, .auth = auth_cfg });
+    const route = korent.Get("/admin", testAdminOnly);
+
+    const unauth = try client.call(route, .{});
+    defer allocator.free(unauth.body);
+    try std.testing.expectEqual(@as(u16, 401), unauth.status);
+
+    const member_tok = try korent.jwt.signForUser(allocator, io, auth_cfg, "u1", "member");
+    defer allocator.free(member_tok);
+    const forbidden = try client.call(route, .{ .auth_bearer = member_tok });
+    defer allocator.free(forbidden.body);
+    try std.testing.expectEqual(@as(u16, 403), forbidden.status);
+
+    const admin_tok = try korent.jwt.signForUser(allocator, io, auth_cfg, "u2", "admin");
+    defer allocator.free(admin_tok);
+    const ok = try client.call(route, .{ .auth_bearer = admin_tok });
+    defer allocator.free(ok.body);
+    try std.testing.expectEqual(@as(u16, 200), ok.status);
+    try std.testing.expect(std.mem.indexOf(u8, ok.body, "\"admin\":\"u2\"") != null);
+}

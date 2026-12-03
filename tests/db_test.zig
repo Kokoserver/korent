@@ -82,6 +82,30 @@ test "Query builds parameterized SELECT with ORDER BY, LIMIT, OFFSET" {
     );
 }
 
+test "Query.exclude and Query.select build projected SQL and COUNT SQL" {
+    const allocator = std.testing.allocator;
+    const User = struct {
+        pub const table_name = "users";
+        id: i64,
+        username: []const u8,
+        password_hash: []const u8,
+    };
+
+    const q = (korent.Query(User).exclude(&.{.password_hash}){ .allocator = allocator })
+        .orderBy(.username, .asc)
+        .limit(10);
+    const sql = try q.buildSql("id > $1");
+    defer allocator.free(sql);
+    try std.testing.expectEqualStrings(
+        "SELECT id, username FROM users WHERE id > $1 ORDER BY username ASC LIMIT 10",
+        sql,
+    );
+
+    const count_sql = try q.buildCountSql("id > $1");
+    defer allocator.free(count_sql);
+    try std.testing.expectEqualStrings("SELECT COUNT(*) FROM users WHERE id > $1", count_sql);
+}
+
 test "Django-style declarative models auto-generate CREATE TABLE DDL at comptime" {
     const User = struct {
         pub const table_name = "users";
