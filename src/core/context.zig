@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const httpz = @import("httpz");
-const Database = @import("../db/database.zig").Database;
+const db_iface = @import("../db/database.zig");
 const Dict = @import("../types/dict.zig").Dict;
 const config = @import("config.zig");
 const status_mod = @import("status.zig");
@@ -45,7 +45,7 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     io: std.Io,
     auth: ?config.AuthConfig = null,
-    db: ?Database = null,
+    db: ?db_iface.RequestDatabase = null,
     storage: ?Storage = null,
     redis: ?*redis_mod.Client = null,
     jobs: ?JobQueue = null,
@@ -144,10 +144,57 @@ pub const Context = struct {
         return token;
     }
 
+    /// Signs an access JWT with permission claims and sets it as an `HttpOnly` auth cookie.
+    pub fn setAuthCookieWithPermissions(
+        self: *Context,
+        sub: []const u8,
+        role: []const u8,
+        permissions: []const []const u8,
+    ) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        const cookie_name = auth_cfg.cookie_name orelse return error.CookieAuthDisabled;
+        const token = try jwt.signForUserWithPermissions(self.arena, self.io, auth_cfg, sub, role, permissions);
+        try self.setCookie(cookie_name, token, .{
+            .path = auth_cfg.cookie_path,
+            .max_age = @intCast(auth_cfg.token_ttl_seconds),
+            .http_only = true,
+            .secure = auth_cfg.cookie_secure orelse true,
+            .same_site = auth_cfg.cookie_same_site,
+        });
+        return token;
+    }
+
     /// Signs a refresh JWT and sets it as an `HttpOnly` refresh cookie using `AuthConfig` settings.
     pub fn setRefreshCookie(self: *Context, sub: []const u8, role: []const u8) ![]u8 {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         const token = try jwt.signRefreshToken(self.arena, self.io, auth_cfg, sub, role, auth_cfg.refresh_ttl_seconds);
+        try self.setCookie(auth_cfg.refresh_cookie_name, token, .{
+            .path = auth_cfg.cookie_path,
+            .max_age = @intCast(auth_cfg.refresh_ttl_seconds),
+            .http_only = true,
+            .secure = auth_cfg.cookie_secure orelse true,
+            .same_site = auth_cfg.cookie_same_site,
+        });
+        return token;
+    }
+
+    /// Signs a refresh JWT with permission claims and sets it as an `HttpOnly` refresh cookie.
+    pub fn setRefreshCookieWithPermissions(
+        self: *Context,
+        sub: []const u8,
+        role: []const u8,
+        permissions: []const []const u8,
+    ) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        const token = try jwt.signRefreshTokenWithPermissions(
+            self.arena,
+            self.io,
+            auth_cfg,
+            sub,
+            role,
+            auth_cfg.refresh_ttl_seconds,
+            permissions,
+        );
         try self.setCookie(auth_cfg.refresh_cookie_name, token, .{
             .path = auth_cfg.cookie_path,
             .max_age = @intCast(auth_cfg.refresh_ttl_seconds),
@@ -163,6 +210,7 @@ pub const Context = struct {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         const token = self.cookie(auth_cfg.refresh_cookie_name) orelse return error.MissingRefreshCookie;
         const claims = try jwt.verify(self.arena, self.io, auth_cfg.jwt_secret, token);
+        if (!std.mem.eql(u8, claims.token_type, "refresh")) return error.InvalidRefreshToken;
         if (self.redis) |rc| {
             if (claims.jti) |jti| {
                 if (jwt.isRevoked(self.arena, rc, jti)) return error.TokenRevoked;
@@ -198,10 +246,33 @@ pub const Context = struct {
         return jwt.signForUser(self.arena, self.io, auth_cfg, sub, role);
     }
 
+    /// Signs a new HS256 access token with explicit permission claims.
+    pub fn signTokenWithPermissions(
+        self: *Context,
+        sub: []const u8,
+        role: []const u8,
+        permissions: []const []const u8,
+    ) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        return jwt.signForUserWithPermissions(self.arena, self.io, auth_cfg, sub, role, permissions);
+    }
+
     /// Signs a long-lived HS256 refresh token for `sub` and `role`.
     pub fn signRefreshToken(self: *Context, sub: []const u8, role: []const u8, ttl_seconds: u64) ![]u8 {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         return jwt.signRefreshToken(self.arena, self.io, auth_cfg, sub, role, ttl_seconds);
+    }
+
+    /// Signs a refresh token with explicit permission claims.
+    pub fn signRefreshTokenWithPermissions(
+        self: *Context,
+        sub: []const u8,
+        role: []const u8,
+        ttl_seconds: u64,
+        permissions: []const []const u8,
+    ) ![]u8 {
+        const auth_cfg = self.auth orelse return error.AuthNotConfigured;
+        return jwt.signRefreshTokenWithPermissions(self.arena, self.io, auth_cfg, sub, role, ttl_seconds, permissions);
     }
 
     /// Revokes a JWT by its `jti` in Redis until it expires.

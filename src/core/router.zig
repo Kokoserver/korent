@@ -26,6 +26,7 @@ pub const AuthUser = struct {
     pub const is_auth_extractor = true;
     sub: []const u8,
     role: []const u8,
+    permissions: ?[]const []const u8 = null,
     jti: ?[]const u8 = null,
 };
 
@@ -45,6 +46,19 @@ pub fn RequireRole(comptime required_role: []const u8) type {
         pub const required = required_role;
         sub: []const u8,
         role: []const u8,
+        permissions: ?[]const []const u8 = null,
+        jti: ?[]const u8 = null,
+    };
+}
+
+/// Permission-based JWT guard extractor (returns 401 if unauthenticated, 403 if permission is absent).
+pub fn RequirePermission(comptime required_permission: []const u8) type {
+    return struct {
+        pub const is_permission_extractor = true;
+        pub const required = required_permission;
+        sub: []const u8,
+        role: []const u8,
+        permissions: ?[]const []const u8 = null,
         jti: ?[]const u8 = null,
     };
 }
@@ -59,6 +73,7 @@ pub fn CurrentUser(comptime UserT: type) type {
         data: UserT,
         sub: []const u8,
         role: []const u8,
+        permissions: ?[]const []const u8 = null,
         jti: ?[]const u8 = null,
     };
 }
@@ -87,6 +102,7 @@ pub fn loadUser(comptime UserT: type) config.MiddlewareFn {
             };
 
             const claims = jwt.verify(ctx.arena, ctx.io, auth_cfg.jwt_secret, token) catch return true;
+            if (!std.mem.eql(u8, claims.token_type, "access")) return true;
             if (ctx.redis) |rc| {
                 if (claims.jti) |jti| {
                     if (jwt.isRevoked(ctx.arena, rc, jti)) return true;
@@ -113,12 +129,12 @@ fn fetchUserBySub(comptime UserT: type, db: anytype, allocator: std.mem.Allocato
 
     if (IdT == Uuid) {
         const uid = Uuid.parse(sub) catch return null;
-        return try model_mod.Model(UserT).findById(db, allocator, uid);
+        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, uid);
     } else if (IdT == []const u8) {
-        return try model_mod.Model(UserT).findById(db, allocator, sub);
+        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, sub);
     } else if (@typeInfo(IdT) == .int) {
         const id_num = std.fmt.parseInt(IdT, sub, 10) catch return null;
-        return try model_mod.Model(UserT).findById(db, allocator, id_num);
+        return try model_mod.Model(UserT).findByIdWithAllocator(db, allocator, id_num);
     } else {
         @compileError("Unsupported User.id type for CurrentUser/loadUser: " ++ @typeName(IdT));
     }
@@ -241,7 +257,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
                 .arena = req.arena,
                 .io = h.io,
                 .auth = h.auth,
-                .db = h.db,
+                .db = if (h.db) |db| db.forRequest(req.arena) else null,
                 .storage = h.storage,
                 .redis = h.redis,
                 .jobs = h.jobs,
@@ -307,7 +323,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 .arena = req.arena,
                 .io = h.io,
                 .auth = h.auth,
-                .db = h.db,
+                .db = if (h.db) |db| db.forRequest(req.arena) else null,
                 .storage = h.storage,
                 .redis = h.redis,
                 .jobs = h.jobs,
@@ -321,7 +337,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 const ParamT = p.type.?;
                 if (ParamT == *Context) {
                     args[i] = &ctx;
-                } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
+                } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_permission_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
                     const auth_cfg = h.auth orelse {
                         return ctx.status(500, .{ .detail = "Auth is not configured on this server" });
                     };
@@ -346,6 +362,9 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         };
                         return ctx.status(401, .{ .detail = msg });
                     };
+                    if (!std.mem.eql(u8, claims.token_type, "access")) {
+                        return ctx.status(401, .{ .detail = "Invalid authentication token type" });
+                    }
                     if (h.redis) |rc| {
                         if (claims.jti) |jti| {
                             if (jwt.isRevoked(req.arena, rc, jti)) {
@@ -356,6 +375,20 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     if (@hasDecl(ParamT, "is_role_extractor")) {
                         if (!std.mem.eql(u8, claims.role, ParamT.required)) {
                             return ctx.status(403, .{ .detail = "Forbidden: requires role " ++ ParamT.required });
+                        }
+                    }
+                    if (@hasDecl(ParamT, "is_permission_extractor")) {
+                        var allowed = false;
+                        if (claims.permissions) |permissions| {
+                            for (permissions) |permission| {
+                                if (std.mem.eql(u8, permission, ParamT.required)) {
+                                    allowed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!allowed) {
+                            return ctx.status(403, .{ .detail = "Forbidden: requires permission " ++ ParamT.required });
                         }
                     }
                     if (@hasDecl(ParamT, "is_current_user_extractor")) {
@@ -370,9 +403,9 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                             _ = try ctx.setUser(UserT, fetched);
                             break :blk fetched;
                         };
-                        args[i] = .{ .data = loaded, .sub = claims.sub, .role = claims.role, .jti = claims.jti };
+                        args[i] = .{ .data = loaded, .sub = claims.sub, .role = claims.role, .permissions = claims.permissions, .jti = claims.jti };
                     } else {
-                        args[i] = .{ .sub = claims.sub, .role = claims.role, .jti = claims.jti };
+                        args[i] = .{ .sub = claims.sub, .role = claims.role, .permissions = claims.permissions, .jti = claims.jti };
                     }
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                     const qs = try req.query();
@@ -432,7 +465,7 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             const ParamT = p.type.?;
             if (ParamT == *Context) {
                 continue;
-            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
+            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_permission_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
                 requires_auth = true;
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                 query_params = extractQueryParams(ParamT.Inner);

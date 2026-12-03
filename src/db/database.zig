@@ -11,6 +11,32 @@ pub const Dialect = enum {
     mysql,
 };
 
+/// Resolves a raw or request-scoped database handle.
+pub fn resolveDatabase(source: anytype) !Database {
+    const T = @TypeOf(source);
+    if (T == Database) return source;
+    if (T == RequestDatabase) return source.database;
+
+    if (@typeInfo(T) == .optional) {
+        const Child = @typeInfo(T).optional.child;
+        if (Child == Database) return source orelse error.DatabaseNotConfigured;
+        if (Child == RequestDatabase) return (source orelse return error.DatabaseNotConfigured).database;
+    }
+    @compileError("Expected a Database or request-scoped Database, got " ++ @typeName(T));
+}
+
+/// Resolves a request-scoped database and its request-lifetime allocator.
+pub fn resolveRequestDatabase(source: anytype) !RequestDatabase {
+    const T = @TypeOf(source);
+    if (T == RequestDatabase) return source;
+    if (@typeInfo(T) == .optional) {
+        if (@typeInfo(T).optional.child == RequestDatabase) {
+            return source orelse error.DatabaseNotConfigured;
+        }
+    }
+    @compileError("Expected a request-scoped Database, got " ++ @typeName(T));
+}
+
 /// Driver-neutral parameter and column value representation.
 pub const Value = union(enum) {
     null,
@@ -127,6 +153,10 @@ pub const Database = struct {
     vtable: *const VTable,
     dialect: Dialect = .postgres,
 
+    pub fn forRequest(self: Database, allocator: std.mem.Allocator) RequestDatabase {
+        return .{ .database = self, .allocator = allocator };
+    }
+
     pub const VTable = struct {
         exec: *const fn (ptr: *anyopaque, sql: []const u8, params: []const Value) anyerror!usize,
         queryOne: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const Value) anyerror!?Row,
@@ -183,6 +213,12 @@ pub const Database = struct {
         _ = self.queryOne(allocator, "SELECT 1", &.{}) catch return false;
         return true;
     }
+};
+
+/// A database handle bound to one request's allocator and lifetime.
+pub const RequestDatabase = struct {
+    database: Database,
+    allocator: std.mem.Allocator,
 };
 
 /// Comptime placeholder converter: returns `pg_sql` for PostgreSQL or `?`-style SQL for SQLite/MySQL with zero allocations.

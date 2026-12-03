@@ -14,12 +14,7 @@ test "jwt sign, verify, tamper, and expiry" {
     defer allocator.free(token);
 
     const claims = try korent.jwt.verifyAt(allocator, secret, token, 1_700_000_100);
-    defer {
-        allocator.free(claims.sub);
-        allocator.free(claims.role);
-        if (claims.jti) |j| allocator.free(j);
-        allocator.free(claims.token_type);
-    }
+    defer korent.jwt.freeClaims(allocator, claims);
     try std.testing.expectEqualStrings("user-123", claims.sub);
     try std.testing.expectEqualStrings("admin", claims.role);
     try std.testing.expectEqualStrings("access", claims.token_type);
@@ -37,14 +32,34 @@ test "signRefreshToken mints refresh token with unique jti" {
     defer allocator.free(tok);
 
     const claims = try korent.jwt.verify(allocator, io, cfg.jwt_secret, tok);
-    defer {
-        allocator.free(claims.sub);
-        allocator.free(claims.role);
-        if (claims.jti) |j| allocator.free(j);
-        allocator.free(claims.token_type);
-    }
+    defer korent.jwt.freeClaims(allocator, claims);
     try std.testing.expectEqualStrings("refresh", claims.token_type);
     try std.testing.expect(claims.jti != null and claims.jti.?.len == 36);
+}
+
+test "JWT permissions survive signing and verification" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const cfg = korent.Auth(.{ .jwt_secret = "permissions-secret" });
+    const permissions = [_][]const u8{ "posts:read", "posts:write", "comments:moderate" };
+
+    const token = try korent.jwt.signForUserWithPermissions(
+        allocator,
+        io,
+        cfg,
+        "u-10",
+        "member",
+        &permissions,
+    );
+    defer allocator.free(token);
+
+    const claims = try korent.jwt.verify(allocator, io, cfg.jwt_secret, token);
+    defer korent.jwt.freeClaims(allocator, claims);
+    try std.testing.expect(claims.permissions != null);
+    try std.testing.expectEqual(@as(usize, 3), claims.permissions.?.len);
+    try std.testing.expectEqualStrings("posts:read", claims.permissions.?[0]);
+    try std.testing.expectEqualStrings("posts:write", claims.permissions.?[1]);
+    try std.testing.expectEqualStrings("comments:moderate", claims.permissions.?[2]);
 }
 
 test "password hash and verify" {
@@ -77,7 +92,7 @@ test "HttpOnly cookie auth works end-to-end with AuthUser, RequireRole, refresh,
 
         fn refresh(ctx: *korent.Context) !void {
             const claims = ctx.verifyRefreshCookie() catch return ctx.unauthorized("Invalid refresh cookie");
-            _ = try ctx.setAuthCookie(claims.sub, claims.role);
+            _ = try ctx.setAuthCookieWithPermissions(claims.sub, claims.role, claims.permissions orelse &.{});
             try ctx.ok(.{ .refreshed = claims.sub });
         }
 
@@ -123,6 +138,18 @@ test "HttpOnly cookie auth works end-to-end with AuthUser, RequireRole, refresh,
     defer allocator.free(admin_res.body);
     try std.testing.expectEqual(@as(u16, 200), admin_res.status);
     try std.testing.expect(std.mem.indexOf(u8, admin_res.body, "\"admin_sub\":\"user-42\"") != null);
+
+    const refresh_as_access_cookie = try std.fmt.allocPrint(allocator, "korent_session={s}", .{refresh_tok});
+    defer allocator.free(refresh_as_access_cookie);
+    const refresh_as_access = try client.call(admin_route, .{ .cookie = refresh_as_access_cookie });
+    defer allocator.free(refresh_as_access.body);
+    try std.testing.expectEqual(@as(u16, 401), refresh_as_access.status);
+
+    const access_as_refresh_cookie = try std.fmt.allocPrint(allocator, "korent_refresh={s}", .{session_tok});
+    defer allocator.free(access_as_refresh_cookie);
+    const access_as_refresh = try client.call(refresh_route, .{ .cookie = access_as_refresh_cookie });
+    defer allocator.free(access_as_refresh.body);
+    try std.testing.expectEqual(@as(u16, 401), access_as_refresh.status);
 
     // 4. Refresh route verifies korent_refresh cookie
     const refresh_res = try client.call(refresh_route, .{ .cookie = cookie_hdr });

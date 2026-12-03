@@ -207,24 +207,22 @@ pub const full_users_route_zig =
     \\};
     \\
     \\pub fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !void {
-    \\    const db = ctx.db orelse return ctx.serverError("Database not configured");
-    \\    if (try korent.Model(User).findBy(db, ctx.arena, .email, body.data.email)) |_| {
+    \\    if (try korent.Model(User).findBy(ctx.db, .email, body.data.email.value)) |_| {
     \\        return ctx.conflict("Email already registered");
     \\    }
     \\    const hash = try auth_service.hashPassword(ctx, body.data.password.value);
-    \\    const user = try korent.Model(User).create(db, ctx.arena, .{
-    \\        .id = .{ .value = korent.Uuid.v4(ctx.io) },
-    \\        .username = .{ .value = body.data.username.value },
-    \\        .email = .{ .value = body.data.email.value },
-    \\        .password_hash = .{ .value = hash },
-    \\        .is_active = .{ .value = true },
+    \\    const user = try korent.Model(User).create(ctx.db, .{
+    \\        .id = korent.Uuid.v4(ctx.io),
+    \\        .username = body.data.username.value,
+    \\        .email = body.data.email.value,
+    \\        .password_hash = hash,
+    \\        .is_active = true,
     \\    });
     \\    try ctx.created(user);
     \\}
     \\
     \\pub fn getById(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    \\    const db = ctx.db orelse return ctx.serverError("Database not configured");
-    \\    const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(db, ctx.arena, user_id)) orelse {
+    \\    const user = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id)) orelse {
     \\        return ctx.notFound("User not found");
     \\    };
     \\    try ctx.ok(user);

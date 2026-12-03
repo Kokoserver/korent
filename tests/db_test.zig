@@ -289,7 +289,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     const db = mock.database();
 
     // 1. findById uses `?` placeholder for SQLite dialect and hydrates u6 safely
-    const found = (try korent.Model(Item).findById(db, alloc, @as(i64, 42))).?;
+    const found = (try korent.Model(Item).findByIdWithAllocator(db, alloc, @as(i64, 42))).?;
     try std.testing.expectEqualStrings("SELECT id, name, rating FROM items WHERE id = ? LIMIT 1", mock.last_sql);
     try std.testing.expectEqual(@as(usize, 1), mock.last_param_count);
     try std.testing.expectEqual(@as(i64, 42), found.id);

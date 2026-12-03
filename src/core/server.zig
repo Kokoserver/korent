@@ -62,7 +62,7 @@ pub const Handler = struct {
                 .arena = req.arena,
                 .io = self.io,
                 .auth = self.auth,
-                .db = self.db,
+                .db = if (self.db) |db| db.forRequest(req.arena) else null,
                 .storage = self.storage,
                 .redis = self.redis,
                 .jobs = self.jobs,
@@ -257,6 +257,15 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     // Step 5: Install SIGINT/SIGTERM handlers and start serving requests.
     installSignalHandlers(&server);
     defer active_server = null;
+
+    if (cfg.on_shutdown) |shutdown| {
+        defer _ = shutdown(io, allocator) catch |err| {
+            std.log.err("Application shutdown callback failed: {}", .{err});
+        };
+    }
+    if (cfg.on_startup) |startup| {
+        try startup(io, allocator);
+    }
 
     std.debug.print("Korent listening on http://127.0.0.1:{d}\n", .{cfg.port});
     try server.listen();

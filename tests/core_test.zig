@@ -10,6 +10,18 @@ fn testProtected(ctx: *korent.Context, user: korent.AuthUser) !void {
     try ctx.ok(.{ .sub = user.sub, .role = user.role });
 }
 
+fn testOnStartup(_: std.Io, _: std.mem.Allocator) !void {}
+fn testOnShutdown(_: std.Io, _: std.mem.Allocator) !void {}
+
+test "Config accepts application startup and shutdown callbacks" {
+    const cfg = korent.Config{
+        .on_startup = testOnStartup,
+        .on_shutdown = testOnShutdown,
+    };
+    try std.testing.expect(cfg.on_startup != null);
+    try std.testing.expect(cfg.on_shutdown != null);
+}
+
 test "wrapPublic omits fields listed in pub const hidden during JSON stringify" {
     const allocator = std.testing.allocator;
     const User = struct {
@@ -167,6 +179,45 @@ fn testSearch(ctx: *korent.Context, query: korent.QueryParams(SearchQuery)) !voi
 
 fn testAdminOnly(ctx: *korent.Context, admin: korent.RequireRole("admin")) !void {
     try ctx.ok(.{ .admin = admin.sub });
+}
+
+fn testWritePermission(ctx: *korent.Context, access: korent.RequirePermission("posts:write")) !void {
+    try ctx.ok(.{ .sub = access.sub, .permissions = access.permissions });
+}
+
+test "RequirePermission allows a matching token permission and rejects missing permissions" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const auth_cfg = korent.Auth(.{ .jwt_secret = "permission-secret" });
+    var client = korent.TestClient.init(allocator, .{ .io = io, .auth = auth_cfg });
+    const route = korent.Get("/posts/write", testWritePermission);
+
+    const denied_token = try korent.jwt.signForUserWithPermissions(
+        allocator,
+        io,
+        auth_cfg,
+        "u1",
+        "member",
+        &.{"posts:read"},
+    );
+    defer allocator.free(denied_token);
+    const denied = try client.call(route, .{ .auth_bearer = denied_token });
+    defer allocator.free(denied.body);
+    try std.testing.expectEqual(@as(u16, 403), denied.status);
+
+    const allowed_token = try korent.jwt.signForUserWithPermissions(
+        allocator,
+        io,
+        auth_cfg,
+        "u2",
+        "member",
+        &.{ "posts:read", "posts:write" },
+    );
+    defer allocator.free(allowed_token);
+    const allowed = try client.call(route, .{ .auth_bearer = allowed_token });
+    defer allocator.free(allowed.body);
+    try std.testing.expectEqual(@as(u16, 200), allowed.status);
+    try std.testing.expect(std.mem.indexOf(u8, allowed.body, "\"posts:write\"") != null);
 }
 
 test "QueryParams extracts typed query string with defaults and optionals" {

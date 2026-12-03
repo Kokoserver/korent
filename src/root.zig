@@ -21,6 +21,8 @@ pub const Cors = config.Cors;
 pub const RateLimit = config.RateLimit;
 pub const LiveKit = config.LiveKit;
 pub const MiddlewareFn = config.MiddlewareFn;
+pub const StartupFn = config.StartupFn;
+pub const ShutdownFn = config.ShutdownFn;
 
 /// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;
@@ -34,6 +36,7 @@ pub const Body = router.Body;
 pub const QueryParams = router.QueryParams;
 pub const AuthUser = router.AuthUser;
 pub const RequireRole = router.RequireRole;
+pub const RequirePermission = router.RequirePermission;
 pub const CurrentUser = router.CurrentUser;
 pub const loadUser = router.loadUser;
 pub const Get = router.Get;
@@ -83,6 +86,7 @@ pub const Migration = migrate.Migration;
 pub const autoMigration = migrate.autoMigration;
 pub const db = @import("db/pool.zig");
 pub const Db = @import("db/database.zig").Database;
+pub const RequestDatabase = @import("db/database.zig").RequestDatabase;
 pub const Dialect = @import("db/database.zig").Dialect;
 pub const DbValue = @import("db/database.zig").Value;
 pub const DbRow = @import("db/database.zig").Row;

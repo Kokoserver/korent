@@ -14,6 +14,7 @@ const jwt_header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 pub const Claims = struct {
     sub: []const u8,
     role: []const u8 = "user",
+    permissions: ?[]const []const u8 = null,
     jti: ?[]const u8 = null,
     token_type: []const u8 = "access",
     iat: i64 = 0,
@@ -73,16 +74,42 @@ pub fn signForUser(
     sub: []const u8,
     role: []const u8,
 ) ![]u8 {
+    return signUserToken(allocator, io, cfg, sub, role, null, "access", cfg.token_ttl_seconds);
+}
+
+/// Signs an access token carrying the user's explicit permission strings.
+pub fn signForUserWithPermissions(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.AuthConfig,
+    sub: []const u8,
+    role: []const u8,
+    permissions: []const []const u8,
+) ![]u8 {
+    return signUserToken(allocator, io, cfg, sub, role, permissions, "access", cfg.token_ttl_seconds);
+}
+
+fn signUserToken(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.AuthConfig,
+    sub: []const u8,
+    role: []const u8,
+    permissions: ?[]const []const u8,
+    token_type: []const u8,
+    ttl_seconds: u64,
+) ![]u8 {
     const now = std.Io.Clock.real.now(io).toSeconds();
     var jti_buf: [36]u8 = undefined;
     const jti = Uuid.v4(io).toString(&jti_buf);
     return sign(allocator, cfg.jwt_secret, .{
         .sub = sub,
         .role = role,
+        .permissions = permissions,
         .jti = jti,
-        .token_type = "access",
+        .token_type = token_type,
         .iat = now,
-        .exp = now + @as(i64, @intCast(cfg.token_ttl_seconds)),
+        .exp = now + @as(i64, @intCast(ttl_seconds)),
     });
 }
 
@@ -95,17 +122,20 @@ pub fn signRefreshToken(
     role: []const u8,
     ttl_seconds: u64,
 ) ![]u8 {
-    const now = std.Io.Clock.real.now(io).toSeconds();
-    var jti_buf: [36]u8 = undefined;
-    const jti = Uuid.v4(io).toString(&jti_buf);
-    return sign(allocator, cfg.jwt_secret, .{
-        .sub = sub,
-        .role = role,
-        .jti = jti,
-        .token_type = "refresh",
-        .iat = now,
-        .exp = now + @as(i64, @intCast(ttl_seconds)),
-    });
+    return signUserToken(allocator, io, cfg, sub, role, null, "refresh", ttl_seconds);
+}
+
+/// Signs a refresh token carrying the permissions that should survive a refresh.
+pub fn signRefreshTokenWithPermissions(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.AuthConfig,
+    sub: []const u8,
+    role: []const u8,
+    ttl_seconds: u64,
+    permissions: []const []const u8,
+) ![]u8 {
+    return signUserToken(allocator, io, cfg, sub, role, permissions, "refresh", ttl_seconds);
 }
 
 /// Marks a token's `jti` as revoked in Redis until it naturally expires.
@@ -201,13 +231,40 @@ pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const
     const jti = if (parsed_claims.value.jti) |j| try allocator.dupe(u8, j) else null;
     errdefer if (jti) |j| allocator.free(j);
     const token_type = try allocator.dupe(u8, parsed_claims.value.token_type);
+    errdefer allocator.free(token_type);
+    const permissions = if (parsed_claims.value.permissions) |values| blk: {
+        const out = try allocator.alloc([]const u8, values.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (out[0..initialized]) |permission| allocator.free(permission);
+            allocator.free(out);
+        }
+        for (values, 0..) |permission, i| {
+            out[i] = try allocator.dupe(u8, permission);
+            initialized += 1;
+        }
+        break :blk out;
+    } else null;
 
     return .{
         .sub = sub,
         .role = role,
+        .permissions = permissions,
         .jti = jti,
         .token_type = token_type,
         .iat = parsed_claims.value.iat,
         .exp = parsed_claims.value.exp,
     };
+}
+
+/// Releases all allocator-owned data returned by `verify` or `verifyAt`.
+pub fn freeClaims(allocator: std.mem.Allocator, claims: Claims) void {
+    allocator.free(claims.sub);
+    allocator.free(claims.role);
+    if (claims.permissions) |permissions| {
+        for (permissions) |permission| allocator.free(permission);
+        allocator.free(permissions);
+    }
+    if (claims.jti) |jti| allocator.free(jti);
+    allocator.free(claims.token_type);
 }
