@@ -1,0 +1,140 @@
+const std = @import("std");
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+const b64url = std.base64.url_safe_no_pad;
+const config = @import("../core/config.zig");
+
+const jwt_header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+
+pub const Claims = struct {
+    sub: []const u8,
+    role: []const u8 = "user",
+    iat: i64 = 0,
+    exp: i64,
+};
+
+pub const Error = error{
+    InvalidFormat,
+    InvalidHeader,
+    InvalidSignature,
+    Expired,
+    InvalidClaims,
+    OutOfMemory,
+};
+
+/// Sign a `Claims` struct into an HS256 JWT string (caller owns returned slice).
+pub fn sign(allocator: std.mem.Allocator, secret: []const u8, claims: Claims) ![]u8 {
+    const header_b64_len = b64url.Encoder.calcSize(jwt_header_json.len);
+    const header_b64 = try allocator.alloc(u8, header_b64_len);
+    defer allocator.free(header_b64);
+    _ = b64url.Encoder.encode(header_b64, jwt_header_json);
+
+    const payload_json = try std.json.Stringify.valueAlloc(allocator, claims, .{ .emit_null_optional_fields = false });
+    defer allocator.free(payload_json);
+
+    const payload_b64_len = b64url.Encoder.calcSize(payload_json.len);
+    const payload_b64 = try allocator.alloc(u8, payload_b64_len);
+    defer allocator.free(payload_b64);
+    _ = b64url.Encoder.encode(payload_b64, payload_json);
+
+    const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header_b64, payload_b64 });
+    defer allocator.free(signing_input);
+
+    var mac: [HmacSha256.mac_length]u8 = undefined;
+    HmacSha256.create(&mac, signing_input, secret);
+
+    var sig_b64: [b64url.Encoder.calcSize(HmacSha256.mac_length)]u8 = undefined;
+    _ = b64url.Encoder.encode(&sig_b64, &mac);
+
+    return try std.fmt.allocPrint(allocator, "{s}.{s}", .{ signing_input, sig_b64 });
+}
+
+/// Convenience helper to sign a token using `AuthConfig` and the current wall-clock time.
+pub fn signForUser(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.AuthConfig,
+    sub: []const u8,
+    role: []const u8,
+) ![]u8 {
+    const now = std.Io.Clock.real.now(io).toSeconds();
+    return sign(allocator, cfg.jwt_secret, .{
+        .sub = sub,
+        .role = role,
+        .iat = now,
+        .exp = now + @as(i64, @intCast(cfg.token_ttl_seconds)),
+    });
+}
+
+/// Verify an HS256 JWT token's signature and expiration, returning parsed `Claims`.
+/// Any string slices inside `Claims` are allocated using `allocator` (ideal with `req.arena`).
+pub fn verify(allocator: std.mem.Allocator, io: std.Io, secret: []const u8, token: []const u8) Error!Claims {
+    const now = std.Io.Clock.real.now(io).toSeconds();
+    return verifyAt(allocator, secret, token, now);
+}
+
+pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const u8, now_sec: i64) Error!Claims {
+    var it = std.mem.splitScalar(u8, token, '.');
+    const header_b64 = it.next() orelse return error.InvalidFormat;
+    const payload_b64 = it.next() orelse return error.InvalidFormat;
+    const sig_b64 = it.next() orelse return error.InvalidFormat;
+    if (it.next() != null) return error.InvalidFormat;
+
+    // 1. Verify signature over "<header_b64>.<payload_b64>"
+    const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header_b64, payload_b64 });
+    defer allocator.free(signing_input);
+
+    var expected_mac: [HmacSha256.mac_length]u8 = undefined;
+    HmacSha256.create(&expected_mac, signing_input, secret);
+
+    const decoded_sig_len = b64url.Decoder.calcSizeForSlice(sig_b64) catch return error.InvalidSignature;
+    if (decoded_sig_len != HmacSha256.mac_length) return error.InvalidSignature;
+    var actual_mac: [HmacSha256.mac_length]u8 = undefined;
+    b64url.Decoder.decode(&actual_mac, sig_b64) catch return error.InvalidSignature;
+
+    if (!std.crypto.timing_safe.eql([HmacSha256.mac_length]u8, expected_mac, actual_mac)) {
+        return error.InvalidSignature;
+    }
+
+    // 2. Verify header algorithm is HS256
+    const header_len = b64url.Decoder.calcSizeForSlice(header_b64) catch return error.InvalidHeader;
+    const header_bytes = try allocator.alloc(u8, header_len);
+    defer allocator.free(header_bytes);
+    b64url.Decoder.decode(header_bytes, header_b64) catch return error.InvalidHeader;
+
+    const Header = struct { alg: []const u8, typ: ?[]const u8 = null };
+    const parsed_header = std.json.parseFromSlice(Header, allocator, header_bytes, .{
+        .ignore_unknown_fields = true,
+    }) catch return error.InvalidHeader;
+    defer parsed_header.deinit();
+    if (!std.mem.eql(u8, parsed_header.value.alg, "HS256")) {
+        return error.InvalidHeader;
+    }
+
+    // 3. Decode & parse payload claims
+    const payload_len = b64url.Decoder.calcSizeForSlice(payload_b64) catch return error.InvalidClaims;
+    const payload_bytes = try allocator.alloc(u8, payload_len);
+    defer allocator.free(payload_bytes);
+    b64url.Decoder.decode(payload_bytes, payload_b64) catch return error.InvalidClaims;
+
+    const parsed_claims = std.json.parseFromSlice(Claims, allocator, payload_bytes, .{
+        .ignore_unknown_fields = true,
+    }) catch return error.InvalidClaims;
+    defer parsed_claims.deinit();
+
+    // 4. Check expiration
+    if (parsed_claims.value.exp <= now_sec) {
+        return error.Expired;
+    }
+
+    // 5. Dupe string fields into caller allocator so `parsed_claims` can be freed cleanly
+    const sub = try allocator.dupe(u8, parsed_claims.value.sub);
+    errdefer allocator.free(sub);
+    const role = try allocator.dupe(u8, parsed_claims.value.role);
+
+    return .{
+        .sub = sub,
+        .role = role,
+        .iat = parsed_claims.value.iat,
+        .exp = parsed_claims.value.exp,
+    };
+}
