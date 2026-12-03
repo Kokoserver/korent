@@ -118,7 +118,7 @@ pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
     };
 }
 
-fn hydrateStruct(comptime OutT: type, row: anytype, allocator: std.mem.Allocator) !OutT {
+pub fn hydrateStruct(comptime OutT: type, row: anytype, allocator: std.mem.Allocator) !OutT {
     const out_fields = @typeInfo(OutT).@"struct".fields;
     var item: OutT = undefined;
     inline for (out_fields, 0..) |f, i| {
