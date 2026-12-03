@@ -268,11 +268,12 @@ pub fn main(init: std.process.Init) !void {
         .storage = korent.LocalStorage(.{
             .dir = env.get("UPLOAD_DIR", "./uploads"),
         }),
-        .migrations = &.{
+        .migrations = korent.Migrations(.{
             korent.autoMigration(1, "init_blog_schema", .{ User, Post }),
-        },
-        .worker_queue = "notifications",
-        .worker_handler = processNotificationJob,
+        }),
+        .workers = korent.Workers(.{
+            korent.Worker("notifications", processNotificationJob),
+        }),
         .routes = korent.Routes(.{
             korent.Include("/auth", korent.Routes(.{
                 korent.Post("/register", register),

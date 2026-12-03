@@ -49,12 +49,17 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         try migrate.rollbackLast(pool, allocator, cfg.migrations);
     } else if (std.mem.eql(u8, cmd, "worker")) {
         const redis_cfg = cfg.redis orelse return error.RedisNotConfigured;
-        const handler = cfg.worker_handler orelse return error.WorkerHandlerNotConfigured;
+        if (cfg.workers.len > 0 and cfg.worker_handler != null) return error.WorkerConfigurationConflict;
         var client = try redis.Client.connect(io, redis_cfg);
         defer client.deinit();
 
         const jq = queue_mod.JobQueue{ .client = &client };
-        try jq.runWorker(allocator, cfg.worker_queue, handler);
+        if (cfg.workers.len > 0) {
+            try jq.runWorkers(allocator, cfg.workers);
+        } else {
+            const handler = cfg.worker_handler orelse return error.WorkerHandlerNotConfigured;
+            try jq.runWorker(allocator, cfg.worker_queue, handler);
+        }
     } else if (std.mem.eql(u8, cmd, "routes")) {
         printRoutes("", cfg.routes);
     } else if (std.mem.eql(u8, cmd, "gen:ts")) {

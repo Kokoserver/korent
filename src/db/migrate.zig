@@ -15,6 +15,27 @@ pub const Migration = struct {
     down: ?*const fn (*Schema) anyerror!void = null,
 };
 
+/// Converts a tuple of migrations into a slice for application configuration.
+pub fn Migrations(comptime migrations: anytype) []const Migration {
+    const fields = switch (@typeInfo(@TypeOf(migrations))) {
+        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Migrations() expects a tuple literal"),
+        else => @compileError("Migrations() expects a tuple literal"),
+    };
+
+    const MigrationStorage = struct {
+        const items: [fields.len]Migration = blk: {
+            var result: [fields.len]Migration = undefined;
+            for (fields, 0..) |field, i| {
+                if (field.type != Migration) @compileError("Migrations() items must be Migration values");
+                result[i] = @field(migrations, field.name);
+            }
+            break :blk result;
+        };
+    };
+
+    return &MigrationStorage.items;
+}
+
 /// Django-style auto-migration: generates `CREATE TABLE IF NOT EXISTS` at comptime
 /// for every model struct in `Models` (e.g. `autoMigration(1, "init", .{ User, Post })`).
 pub fn autoMigration(
@@ -48,6 +69,19 @@ pub fn autoMigration(
         .up = up_fn,
         .down = down_fn,
     };
+}
+
+fn testMigration(_: *Schema) anyerror!void {}
+
+test "Migrations converts a tuple to a slice" {
+    const migrations = Migrations(.{
+        Migration{ .version = 1, .name = "users", .up = testMigration },
+        Migration{ .version = 2, .name = "posts", .up = testMigration },
+    });
+
+    try std.testing.expectEqual(@as(usize, 2), migrations.len);
+    try std.testing.expectEqual(@as(i64, 1), migrations[0].version);
+    try std.testing.expectEqualStrings("posts", migrations[1].name);
 }
 
 fn createTableSqlFor(dialect: db_iface.Dialect) []const u8 {

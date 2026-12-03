@@ -156,9 +156,9 @@ pub const full_migrations_zig =
     \\const korent = @import("korent");
     \\const User = @import("../models/user.zig").User;
     \\
-    \\pub const all = &[_]korent.Migration{
+    \\pub const all = korent.Migrations(.{
     \\    korent.autoMigration(1, "init_schema", .{User}),
-    \\};
+    \\});
     \\
 ;
 
