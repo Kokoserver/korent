@@ -21,3 +21,51 @@ jobs:
 
       - name: Verify Static Linux Build
         run: zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
+
+  live-services:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: korent
+          POSTGRES_PASSWORD: korent
+          POSTGRES_DB: korent_blog
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Run Blog API Migrations & Rollback Against Live Postgres
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_USER: korent
+          DB_PASS: korent
+          DB_NAME: korent_blog
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+        run: |
+          zig build run-blog -- routes
+          zig build run-blog -- migrate
+          zig build run-blog -- migrate:rollback
+          zig build run-blog -- migrate

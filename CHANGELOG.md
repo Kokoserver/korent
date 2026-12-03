@@ -1,0 +1,28 @@
+# Changelog
+
+## v0.2.0
+
+### Added
+- Typed `korent.QueryParams(T)` extractor with OpenAPI `"in": "query"` documentation.
+- Role-based JWT guard `korent.RequireRole("role")` (`401`/`403`).
+- `korent.Patch(...)` route constructor and `Context` cookie helpers (`cookie`, `setCookie`, `clearCookie`).
+- Custom middleware hooks: global `Config.middleware` and per-route `korent.Guard(mw, route)`.
+- Complete FastAPI/IANA `korent.status` constants (1xx–5xx + WebSocket close codes) and optional-message `Context.err` / shorthand error helpers (`badRequest`, `unauthorized`, `forbidden`, `notFound`, `conflict`, `serverError`, `noContent`).
+- Comptime `Model(T).exclude(...)`, `Model(T).select(...)`, `Query(T).exclude(...)`, `Query(T).select(...)`, `Page(T)` pagination, and `pub const hidden` JSON filtering.
+- Schema evolution: `Schema.alter`, `Schema.dropColumn`, `Schema.createIndex`, `Schema.dropIndex`, and `migrate:rollback` CLI command.
+- Full `examples/blog-api/` reference app with `docker-compose.yml` (Postgres + Redis + MinIO) and live-service CI job.
+- `CONTRIBUTING.md` and consistent module/step-by-step comments across `src/`.
+
+### Security
+- Path-traversal protection on `LocalBackend` (`validateKey`) and hardened `Static` checks.
+- JSON escaping in `formatJsonLog` to prevent log injection.
+- HTML escaping in `buildDocsHtml` to prevent XSS.
+- Sanitized `X-Request-ID`, `Referrer-Policy: no-referrer`, and `X-Forwarded-For` IP normalization in middleware.
+- Empty-secret rejection, 8 KB token size cap, and `typ` validation in HS256 JWT verification.
+- Empty WebSocket room cleanup in `Hub.leave` and 128-byte room name cap.
+- SQL identifier validation in `Blueprint` and `Schema.dropIfExists`.
+- 64 MB bulk reply cap in Redis RESP2 client.
+
+## v0.1.0
+
+- Initial release: declarative `Korent(.{ ... })` config, `http.zig` router, comptime validation, auto OpenAPI 3.1 + Scalar `/docs`, Argon2id + HS256 JWT, `pg.zig` pool + `Model(T)` + advisory-locked migrations, Local/S3 storage, pure-Zig Redis + `JobQueue`, WebSockets, Static files, `.env` loader, `/health` & `/ready`, graceful shutdown, `TestClient`, Dockerfile, and systemd units.
