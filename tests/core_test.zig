@@ -231,6 +231,10 @@ fn testConflictHelper(ctx: *korent.Context) !void {
     try ctx.conflict("Email already exists");
 }
 
+fn testDefaultNotFound(ctx: *korent.Context) !void {
+    try ctx.notFound(null);
+}
+
 test "status constants and Context.err / shorthand error helpers return JSON detail" {
     const allocator = std.testing.allocator;
     var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
@@ -244,4 +248,9 @@ test "status constants and Context.err / shorthand error helpers return JSON det
     defer allocator.free(r2.body);
     try std.testing.expectEqual(korent.status.CONFLICT, r2.status);
     try std.testing.expectEqualStrings("{\"detail\":\"Email already exists\"}", r2.body);
+
+    const r3 = try client.call(korent.Get("/default-404", testDefaultNotFound), .{});
+    defer allocator.free(r3.body);
+    try std.testing.expectEqual(korent.status.NOT_FOUND, r3.status);
+    try std.testing.expectEqualStrings("{\"detail\":\"Not Found\"}", r3.body);
 }

@@ -3,6 +3,7 @@ const httpz = @import("httpz");
 const pg = @import("pg");
 const Dict = @import("../types/dict.zig").Dict;
 const config = @import("config.zig");
+const status_mod = @import("status.zig");
 const jwt = @import("../auth/jwt.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
@@ -59,37 +60,37 @@ pub const Context = struct {
     }
 
     /// Return a JSON error response `{ "detail": message }` with the given HTTP status code.
-    /// (Note: `error` is a reserved keyword in Zig, so use `ctx.err(...)` or `ctx.fail(...)`.)
-    pub fn err(self: *Context, code: u16, message: []const u8) !void {
+    /// When `message` is `null`, falls back to the standard HTTP reason phrase (e.g. `"Not Found"`).
+    pub fn err(self: *Context, code: u16, message: ?[]const u8) !void {
         self.res.status = code;
-        try self.res.json(.{ .detail = message }, .{});
+        try self.res.json(.{ .detail = message orelse status_mod.defaultMessage(code) }, .{});
     }
 
-    pub fn fail(self: *Context, code: u16, message: []const u8) !void {
+    pub fn fail(self: *Context, code: u16, message: ?[]const u8) !void {
         return self.err(code, message);
     }
 
-    pub fn badRequest(self: *Context, message: []const u8) !void {
+    pub fn badRequest(self: *Context, message: ?[]const u8) !void {
         return self.err(400, message);
     }
 
-    pub fn unauthorized(self: *Context, message: []const u8) !void {
+    pub fn unauthorized(self: *Context, message: ?[]const u8) !void {
         return self.err(401, message);
     }
 
-    pub fn forbidden(self: *Context, message: []const u8) !void {
+    pub fn forbidden(self: *Context, message: ?[]const u8) !void {
         return self.err(403, message);
     }
 
-    pub fn notFound(self: *Context, message: []const u8) !void {
+    pub fn notFound(self: *Context, message: ?[]const u8) !void {
         return self.err(404, message);
     }
 
-    pub fn conflict(self: *Context, message: []const u8) !void {
+    pub fn conflict(self: *Context, message: ?[]const u8) !void {
         return self.err(409, message);
     }
 
-    pub fn serverError(self: *Context, message: []const u8) !void {
+    pub fn serverError(self: *Context, message: ?[]const u8) !void {
         return self.err(500, message);
     }
 };

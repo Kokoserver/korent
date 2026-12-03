@@ -48,3 +48,31 @@ pub const UNPROCESSABLE_ENTITY = HTTP_422_UNPROCESSABLE_ENTITY;
 pub const TOO_MANY_REQUESTS = HTTP_429_TOO_MANY_REQUESTS;
 pub const INTERNAL_SERVER_ERROR = HTTP_500_INTERNAL_SERVER_ERROR;
 pub const SERVICE_UNAVAILABLE = HTTP_503_SERVICE_UNAVAILABLE;
+
+/// Returns the standard HTTP reason phrase for a status code.
+pub fn defaultMessage(code: u16) []const u8 {
+    return switch (code) {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        410 => "Gone",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        else => "Error",
+    };
+}
