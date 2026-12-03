@@ -21,6 +21,9 @@ pub const Cors = config.Cors;
 pub const RateLimit = config.RateLimit;
 pub const LiveKit = config.LiveKit;
 pub const MiddlewareFn = config.MiddlewareFn;
+pub const Worker = config.Worker;
+pub const Workers = config.Workers;
+pub const WorkerConfig = config.WorkerConfig;
 pub const StartupFn = config.StartupFn;
 pub const ShutdownFn = config.ShutdownFn;
 
@@ -86,6 +89,7 @@ pub const Blueprint = @import("db/schema.zig").Blueprint;
 pub const models = @import("db/schema.zig");
 pub const migrate = @import("db/migrate.zig");
 pub const Migration = migrate.Migration;
+pub const Migrations = migrate.Migrations;
 pub const autoMigration = migrate.autoMigration;
 pub const db = @import("db/pool.zig");
 pub const Db = @import("db/database.zig").Database;
