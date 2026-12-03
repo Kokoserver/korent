@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const config = @import("core/config.zig");
-const cli = @import("core/cli.zig");
+pub const cli = @import("core/cli.zig");
 const router = @import("core/router.zig");
 const context = @import("core/context.zig");
 
@@ -83,6 +83,7 @@ pub const TestClient = @import("testing/client.zig").TestClient;
 pub const Env = @import("core/env.zig").Env;
 pub const WsHub = @import("realtime/websocket.zig").Hub;
 pub const WsConn = @import("httpz").websocket.Conn;
+pub const sse = @import("realtime/sse.zig");
 
 /// Top-level Korent application handle created by `Korent(cfg)`.
 pub const App = struct {

@@ -21,3 +21,17 @@ test "Hub join and leave tracks room membership" {
     hub.leave("lobby", &dummy2);
     try std.testing.expectEqual(@as(usize, 0), hub.roomCount("lobby"));
 }
+
+test "SSE Stream formats multi-line events and sends text/event-stream" {
+    const allocator = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+
+    var stream = korent.sse.Stream.init(arena_state.allocator());
+    try stream.send(.{ .id = "1", .event = "token", .data = "hello\nworld" });
+
+    try std.testing.expectEqualStrings(
+        "id: 1\nevent: token\ndata: hello\ndata: world\n\n",
+        stream.bytes(),
+    );
+}
