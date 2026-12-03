@@ -224,6 +224,8 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         last_sql: []const u8 = "",
         last_sql_buf: [512]u8 = undefined,
         last_param_count: usize = 0,
+        query_all_count: usize = 0,
+        query_rows: []const korent.DbRow = &.{},
         next_row: ?[]const korent.DbValue = null,
 
         fn recordSql(self: *@This(), sql: []const u8) void {
@@ -248,7 +250,8 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
             const self: *@This() = @ptrCast(@alignCast(ptr));
             self.recordSql(sql);
             self.last_param_count = params.len;
-            return try allocator.alloc(korent.DbRow, 0);
+            self.query_all_count += 1;
+            return try allocator.dupe(korent.DbRow, self.query_rows);
         }
         fn begin(ptr: *anyopaque) anyerror!korent.Db {
             const self: *@This() = @ptrCast(@alignCast(ptr));
@@ -347,7 +350,58 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         mock.last_sql,
     );
 
+    var second_id_bytes = [_]u8{0} ** 16;
+    second_id_bytes[0] = 1;
+    const second_user = User{
+        .id = .{ .bytes = second_id_bytes },
+        .name = "Grace",
+        .password_hash = "another-secret",
+    };
+    const users = [_]User{ user, second_user };
+    const first_post_id = std.mem.zeroes(korent.Uuid);
+    const second_post_id = korent.Uuid{ .bytes = second_id_bytes };
+    const first_post_values = [_]korent.DbValue{
+        .{ .uuid = first_post_id.bytes },
+        .{ .uuid = user.id.bytes },
+        .{ .text = "Ada's post" },
+    };
+    const second_post_values = [_]korent.DbValue{
+        .{ .uuid = second_post_id.bytes },
+        .{ .uuid = second_user.id.bytes },
+        .{ .text = "Grace's post" },
+    };
+    const post_rows = [_]korent.DbRow{
+        .{ .values = &first_post_values },
+        .{ .values = &second_post_values },
+    };
+    mock.query_rows = &post_rows;
+    const query_count_before_batch = mock.query_all_count;
+    const users_with_posts = try Relations.Model(User).loadMany(Post, request_db, users[0..]);
+    try std.testing.expectEqual(query_count_before_batch + 1, mock.query_all_count);
+    try std.testing.expectEqualStrings("SELECT id, user_id, title FROM posts WHERE user_id IN (?, ?)", mock.last_sql);
+    try std.testing.expectEqual(@as(usize, 1), users_with_posts[0].posts.len);
+    try std.testing.expectEqualStrings("Ada's post", users_with_posts[0].posts[0].title);
+    try std.testing.expectEqual(@as(usize, 1), users_with_posts[1].posts.len);
+    try std.testing.expectEqualStrings("Grace's post", users_with_posts[1].posts[0].title);
+
+    const user_rows = [_]korent.DbRow{
+        .{ .values = &.{ .{ .uuid = user.id.bytes }, .{ .text = user.name }, .{ .text = user.password_hash } } },
+        .{ .values = &.{ .{ .uuid = second_user.id.bytes }, .{ .text = second_user.name }, .{ .text = second_user.password_hash } } },
+    };
+    const posts = [_]Post{
+        .{ .id = first_post_id, .user_id = .{ .value = user.id }, .title = "Ada's post" },
+        .{ .id = second_post_id, .user_id = .{ .value = second_user.id }, .title = "Grace's post" },
+    };
+    mock.query_rows = &user_rows;
+    const query_count_before_authors = mock.query_all_count;
+    const posts_with_authors = try Relations.Model(Post).loadMany(User, request_db, posts[0..]);
+    try std.testing.expectEqual(query_count_before_authors + 1, mock.query_all_count);
+    try std.testing.expectEqualStrings("SELECT id, name, password_hash FROM users WHERE id IN (?, ?)", mock.last_sql);
+    try std.testing.expectEqualStrings("Ada", posts_with_authors[0].user.?.name);
+    try std.testing.expectEqualStrings("Grace", posts_with_authors[1].user.?.name);
+
     mock.next_row = null;
+    mock.query_rows = &.{};
     const post = Post{
         .id = std.mem.zeroes(korent.Uuid),
         .user_id = .{ .value = user.id },

@@ -241,6 +241,65 @@ fn withFieldValue(
     return output;
 }
 
+fn sliceElementType(comptime SliceT: type) type {
+    return switch (@typeInfo(SliceT)) {
+        .pointer => |pointer| switch (pointer.size) {
+            .slice, .many => pointer.child,
+            .one => switch (@typeInfo(pointer.child)) {
+                .array => |array| array.child,
+                else => @compileError("Batch relation loading expects a slice of parent models"),
+            },
+            .c => @compileError("Batch relation loading expects a slice of parent models"),
+        },
+        else => @compileError("Batch relation loading expects a slice of parent models"),
+    };
+}
+
+fn valuesEqual(left: Value, right: Value) bool {
+    if (std.meta.activeTag(left) != std.meta.activeTag(right)) return false;
+    return switch (left) {
+        .null => true,
+        .bool => |value| value == right.bool,
+        .int => |value| value == right.int,
+        .float => |value| value == right.float,
+        .text => |value| std.mem.eql(u8, value, right.text),
+        .blob => |value| std.mem.eql(u8, value, right.blob),
+        .uuid => |value| std.mem.eql(u8, &value, &right.uuid),
+    };
+}
+
+fn fetchByValues(comptime T: type, db: db_iface.Database, allocator: std.mem.Allocator, comptime column: []const u8, values: []const Value) ![]T {
+    if (values.len == 0) return try allocator.alloc(T, 0);
+
+    comptime var columns: []const u8 = "";
+    inline for (@typeInfo(T).@"struct".fields, 0..) |field, i| {
+        if (i > 0) columns = columns ++ ", ";
+        columns = columns ++ field.name;
+    }
+
+    var sql: std.ArrayList(u8) = .empty;
+    defer sql.deinit(allocator);
+    try sql.appendSlice(allocator, "SELECT " ++ columns ++ " FROM " ++ T.table_name ++ " WHERE " ++ column ++ " IN (");
+    for (values, 0..) |_, i| {
+        if (i > 0) try sql.appendSlice(allocator, ", ");
+        var placeholder: [32]u8 = undefined;
+        try sql.appendSlice(allocator, try std.fmt.bufPrint(&placeholder, "${d}", .{i + 1}));
+    }
+    try sql.append(allocator, ')');
+
+    const raw_sql = try sql.toOwnedSlice(allocator);
+    defer allocator.free(raw_sql);
+    const formatted = try db_iface.formatSql(allocator, db.dialect, raw_sql);
+    defer if (formatted.owned) allocator.free(formatted.sql);
+
+    const rows = try db.queryAll(allocator, formatted.sql, values);
+    const items = try allocator.alloc(T, rows.len);
+    for (rows, 0..) |row, i| {
+        items[i] = try Model(T).hydrate(row, allocator);
+    }
+    return items;
+}
+
 fn hasManyForeignKeyForModel(comptime ParentT: type, comptime ChildT: type) ?[]const u8 {
     comptime var name: ?[]const u8 = null;
     inline for (@typeInfo(ChildT).@"struct".fields) |field| {
@@ -332,6 +391,78 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                     const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
                     const related = try BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
                     return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
+                }
+
+                /// Batch-loads one relation for a slice of parents with one related-row query.
+                pub fn loadMany(
+                    comptime RelatedT: type,
+                    source: anytype,
+                    parents: anytype,
+                ) ![]nestedResultType(sliceElementType(@TypeOf(parents)), ParentT, RelatedT, Models) {
+                    const ParentOutT = sliceElementType(@TypeOf(parents));
+                    const OutT = nestedResultType(ParentOutT, ParentT, RelatedT, Models);
+                    const relation_name = comptime relationFieldName(ParentT, RelatedT);
+                    const request_db = try db_iface.resolveRequestDatabase(source);
+
+                    if (parents.len == 0) return try request_db.allocator.alloc(OutT, 0);
+
+                    const belongs_to_field = comptime belongsToFieldForModel(ParentT, RelatedT);
+                    const fk_name = if (comptime belongs_to_field != null)
+                        belongs_to_field.?
+                    else
+                        comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
+                    const column = if (comptime belongs_to_field != null) "id" else fk_name;
+                    const ids = try request_db.allocator.alloc(Value, parents.len);
+                    for (parents, 0..) |parent, i| {
+                        const raw_id = if (comptime belongs_to_field != null)
+                            @field(parent, fk_name)
+                        else
+                            parent.id;
+                        ids[i] = Value.from(fieldValue(raw_id));
+                    }
+
+                    const related_items = try fetchByValues(
+                        RelatedT,
+                        request_db.database,
+                        request_db.allocator,
+                        column,
+                        ids,
+                    );
+                    const output = try request_db.allocator.alloc(OutT, parents.len);
+                    for (parents, 0..) |parent, parent_index| {
+                        if (comptime belongs_to_field != null) {
+                            var related: ?RelatedT = null;
+                            for (related_items) |candidate| {
+                                if (valuesEqual(ids[parent_index], Value.from(fieldValue(candidate.id)))) {
+                                    related = candidate;
+                                    break;
+                                }
+                            }
+                            output[parent_index] = withFieldValue(
+                                OutT,
+                                parent,
+                                relation_name,
+                                related,
+                                modelHiddenFields(ParentT),
+                            );
+                        } else {
+                            var related: std.ArrayList(RelatedT) = .empty;
+                            for (related_items) |candidate| {
+                                const foreign_id = @field(candidate, fk_name);
+                                if (valuesEqual(ids[parent_index], Value.from(fieldValue(foreign_id)))) {
+                                    try related.append(request_db.allocator, candidate);
+                                }
+                            }
+                            output[parent_index] = withFieldValue(
+                                OutT,
+                                parent,
+                                relation_name,
+                                try related.toOwnedSlice(request_db.allocator),
+                                modelHiddenFields(ParentT),
+                            );
+                        }
+                    }
+                    return output;
                 }
             };
         }
