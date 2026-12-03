@@ -396,9 +396,11 @@ pub fn PublicView(comptime T: type) type {
                 .@"struct" => {
                     try jw.beginObject();
                     inline for (@typeInfo(T).@"struct".fields) |f| {
-                        if (!comptime isHiddenField(T, f.name)) {
-                            try jw.objectField(f.name);
-                            try jw.write(wrapPublic(@field(self.inner, f.name)));
+                        if (comptime !isHiddenField(T, f.name) and !std.mem.eql(u8, f.name, "__korent_hidden_fields")) {
+                            if (!isDynamicHiddenField(self.inner, f.name)) {
+                                try jw.objectField(f.name);
+                                try jw.write(wrapPublic(@field(self.inner, f.name)));
+                            }
                         }
                     }
                     try jw.endObject();
@@ -414,10 +416,26 @@ pub fn PublicView(comptime T: type) type {
                         try jw.write(self.inner);
                     }
                 },
+                .optional => {
+                    if (self.inner) |inner| {
+                        try jw.write(wrapPublic(inner));
+                    } else {
+                        try jw.write(null);
+                    }
+                },
                 else => try jw.write(self.inner),
             }
         }
     };
+}
+
+fn isDynamicHiddenField(value: anytype, comptime name: []const u8) bool {
+    if (comptime @hasField(@TypeOf(value), "__korent_hidden_fields")) {
+        for (@field(value, "__korent_hidden_fields")) |hidden_name| {
+            if (std.mem.eql(u8, hidden_name, name)) return true;
+        }
+    }
+    return false;
 }
 
 fn isHiddenField(comptime T: type, comptime name: []const u8) bool {
@@ -430,7 +448,14 @@ fn isHiddenField(comptime T: type, comptime name: []const u8) bool {
 
 fn needsPublicWrap(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => @hasDecl(T, "hidden"),
+        .@"struct" => blk: {
+            if (@hasDecl(T, "hidden") or @hasField(T, "__korent_hidden_fields")) break :blk true;
+            inline for (@typeInfo(T).@"struct".fields) |field| {
+                if (needsPublicWrap(field.type)) break :blk true;
+            }
+            break :blk false;
+        },
+        .optional => |optional| needsPublicWrap(optional.child),
         .pointer => |ptr| ptr.size == .slice and ptr.child != u8 and needsPublicWrap(ptr.child),
         else => false,
     };

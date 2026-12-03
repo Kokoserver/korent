@@ -195,7 +195,7 @@ fn deletePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid) !v
 }
 
 fn getAuthorPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    const author = (try korent.Model(User).exclude(&.{.password_hash}).findById(ctx.db, user_id)) orelse {
+    const author = (try korent.Model(User).findById(ctx.db, user_id)) orelse {
         return ctx.status(404, .{ .detail = "User not found" });
     };
     const Relations = korent.ModelRegistry(.{ User, Post });

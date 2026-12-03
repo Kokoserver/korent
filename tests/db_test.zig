@@ -309,8 +309,10 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
 
     const User = struct {
         pub const table_name = "users";
+        pub const hidden = &.{"password_hash"};
         id: korent.Uuid,
         name: []const u8,
+        password_hash: []const u8,
     };
     const Post = struct {
         pub const table_name = "posts";
@@ -320,7 +322,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     };
     const Relations = korent.ModelRegistry(.{ User, Post });
     const request_db = korent.RequestDatabase{ .database = db, .allocator = alloc };
-    const user = User{ .id = std.mem.zeroes(korent.Uuid), .name = "Ada" };
+    const user = User{ .id = std.mem.zeroes(korent.Uuid), .name = "Ada", .password_hash = "secret" };
 
     const user_with_posts = try Relations.Model(User).loadWithOptions(
         Post,
@@ -330,9 +332,16 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     );
     try std.testing.expectEqual(@as(usize, 0), user_with_posts.posts.len);
     try std.testing.expectEqual(user.id, user_with_posts.id);
-    const user_json = try std.json.Stringify.valueAlloc(alloc, user_with_posts, .{});
+    const user_json = try std.json.Stringify.valueAlloc(alloc, korent.wrapPublic(.{ .author = user_with_posts }), .{});
+    try std.testing.expect(std.mem.indexOf(u8, user_json, "\"author\":{\"id\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, user_json, "\"name\":\"Ada\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, user_json, "\"posts\":[]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, user_json, "password_hash") == null);
+    try std.testing.expect(std.mem.indexOf(u8, user_json, "secret") == null);
+    const optional_author: ?User = user;
+    const optional_json = try std.json.Stringify.valueAlloc(alloc, korent.wrapPublic(.{ .author = optional_author }), .{});
+    try std.testing.expect(std.mem.indexOf(u8, optional_json, "\"author\":{\"id\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, optional_json, "password_hash") == null);
     try std.testing.expectEqualStrings(
         "SELECT id, user_id, title FROM posts WHERE user_id = ? LIMIT 10 OFFSET 20",
         mock.last_sql,
@@ -346,5 +355,5 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
     };
     const post_with_author = try Relations.Model(Post).load(User, request_db, post);
     try std.testing.expect(post_with_author.user == null);
-    try std.testing.expectEqualStrings("SELECT id, name FROM users WHERE id = ? LIMIT 1", mock.last_sql);
+    try std.testing.expectEqualStrings("SELECT id, name, password_hash FROM users WHERE id = ? LIMIT 1", mock.last_sql);
 }
