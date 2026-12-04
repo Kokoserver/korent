@@ -36,4 +36,20 @@ pub const Storage = union(enum) {
             .s3 => |b| try b.delete(allocator, key),
         }
     }
+
+    /// Generates a temporary presigned `GET` URL for private S3/R2/MinIO downloads.
+    pub fn presignGet(self: Storage, allocator: std.mem.Allocator, key: []const u8, expires_seconds: u32) ![]u8 {
+        return switch (self) {
+            .local => error.PresignNotSupportedForLocalStorage,
+            .s3 => |b| b.presignGet(allocator, key, expires_seconds),
+        };
+    }
+
+    /// Generates a temporary presigned `PUT` URL so browsers can upload directly to S3/R2/MinIO.
+    pub fn presignPut(self: Storage, allocator: std.mem.Allocator, key: []const u8, expires_seconds: u32) ![]u8 {
+        return switch (self) {
+            .local => error.PresignNotSupportedForLocalStorage,
+            .s3 => |b| b.presignPut(allocator, key, expires_seconds),
+        };
+    }
 };
