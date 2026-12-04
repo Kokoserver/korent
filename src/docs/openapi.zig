@@ -39,7 +39,7 @@ pub fn buildSpecJson(
 
     var paths: std.json.ObjectMap = .empty;
     var tag_names: std.ArrayList([]const u8) = .empty;
-    try collectPaths(arena, &paths, &tag_names, "", null, routes);
+    try collectPaths(arena, &paths, &tag_names, "", &.{}, routes);
     try root.put(arena, "paths", .{ .object = paths });
 
     if (tag_names.items.len > 0) {
@@ -121,7 +121,7 @@ fn collectPaths(
     paths: *std.json.ObjectMap,
     tag_names: *std.ArrayList([]const u8),
     prefix: []const u8,
-    inherited_tag: ?[]const u8,
+    inherited_tags: []const []const u8,
     routes: []const router_mod.Route,
 ) !void {
     for (routes) |route| {
@@ -131,21 +131,30 @@ fn collectPaths(
                 const oa_path = try toOpenApiPath(arena, raw_full);
                 const method_key = methodName(p.method);
 
-                const resolved_tag = p.meta.tag orelse inherited_tag orelse try inferTagFromPath(arena, raw_full);
-                try addUniqueTag(arena, tag_names, resolved_tag);
+                var op_tags: std.ArrayList([]const u8) = .empty;
+                for (inherited_tags) |t| try addUniqueTag(arena, &op_tags, t);
+                if (p.meta.tag) |t| try addUniqueTag(arena, &op_tags, t);
+                for (p.meta.tags) |t| try addUniqueTag(arena, &op_tags, t);
+                if (op_tags.items.len == 0) {
+                    try addUniqueTag(arena, &op_tags, try inferTagFromPath(arena, raw_full));
+                }
+                for (op_tags.items) |t| try addUniqueTag(arena, tag_names, t);
 
                 const gop = try paths.getOrPut(arena, oa_path);
                 if (!gop.found_existing) {
                     gop.value_ptr.* = .{ .object = .empty };
                 }
 
-                const op = try buildOperation(arena, p.method, oa_path, p.meta, resolved_tag);
+                const op = try buildOperation(arena, p.method, oa_path, p.meta, op_tags.items);
                 try gop.value_ptr.object.put(arena, method_key, .{ .object = op });
             },
             .include => |inc| {
                 const next = try std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, inc.prefix });
-                const next_tag = inc.tag orelse inherited_tag;
-                try collectPaths(arena, paths, tag_names, next, next_tag, inc.routes);
+                var next_tags: std.ArrayList([]const u8) = .empty;
+                for (inherited_tags) |t| try addUniqueTag(arena, &next_tags, t);
+                if (inc.tag) |t| try addUniqueTag(arena, &next_tags, t);
+                for (inc.tags) |t| try addUniqueTag(arena, &next_tags, t);
+                try collectPaths(arena, paths, tag_names, next, next_tags.items, inc.routes);
             },
         }
     }
@@ -222,14 +231,14 @@ fn buildOperation(
     method: httpz.Method,
     oa_path: []const u8,
     meta: router_mod.RouteMeta,
-    tag: []const u8,
+    tags: []const []const u8,
 ) !std.json.ObjectMap {
     var op: std.json.ObjectMap = .empty;
     const summary = try std.fmt.allocPrint(arena, "{s} {s}", .{ methodUpper(method), oa_path });
     try op.put(arena, "summary", .{ .string = summary });
 
     var op_tags = std.json.Array.init(arena);
-    try op_tags.append(.{ .string = tag });
+    for (tags) |t| try op_tags.append(.{ .string = t });
     try op.put(arena, "tags", .{ .array = op_tags });
 
     if (meta.params.len > 0 or meta.query_params.len > 0) {

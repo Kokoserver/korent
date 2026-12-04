@@ -259,6 +259,7 @@ pub const RouteMeta = struct {
     response: ?ResponseSchema = null,
     requires_auth: bool = false,
     tag: ?[]const u8 = null,
+    tags: []const []const u8 = &.{},
 };
 
 pub const ActionFn = *const fn (*Handler, *httpz.Request, *httpz.Response) anyerror!void;
@@ -274,9 +275,15 @@ pub const Route = union(enum) {
         prefix: []const u8,
         routes: []const Route,
         tag: ?[]const u8 = null,
+        tags: []const []const u8 = &.{},
     },
 
-    /// Attaches an OpenAPI / Scalar sidebar group tag to a single route or an entire `Include(...)` group.
+    /// Attaches a single OpenAPI / Scalar sidebar group tag to a route or `Include(...)` group.
+    pub fn tag(self: Route, tag_name: []const u8) Route {
+        return self.tagged(tag_name);
+    }
+
+    /// Alias for `.tag(tag_name)`.
     pub fn tagged(self: Route, tag_name: []const u8) Route {
         return switch (self) {
             .path => |p| .{ .path = .{
@@ -290,12 +297,41 @@ pub const Route = union(enum) {
                     .response = p.meta.response,
                     .requires_auth = p.meta.requires_auth,
                     .tag = tag_name,
+                    .tags = p.meta.tags,
                 },
             } },
             .include => |inc| .{ .include = .{
                 .prefix = inc.prefix,
                 .routes = inc.routes,
                 .tag = tag_name,
+                .tags = inc.tags,
+            } },
+        };
+    }
+
+    /// Attaches multiple OpenAPI / Scalar sidebar group tags to a route or `Include(...)` group.
+    /// Example: `korent.Include("/api/v1/auth", routes).tags(&.{ "Auth", "Security" })`
+    pub fn tags(self: Route, tag_list: []const []const u8) Route {
+        return switch (self) {
+            .path => |p| .{ .path = .{
+                .method = p.method,
+                .pattern = p.pattern,
+                .action = p.action,
+                .meta = .{
+                    .params = p.meta.params,
+                    .query_params = p.meta.query_params,
+                    .body_fields = p.meta.body_fields,
+                    .response = p.meta.response,
+                    .requires_auth = p.meta.requires_auth,
+                    .tag = p.meta.tag,
+                    .tags = tag_list,
+                },
+            } },
+            .include => |inc| .{ .include = .{
+                .prefix = inc.prefix,
+                .routes = inc.routes,
+                .tag = inc.tag,
+                .tags = tag_list,
             } },
         };
     }
@@ -315,6 +351,7 @@ pub const Route = union(enum) {
                     .response = comptime extractResponseSchema(T),
                     .requires_auth = p.meta.requires_auth,
                     .tag = p.meta.tag,
+                    .tags = p.meta.tags,
                 },
             } },
             .include => unreachable,
@@ -429,6 +466,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
                 .prefix = inc.prefix,
                 .routes = &WrappedStorage.items,
                 .tag = inc.tag,
+                .tags = inc.tags,
             } };
         },
     };
