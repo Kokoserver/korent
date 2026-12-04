@@ -72,13 +72,19 @@ fn hello(ctx: *korent.Context) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    var env = try korent.Env.load(init, ".env");
+    var env = try korent.Env.loadFiles(init, &.{ "../../.env", ".env" });
     defer env.deinit();
+
+    const app_origin = env.get("APP_ORIGIN", "http://localhost:5173");
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
-        .cors = korent.Cors(.{}),
-        .docs = korent.Docs(.{ .title = "My API", .version = "0.1.0" }),
+        .debug = env.getBool("DEBUG", false),
+        .db = korent.Database(.{ .url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }, "") }),
+        .redis = korent.Redis(.{ .url = env.get("REDIS_URL", "") }),
+        .cors = korent.Cors(.{ .allow_origins = &.{app_origin}, .allow_credentials = true }),
+        .csrf = korent.Csrf(.{ .exempt_prefixes = &.{"/api/v1/webhooks/"} }),
+        .docs = korent.Docs(.{ .title = "My API", .version = "0.4.0" }),
         .routes = korent.Routes(.{
             korent.Get("/", hello),
         }),
@@ -294,6 +300,8 @@ fn updatePrefs(ctx: *korent.Context) !void {
     if (sid.len == 0) return ctx.err(s.HTTP_400_BAD_REQUEST, "Empty session");
 
     try ctx.setCookie("theme", "dark", .{ .max_age = 86400 }); // HttpOnly, Secure, SameSite=Lax
+    try ctx.clearCookieOpts("oauth_state", .{ .path = "/api/v1/auth" }); // Max-Age=0 with matching options
+    _ = try ctx.setAuthCookies("user-id", "member"); // Sets both access + refresh HttpOnly cookies
     try ctx.ok(.{ .updated = true });
 }
 
@@ -311,8 +319,8 @@ fn dynamicMeta(ctx: *korent.Context) !void {
 				id: 'middleware',
 				heading: 'Built-in & Custom Middleware',
 				paragraphs: [
-					'Every request automatically gets a sanitized X-Request-ID and baseline security headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy). Add custom middleware globally via Config.middleware or per route via korent.Guard.',
-					'Use an exact CORS origin allowlist when credentials are enabled. CORS controls browser cross-origin access; it does not replace CSRF checks for cookie-authenticated writes.',
+					'Every request automatically gets a sanitized X-Request-ID and baseline security headers (X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin, plus Strict-Transport-Security when !debug). Use korent.securityHeaders(.{ ... }) in Config.middleware to customize headers or add Content-Security-Policy / Permissions-Policy.',
+					'Use Config.csrf = korent.Csrf(.{ ... }) for runtime CSRF protection (accepts runtime APP_ORIGIN from .env, automatically inherits CorsConfig.allow_origins when empty, allows same-host requests so Scalar /docs Try It works, and supports exempt_prefixes for webhooks). Comptime korent.csrfProtect(&.{ ... }) is also available.',
 					'Redis rate limiting is fixed-window and keyed by the TCP socket peer IP across the app, not by a client-controlled path or X-Forwarded-For value. If enabled without Redis, or if Redis fails, requests receive 503 rather than silently bypassing the limit.'
 				],
 				code: [
@@ -336,18 +344,26 @@ korent.Guard(requireApiKey, korent.Get("/metrics", metricsHandler))`
 					},
 					{
 						lang: 'zig',
-						title: 'Credentialed CORS, CSRF, and Redis rate limiting',
-						code: `const app_origin = "https://app.example.com";
+						title: 'Credentialed CORS, runtime CSRF, securityHeaders, and Redis rate limiting',
+						code: `const app_origin = env.get("APP_ORIGIN", "https://app.example.com");
 
 const app = korent.Korent(.{
+    .debug = env.getBool("DEBUG", false),
     .cors = korent.Cors(.{
         .allow_origins = &.{app_origin},
         .allow_credentials = true,
     }),
-    .redis = korent.Redis(.{}),
+    .csrf = korent.Csrf(.{
+        // Inherits CorsConfig.allow_origins when allowed_origins is empty.
+        // allow_same_host defaults to true so Scalar /docs "Try It" works out of the box.
+        .exempt_prefixes = &.{"/api/v1/billing/webhooks/"},
+    }),
+    .redis = korent.Redis(.{ .url = env.get("REDIS_URL", "") }),
     .rate_limit = korent.RateLimit(.{ .max_requests = 120, .window_seconds = 60 }),
     .middleware = &.{
-        korent.csrfProtect(&.{app_origin}),
+        korent.securityHeaders(.{
+            .content_security_policy = "default-src 'self'",
+        }),
     },
 });`
 					}
@@ -485,7 +501,8 @@ const Post = struct {
 				id: 'crud-projections',
 				heading: 'CRUD, Column Exclusion & Relationships',
 				paragraphs: [
-					'Model and Query reads omit fields declared in Model.hidden from the SQL projection by default. Use includeAll() when trusted application code needs hidden values, excludeFields(...) for a custom projection, or select(&.{ .id, .username }) to choose fields. Create and update behavior is unchanged.',
+					'Model and Query reads omit fields declared in Model.hidden from the SQL projection by default. Use includeAll() when trusted application code needs hidden values, excludeFields(...) for a custom projection, or select(&.{ .id, .username }) to choose fields.',
+					'Model(T).create(ctx.db, .{ ... }) lets you omit nullable (?T), Zig-defaulted, and DB-defaulted (.default = ..., TimestampField(.{ .auto_now_add = true })) fields — omitted DB-defaulted/nullable columns are filled by Postgres and hydrated via RETURNING.',
 					'includeAll() controls what the query fetches; it does not disable hidden-field filtering when the model is serialized through ctx.ok. This lets authentication code compare a password hash without accidentally returning it in JSON.'
 				],
 				code: [
