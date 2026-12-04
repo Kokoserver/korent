@@ -99,13 +99,38 @@ pub fn main(init: std.process.Init) !void {
 				code: [
 					{
 						lang: 'bash',
-						title: 'CLI subcommands',
-						code: `zig build run -- serve             # Start HTTP server (default)
-zig build run -- routes            # Print all mounted routes
-zig build run -- migrate           # Apply pending SQL migrations
-zig build run -- migrate:rollback  # Roll back latest migration
-zig build run -- worker            # Start Redis background job worker
-zig build run -- new my-service    # Scaffold a new Korent project`
+						title: 'CLI subcommands & project scaffolding',
+						code: `zig build run -- serve                     # Start HTTP server (default)
+zig build run -- routes                    # Print all mounted routes
+zig build run -- migrate                   # Apply pending SQL migrations
+zig build run -- migrate:rollback          # Roll back latest migration
+zig build run -- worker                    # Start Redis background job worker
+zig build run -- gen:ts src/lib/api.ts     # Generate TypeScript API client
+zig build run -- gen:valibot src/lib/v.ts  # Generate Valibot v1 schemas
+korent dev --ts api.ts --valibot v.ts      # Auto-reload + live client/schema sync
+korent new my-service                      # Full modular layout (models/, routes/, services/, tests/)
+korent new my-service --simple             # Minimal single-file starter (src/main.zig)`
+					},
+					{
+						lang: 'zig',
+						title: 'Startup & graceful shutdown lifecycle hooks',
+						code: `fn onStartup(io: std.Io, allocator: std.mem.Allocator) !void {
+    _ = io;
+    _ = allocator;
+    std.log.info("warming up caches...", .{});
+}
+
+fn onShutdown(io: std.Io, allocator: std.mem.Allocator) !void {
+    _ = io;
+    _ = allocator;
+    std.log.info("flushing telemetry before exit...", .{});
+}
+
+const app = korent.Korent(.{
+    .on_startup = onStartup,
+    .on_shutdown = onShutdown,
+    .routes = &.{ ... },
+});`
 					}
 				],
 				note: 'Once running, open http://127.0.0.1:8080/docs for interactive Scalar API documentation, /health for liveness, and /ready for dependency readiness.'
@@ -249,6 +274,14 @@ fn updatePrefs(ctx: *korent.Context) !void {
 
     try ctx.setCookie("theme", "dark", .{ .max_age = 86400 }); // HttpOnly, Secure, SameSite=Lax
     try ctx.ok(.{ .updated = true });
+}
+
+// Dynamic runtime JSON object via ctx.dict() (korent.Dict):
+fn dynamicMeta(ctx: *korent.Context) !void {
+    var d = ctx.dict();
+    try d.put("service", "korent");
+    try d.put("healthy", true);
+    try ctx.ok(d);
 }`
 					}
 				]
@@ -351,7 +384,20 @@ const InviteCompany = struct {
 };
 
 // Share validation directly from a DB model with zero duplication:
-const CreateUserBody = korent.Omit(User, &.{ .id, .created_at });`
+const CreateUserBody = korent.Omit(User, &.{ .id, .created_at });
+
+// Cross-field struct validation via pub fn validate(self) ?[]const u8:
+const ChangePasswordReq = struct {
+    password: v.PasswordField(.{ .min_len = 8 }),
+    confirm_password: v.StringField(.{ .min_len = 8 }),
+
+    pub fn validate(self: @This()) ?[]const u8 {
+        if (!std.mem.eql(u8, self.password.value, self.confirm_password.value)) {
+            return "Passwords do not match";
+        }
+        return null;
+    }
+};`
 					},
 					{
 						lang: 'json',
@@ -489,7 +535,7 @@ try ctx.ok(users_with_posts);`
 				id: 'query-paginate',
 				heading: 'Query Builder, Pagination & Schema Evolution',
 				paragraphs: [
-					'Use Query(T) for filtered, sorted, paginated queries returning Page(T) ({ items, total, page, per_page, total_pages }), and Schema.alter / createIndex for evolving live tables.'
+					'Use Query(T) for filtered, sorted, paginated queries returning Page(T) ({ items, total, page, per_page, total_pages }), korent.transaction(db.db, ...) for atomic multi-statement writes, and Schema / Blueprint (create, alter, dropColumn, createIndex, dropIndex, dropIfExists) for evolving live tables. Inside handlers, ctx.db is a RequestDatabase pre-bound to ctx.arena so Model(T) and ModelRegistry.load / loadMany (with LoadOptions) do not need an explicit allocator argument.'
 				],
 				code: [
 					{
@@ -501,6 +547,33 @@ try ctx.ok(users_with_posts);`
     .paginate("is_active = $1", .{true}, 1, 20);
 
 try ctx.ok(page);`
+					},
+					{
+						lang: 'zig',
+						title: 'Atomic transactions & imperative Blueprint migrations',
+						code: `// Atomic transaction (commits on success, rolls back automatically on error):
+const TransferCtx = struct { from_id: korent.Uuid, to_id: korent.Uuid, amount: i64 };
+try korent.transaction(db.db, TransferCtx{ .from_id = a, .to_id = b, .amount = 100 }, struct {
+    fn run(tx: korent.Db, t: TransferCtx) !void {
+        _ = try tx.exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2", &.{ korent.DbValue.from(t.amount), korent.DbValue.from(t.from_id) });
+        _ = try tx.exec("UPDATE accounts SET balance = balance + $1 WHERE id = $2", &.{ korent.DbValue.from(t.amount), korent.DbValue.from(t.to_id) });
+    }
+}.run);
+
+// Manual Blueprint migration (Schema.alter, dropColumn, createIndex, dropIndex):
+fn addPhoneUp(s: *korent.Schema) !void {
+    try s.alter("users", struct {
+        fn cols(bp: *korent.Blueprint) !void {
+            _ = (try bp.string("phone", 32)).nullable();
+        }
+    }.cols);
+    try s.createIndex("users", "idx_users_phone", &.{"phone"}, false);
+}
+
+fn addPhoneDown(s: *korent.Schema) !void {
+    try s.dropIndex("idx_users_phone");
+    try s.dropColumn("users", "phone");
+}`
 					}
 				]
 			}
@@ -546,9 +619,17 @@ const refresh = try ctx.signRefreshToken(user_id_str, "member", 7 * 86400);`
 				code: [
 					{
 						lang: 'zig',
-						title: 'Protected admin route & logout revocation',
-						code: `fn adminStats(ctx: *korent.Context, admin: korent.RequireRole("admin")) !void {
+						title: 'Protected role/permission routes & logout revocation',
+						code: `// Issue token or cookie with fine-grained permissions:
+_ = try ctx.setAuthCookieWithPermissions(user_id, "editor", &.{ "posts:write", "posts:publish" });
+const access = try ctx.signTokenWithPermissions(user_id, "editor", &.{"posts:write"});
+
+fn adminStats(ctx: *korent.Context, admin: korent.RequireRole("admin")) !void {
     try ctx.ok(.{ .admin_id = admin.sub });
+}
+
+fn publishPost(ctx: *korent.Context, editor: korent.RequirePermission("posts:publish")) !void {
+    try ctx.ok(.{ .publisher = editor.sub });
 }
 
 fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
@@ -760,6 +841,20 @@ fn streamTokens(ctx: *korent.Context) !void {
         .ttl_seconds = 600,
     });
     return .{ .token = token, .url = ctx.livekit.?.url };
+}
+
+fn startRecording(ctx: *korent.Context, room: []const u8, _: korent.AuthUser) !korent.livekit.EgressInfo {
+    const lk = ctx.livekit orelse return error.InternalServerError;
+    return try korent.livekit.startRoomRecording(ctx.arena, ctx.io, lk, .{
+        .room_name = room,
+        .layout = "grid",
+        .filepath = "recordings/{room_name}-{time}.mp4",
+    });
+}
+
+fn stopRecording(ctx: *korent.Context, egress_id: []const u8, _: korent.AuthUser) !korent.livekit.EgressInfo {
+    const lk = ctx.livekit orelse return error.InternalServerError;
+    return try korent.livekit.stopRecording(ctx.arena, ctx.io, lk, egress_id);
 }
 
 fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
