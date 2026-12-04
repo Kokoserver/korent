@@ -38,8 +38,19 @@ pub fn buildSpecJson(
     try root.put(arena, "info", .{ .object = info });
 
     var paths: std.json.ObjectMap = .empty;
-    try collectPaths(arena, &paths, "", routes);
+    var tag_names: std.ArrayList([]const u8) = .empty;
+    try collectPaths(arena, &paths, &tag_names, "", null, routes);
     try root.put(arena, "paths", .{ .object = paths });
+
+    if (tag_names.items.len > 0) {
+        var tags_arr = std.json.Array.init(arena);
+        for (tag_names.items) |tname| {
+            var t_obj: std.json.ObjectMap = .empty;
+            try t_obj.put(arena, "name", .{ .string = tname });
+            try tags_arr.append(.{ .object = t_obj });
+        }
+        try root.put(arena, "tags", .{ .array = tags_arr });
+    }
 
     if (has_auth) {
         var bearer: std.json.ObjectMap = .empty;
@@ -108,7 +119,9 @@ fn htmlEscape(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
 fn collectPaths(
     arena: std.mem.Allocator,
     paths: *std.json.ObjectMap,
+    tag_names: *std.ArrayList([]const u8),
     prefix: []const u8,
+    inherited_tag: ?[]const u8,
     routes: []const router_mod.Route,
 ) !void {
     for (routes) |route| {
@@ -118,20 +131,90 @@ fn collectPaths(
                 const oa_path = try toOpenApiPath(arena, raw_full);
                 const method_key = methodName(p.method);
 
+                const resolved_tag = p.meta.tag orelse inherited_tag orelse try inferTagFromPath(arena, raw_full);
+                try addUniqueTag(arena, tag_names, resolved_tag);
+
                 const gop = try paths.getOrPut(arena, oa_path);
                 if (!gop.found_existing) {
                     gop.value_ptr.* = .{ .object = .empty };
                 }
 
-                const op = try buildOperation(arena, p.method, oa_path, p.meta);
+                const op = try buildOperation(arena, p.method, oa_path, p.meta, resolved_tag);
                 try gop.value_ptr.object.put(arena, method_key, .{ .object = op });
             },
             .include => |inc| {
                 const next = try std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, inc.prefix });
-                try collectPaths(arena, paths, next, inc.routes);
+                const next_tag = inc.tag orelse inherited_tag;
+                try collectPaths(arena, paths, tag_names, next, next_tag, inc.routes);
             },
         }
     }
+}
+
+fn addUniqueTag(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), tag: []const u8) !void {
+    for (list.items) |existing| {
+        if (std.mem.eql(u8, existing, tag)) return;
+    }
+    try list.append(arena, tag);
+}
+
+fn isVersionSegment(seg: []const u8) bool {
+    if (seg.len < 2 or (seg[0] != 'v' and seg[0] != 'V')) return false;
+    for (seg[1..]) |c| {
+        if (!std.ascii.isDigit(c)) return false;
+    }
+    return true;
+}
+
+/// Derives a clean Title-Case OpenAPI tag from a route path for automatic Scalar sidebar grouping.
+/// Skips `api` and `v1`/`v2` prefixes; for multi-tenant paths like `/api/v1/tenants/:slug/projects/:id`,
+/// groups under `Projects` instead of piling everything under `Tenants`.
+fn inferTagFromPath(arena: std.mem.Allocator, raw_path: []const u8) ![]const u8 {
+    var segs: [16][]const u8 = undefined;
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, raw_path, '/');
+    while (it.next()) |seg| {
+        if (seg.len == 0) continue;
+        if (count < segs.len) {
+            segs[count] = seg;
+            count += 1;
+        }
+    }
+
+    var idx: usize = 0;
+    while (idx < count) : (idx += 1) {
+        const s = segs[idx];
+        if (std.ascii.eqlIgnoreCase(s, "api") or isVersionSegment(s)) continue;
+        break;
+    }
+
+    if (idx >= count or segs[idx][0] == ':' or segs[idx][0] == '*') return "General";
+
+    // If `<resource>/:param/<sub_resource>` (e.g. `tenants/:tenant_slug/projects`), group by `<sub_resource>`
+    const chosen = if (idx + 2 < count and
+        segs[idx + 1][0] == ':' and
+        segs[idx + 2][0] != ':' and
+        segs[idx + 2][0] != '*')
+        segs[idx + 2]
+    else
+        segs[idx];
+
+    return titleCaseSegment(arena, chosen);
+}
+
+fn titleCaseSegment(arena: std.mem.Allocator, seg: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var cap_next = true;
+    for (seg) |c| {
+        if (c == '-' or c == '_') {
+            try out.append(arena, ' ');
+            cap_next = true;
+        } else {
+            try out.append(arena, if (cap_next) std.ascii.toUpper(c) else std.ascii.toLower(c));
+            cap_next = false;
+        }
+    }
+    return out.toOwnedSlice(arena);
 }
 
 fn buildOperation(
@@ -139,10 +222,15 @@ fn buildOperation(
     method: httpz.Method,
     oa_path: []const u8,
     meta: router_mod.RouteMeta,
+    tag: []const u8,
 ) !std.json.ObjectMap {
     var op: std.json.ObjectMap = .empty;
     const summary = try std.fmt.allocPrint(arena, "{s} {s}", .{ methodUpper(method), oa_path });
     try op.put(arena, "summary", .{ .string = summary });
+
+    var op_tags = std.json.Array.init(arena);
+    try op_tags.append(.{ .string = tag });
+    try op.put(arena, "tags", .{ .array = op_tags });
 
     if (meta.params.len > 0 or meta.query_params.len > 0) {
         var params_arr = std.json.Array.init(arena);
