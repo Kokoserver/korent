@@ -37,6 +37,10 @@ pub const wrapPublic = context.wrapPublic;
 
 /// Route constructors and comptime request extractors.
 pub const Route = router.Route;
+pub const NoContent = router.NoContent;
+pub const StatusResponse = router.StatusResponse;
+pub const Created = router.Created;
+pub const Json = router.Json;
 pub const Body = router.Body;
 pub const QueryParams = router.QueryParams;
 pub const AuthUser = router.AuthUser;

@@ -200,17 +200,22 @@ fn buildOperation(
     }
 
     var responses: std.json.ObjectMap = .empty;
-    const ok_code = if (method == .POST) "201" else "200";
-    var ok_resp = try descObj(arena, "Successful Response");
-    if (meta.response) |resp_schema| {
-        const schema_obj = try buildResponseSchema(arena, resp_schema);
-        var json_media: std.json.ObjectMap = .empty;
-        try json_media.put(arena, "schema", .{ .object = schema_obj });
-        var content: std.json.ObjectMap = .empty;
-        try content.put(arena, "application/json", .{ .object = json_media });
-        try ok_resp.put(arena, "content", .{ .object = content });
+    const is_void_resp = if (meta.response) |r| std.mem.eql(u8, r.schema_type, "void") else false;
+    if (is_void_resp) {
+        try responses.put(arena, "204", .{ .object = try descObj(arena, "No Content") });
+    } else {
+        const ok_code = if (method == .POST) "201" else "200";
+        var ok_resp = try descObj(arena, "Successful Response");
+        if (meta.response) |resp_schema| {
+            const schema_obj = try buildResponseSchema(arena, resp_schema);
+            var json_media: std.json.ObjectMap = .empty;
+            try json_media.put(arena, "schema", .{ .object = schema_obj });
+            var content: std.json.ObjectMap = .empty;
+            try content.put(arena, "application/json", .{ .object = json_media });
+            try ok_resp.put(arena, "content", .{ .object = content });
+        }
+        try responses.put(arena, ok_code, .{ .object = ok_resp });
     }
-    try responses.put(arena, ok_code, .{ .object = ok_resp });
     if (meta.params.len > 0) {
         try responses.put(arena, "400", .{ .object = try descObj(arena, "Invalid path parameter") });
     }
