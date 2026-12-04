@@ -267,9 +267,11 @@ fn logout(ctx: *korent.Context) !korent.NoContent {
     return .ok(project);
 }
 
-// Wrap an entire multi-tenant route group with one Guard; gen:ts inherits :tenant_slug automatically:
+// Wrap an entire multi-tenant route group with one Guard and OpenAPI/Scalar sidebar tags:
+// (gen:ts inherits :tenant_slug automatically; Scalar groups by explicit .tag()/.tags() or auto-inferred resource name)
 const tenant_routes = korent.Guard(requireTenantMember, korent.Include("/api/v1/tenants/:tenant_slug", korent.Routes(.{
-    korent.Get("/projects/:id", getProject),
+    korent.Get("/projects/:id", getProject).tag("Projects"),
+    korent.Get("/billing/invoices", listInvoices).tags(&.{ "Billing", "Finance" }),
 })));`
 					}
 				],
