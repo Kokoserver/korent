@@ -535,3 +535,80 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         mock.last_sql,
     );
 }
+
+test "Schema.sync creates both single-column .index and composite pub const indexes" {
+    const RecordingDb = struct {
+        allocator: std.mem.Allocator,
+        executed: std.ArrayList([]const u8) = .empty,
+
+        fn exec(ptr: *anyopaque, sql: []const u8, _: []const korent.DbValue) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            try self.executed.append(self.allocator, try self.allocator.dupe(u8, sql));
+            return 0;
+        }
+        fn queryOne(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return null;
+        }
+        fn queryAll(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(ptr: *anyopaque) anyerror!korent.Db {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.database();
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const vtable = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+
+        fn database(self: *@This()) korent.Db {
+            return .{ .ptr = @ptrCast(self), .vtable = &vtable, .dialect = .postgres };
+        }
+    };
+
+    const Article = struct {
+        pub const table_name = "articles";
+        pub const indexes = &[_]korent.Index{
+            .{ .columns = &.{ "author_id", "slug" }, .unique = true },
+            .{ .name = "idx_articles_status_created", .columns = &.{ "status", "created_at" } },
+        };
+
+        id: m.UuidField(.{ .primary_key = true }),
+        author_id: m.UuidField(.{ .index = true }),
+        slug: m.CharField(.{ .max_len = 120 }),
+        status: m.CharField(.{ .max_len = 32 }),
+        created_at: m.TimestampField(.{ .auto_now_add = true }),
+    };
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    var rec = RecordingDb{ .allocator = alloc };
+    var schema = korent.Schema{ .db = rec.database(), .allocator = alloc };
+    try schema.sync(Article);
+
+    try std.testing.expectEqual(@as(usize, 4), rec.executed.items.len);
+    try std.testing.expect(std.mem.startsWith(u8, rec.executed.items[0], "CREATE TABLE IF NOT EXISTS articles"));
+    try std.testing.expectEqualStrings(
+        "CREATE INDEX IF NOT EXISTS idx_articles_author_id ON articles (author_id);",
+        rec.executed.items[1],
+    );
+    try std.testing.expectEqualStrings(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_articles_author_id_slug ON articles (author_id, slug);",
+        rec.executed.items[2],
+    );
+    try std.testing.expectEqualStrings(
+        "CREATE INDEX IF NOT EXISTS idx_articles_status_created ON articles (status, created_at);",
+        rec.executed.items[3],
+    );
+}
