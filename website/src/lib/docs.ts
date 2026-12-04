@@ -252,6 +252,25 @@ fn logout(ctx: *korent.Context) !korent.NoContent {
     try ctx.clearAuthCookies();
     return .{}; // 204 No Content -> Promise<void> in gen:ts
 }`
+					},
+					{
+						lang: 'zig',
+						title: 'Early error returns with Result(T) + multi-tenant Include/Guard/Param',
+						code: `fn getProject(
+    ctx: *korent.Context,
+    tenant: korent.Param("tenant_slug", []const u8),
+    id: korent.Uuid,
+) !korent.Result(Project) {
+    const db = ctx.db orelse return .fail(500, "Database not configured");
+    const project = (try korent.Model(Project).findById(db, id)) orelse return .notFound("Project not found");
+    if (!std.mem.eql(u8, project.tenant_slug, tenant.value)) return .forbidden("Wrong tenant");
+    return .ok(project);
+}
+
+// Wrap an entire multi-tenant route group with one Guard; gen:ts inherits :tenant_slug automatically:
+const tenant_routes = korent.Guard(requireTenantMember, korent.Include("/api/v1/tenants/:tenant_slug", korent.Routes(.{
+    korent.Get("/projects/:id", getProject),
+})));`
 					}
 				],
 				note: 'Legacy !void handlers calling ctx.ok(...) continue to work unchanged; attach .returns(T) on a !void route if you want OpenAPI and gen:ts to know its response type.'
@@ -381,6 +400,7 @@ const InviteCompany = struct {
     hq: Address,
     emails: v.ArrayField(v.EmailField, .{ .min_items = 1, .max_items = 5, .unique = true }),
     metadata: v.ObjectField(.{ .required_keys = &.{"env"} }),
+    design_config: v.JsonObjectField, // unrestricted JSON object -> Record<string, unknown> in gen:ts
 };
 
 // Share validation directly from a DB model with zero duplication:
@@ -517,7 +537,8 @@ try ctx.ok(users_with_posts);`
 						code: `const Article = struct {
     pub const table_name = "articles";
     pub const indexes = &[_]korent.Index{
-        .{ .columns = &.{ "author_id", "slug" }, .unique = true },
+        .{ .columns = &.{ "author_id", "slug" }, .unique = true, .where = "deleted_at IS NULL" },
+        .{ .name = "uq_articles_lower_slug", .expressions = &.{ "author_id", "LOWER(slug)" }, .unique = true },
         .{ .name = "idx_articles_status_created", .columns = &.{ "status", "created_at" } },
     };
 
@@ -547,6 +568,27 @@ try ctx.ok(users_with_posts);`
     .paginate("is_active = $1", .{true}, 1, 20);
 
 try ctx.ok(page);`
+					},
+					{
+						lang: 'zig',
+						title: 'Bulk Query helpers (count, updateWhere, deleteWhere) & Model.upsert',
+						code: `// Bulk count with WHERE filter:
+const unread = try korent.Query(Notification)
+    .init(db, ctx.arena)
+    .count("tenant_id = $1 AND is_read = $2", .{ tenant_id, false });
+
+// Bulk UPDATE with automatic $N placeholder shifting:
+const marked = try korent.Query(Notification)
+    .init(db, ctx.arena)
+    .updateWhere(.{ .is_read = true }, "tenant_id = $1 AND is_read = $2", .{ tenant_id, false });
+
+// Bulk DELETE:
+const removed = try korent.Query(Notification)
+    .init(db, ctx.arena)
+    .deleteWhere("tenant_id = $1 AND is_read = $2", .{ tenant_id, true });
+
+// Atomic UPSERT (INSERT ... ON CONFLICT (...) DO UPDATE SET ... RETURNING):
+const saved = try korent.Model(Setting).upsert(db, setting, &.{ .tenant_id, .key });`
 					},
 					{
 						lang: 'zig',
@@ -703,6 +745,37 @@ const app = korent.Korent(.{
 					}
 				],
 				note: 'The application must still authorize each action and resource. A valid JWT proves identity; it does not by itself grant access to every user or object.'
+			},
+			{
+				id: 'oauth2-pkce',
+				heading: 'OAuth2 / OIDC PKCE (Google, GitHub & Custom Providers)',
+				paragraphs: [
+					'Use korent.oauth2 for zero-dependency S256 PKCE authorization URLs and server-side token exchange with built-in google and github presets (or any custom OIDC Provider).'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Start Google/GitHub PKCE login & exchange callback code',
+						code: `// 1. Start OAuth2 login (store pkce.verifier & state in an HttpOnly cookie):
+const pkce = korent.oauth2.generatePkce(ctx.io);
+const state = korent.oauth2.generateState(ctx.io);
+const redirect_url = try korent.oauth2.authorizationUrl(ctx.arena, korent.oauth2.google, .{
+    .client_id = google_client_id,
+    .redirect_uri = "https://app.example.com/api/auth/google/callback",
+    .state = &state,
+    .code_challenge = &pkce.challenge,
+});
+
+// 2. Callback handler: verify state, then exchange code + PKCE verifier:
+const tokens = try korent.oauth2.exchangeCode(ctx.arena, ctx.io, korent.oauth2.google, .{
+    .client_id = google_client_id,
+    .client_secret = google_client_secret,
+    .redirect_uri = "https://app.example.com/api/auth/google/callback",
+    .code = callback_code,
+    .code_verifier = saved_verifier,
+});`
+					}
+				]
 			}
 		]
 	},
@@ -961,8 +1034,8 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
     var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
 
     const res = try client.call(korent.Get("/users/:user_id", getUser), .{
-        .param_name = "user_id",
-        .param_value = "not-a-uuid",
+        .headers = &.{.{ "x-api-key", "test-key" }},
+        .params = &.{.{ "user_id", "not-a-uuid" }},
     });
     defer allocator.free(res.body);
 
