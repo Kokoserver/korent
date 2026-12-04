@@ -272,3 +272,34 @@ test "Result(T), Param, Guard on Include, JsonObjectField, and TestClient.header
     try std.testing.expectEqual(@as(u16, 200), ok_res.status);
     try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "\"tenant\":\"acme\"") != null);
 }
+
+test "OpenAPI groups routes into Scalar sidebar tags automatically and via .tagged()" {
+    const allocator = std.testing.allocator;
+    const H = struct {
+        fn ok(_: *korent.Context) !void {}
+    };
+
+    const routes = &[_]korent.Route{
+        korent.Get("/", H.ok),
+        korent.Include("/api/v1/auth", korent.Routes(.{
+            korent.Post("/login", H.ok),
+            korent.Get("/me/sessions", H.ok),
+        })),
+        korent.Include("/api/v1/tenants/:tenant_slug", korent.Routes(.{
+            korent.Get("/projects", H.ok),
+            korent.Get("/galleries", H.ok),
+        })),
+        korent.Include("/api/v1/billing", korent.Routes(.{
+            korent.Get("/invoices", H.ok),
+        })).tagged("Billing & Plans"),
+    };
+
+    const spec = try korent.openapi.buildSpecJson(allocator, .{ .title = "SaaS API" }, routes, false);
+    defer allocator.free(spec);
+
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"General\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Auth\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Projects\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Galleries\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Billing & Plans\"") != null);
+}

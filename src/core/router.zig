@@ -258,6 +258,7 @@ pub const RouteMeta = struct {
     body_fields: []const FieldSchema = &.{},
     response: ?ResponseSchema = null,
     requires_auth: bool = false,
+    tag: ?[]const u8 = null,
 };
 
 pub const ActionFn = *const fn (*Handler, *httpz.Request, *httpz.Response) anyerror!void;
@@ -272,7 +273,32 @@ pub const Route = union(enum) {
     include: struct {
         prefix: []const u8,
         routes: []const Route,
+        tag: ?[]const u8 = null,
     },
+
+    /// Attaches an OpenAPI / Scalar sidebar group tag to a single route or an entire `Include(...)` group.
+    pub fn tagged(self: Route, tag_name: []const u8) Route {
+        return switch (self) {
+            .path => |p| .{ .path = .{
+                .method = p.method,
+                .pattern = p.pattern,
+                .action = p.action,
+                .meta = .{
+                    .params = p.meta.params,
+                    .query_params = p.meta.query_params,
+                    .body_fields = p.meta.body_fields,
+                    .response = p.meta.response,
+                    .requires_auth = p.meta.requires_auth,
+                    .tag = tag_name,
+                },
+            } },
+            .include => |inc| .{ .include = .{
+                .prefix = inc.prefix,
+                .routes = inc.routes,
+                .tag = tag_name,
+            } },
+        };
+    }
 
     /// Attaches a comptime response type `T` (e.g. `User`, `[]User`, `Page(User)`) to a route
     /// for OpenAPI 3.1 response schemas and `gen:ts` TypeScript client generation.
@@ -288,6 +314,7 @@ pub const Route = union(enum) {
                     .body_fields = p.meta.body_fields,
                     .response = comptime extractResponseSchema(T),
                     .requires_auth = p.meta.requires_auth,
+                    .tag = p.meta.tag,
                 },
             } },
             .include => unreachable,
@@ -401,6 +428,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
             break :blk .{ .include = .{
                 .prefix = inc.prefix,
                 .routes = &WrappedStorage.items,
+                .tag = inc.tag,
             } };
         },
     };
