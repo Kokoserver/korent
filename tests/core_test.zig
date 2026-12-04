@@ -442,3 +442,62 @@ test "dev.fingerprintWorkspace returns deterministic hash and detects file chang
     try std.testing.expect(fp1 != 0);
     try std.testing.expectEqual(fp1, fp2);
 }
+
+test "Env.loadFilesWith layers files and supports getBool, getAny, and getAnyInt" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const dir = ".zig-cache/korent_env_layers";
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/root.env",
+        .data = "DEBUG=true\nPOSTGRES_HOST=db.root.local\nPOSTGRES_PORT=5433\nSHARED=from_root\n",
+    });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/app.env",
+        .data = "SHARED=from_app\nFEATURE_FLAG=0\n",
+    });
+
+    var env = try korent.Env.loadFilesWith(allocator, io, null, &.{
+        dir ++ "/root.env",
+        dir ++ "/missing.env",
+        dir ++ "/app.env",
+    });
+    defer env.deinit();
+
+    try std.testing.expectEqualStrings("from_app", env.get("SHARED", ""));
+    try std.testing.expectEqual(true, env.getBool("DEBUG", false));
+    try std.testing.expectEqual(false, env.getBool("FEATURE_FLAG", true));
+    try std.testing.expectEqual(true, env.getBool("MISSING_BOOL", true));
+    try std.testing.expectEqualStrings("db.root.local", env.getAny(&.{ "DB_HOST", "POSTGRES_HOST" }, "127.0.0.1"));
+    try std.testing.expectEqual(@as(u16, 5433), env.getAnyInt(u16, &.{ "DB_PORT", "POSTGRES_PORT" }, 5432));
+}
+
+test "Database and Redis parse postgres:// and redis:// connection URLs" {
+    const pg_cfg = korent.Database(.{
+        .url = "postgres://appuser:s3cr3t@ep-neon.aws.neon.tech:5433/appdb?sslmode=require",
+        .pool_size = 20,
+    });
+    try std.testing.expectEqualStrings("ep-neon.aws.neon.tech", pg_cfg.host);
+    try std.testing.expectEqual(@as(u16, 5433), pg_cfg.port);
+    try std.testing.expectEqualStrings("appuser", pg_cfg.username);
+    try std.testing.expectEqualStrings("s3cr3t", pg_cfg.password);
+    try std.testing.expectEqualStrings("appdb", pg_cfg.database);
+    try std.testing.expectEqual(@as(u16, 20), pg_cfg.pool_size);
+
+    const pg_default_port = korent.Database(.{
+        .url = "postgresql://postgres:pw@db.supabase.co/prod",
+    });
+    try std.testing.expectEqualStrings("db.supabase.co", pg_default_port.host);
+    try std.testing.expectEqual(@as(u16, 5432), pg_default_port.port);
+    try std.testing.expectEqualStrings("prod", pg_default_port.database);
+
+    const redis_cfg = korent.Redis(.{
+        .url = "rediss://:upstash_secret@fly-app.upstash.io:6380/0",
+    });
+    try std.testing.expectEqualStrings("fly-app.upstash.io", redis_cfg.host);
+    try std.testing.expectEqual(@as(u16, 6380), redis_cfg.port);
+    try std.testing.expectEqualStrings("upstash_secret", redis_cfg.password.?);
+}

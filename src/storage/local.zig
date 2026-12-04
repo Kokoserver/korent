@@ -9,7 +9,9 @@ const LocalStorageConfig = @import("../core/config.zig").LocalStorageConfig;
 pub fn validateKey(key: []const u8) !void {
     if (key.len == 0 or key.len > 1024) return error.InvalidStorageKey;
     if (key[0] == '/' or key[0] == '\\') return error.InvalidStorageKey;
-    if (std.mem.indexOfScalar(u8, key, 0) != null) return error.InvalidStorageKey;
+    for (key) |c| {
+        if (c < 0x20 or c == 0x7f) return error.InvalidStorageKey;
+    }
     if (std.mem.indexOfScalar(u8, key, ':') != null) return error.InvalidStorageKey;
     if (std.mem.indexOf(u8, key, "..") != null) return error.InvalidStorageKey;
     if (std.mem.indexOfScalar(u8, key, '\\') != null) return error.InvalidStorageKey;

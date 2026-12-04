@@ -654,33 +654,89 @@ pub fn Model(comptime T: type) type {
             };
         }
 
+        fn fieldHasDbDefault(comptime FieldT: type) bool {
+            const BaseT = if (@typeInfo(FieldT) == .optional) @typeInfo(FieldT).optional.child else FieldT;
+            return @typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "default_sql") and BaseT.default_sql != null;
+        }
+
+        fn fieldIncludedInInsert(comptime ItemT: type, comptime f: std.builtin.Type.StructField) bool {
+            if (@hasField(ItemT, f.name)) return true;
+            if (fieldHasDbDefault(f.type)) return false;
+            if (@typeInfo(f.type) == .optional) return false;
+            if (f.default_value_ptr != null) return true;
+            @compileError("Model.create() missing required field '" ++ f.name ++ "' on " ++ @typeName(T));
+        }
+
+        /// Generates the `INSERT INTO ... RETURNING ...` SQL at comptime for a full or partial input struct.
+        /// Nullable (`?T`), Zig-defaulted, and DB-defaulted (`.default = ...`, `auto_now_add = true`) fields may be omitted.
+        pub fn insertSqlFor(comptime ItemT: type) []const u8 {
+            return comptime blk: {
+                @setEvalBranchQuota(500_000);
+                if (@typeInfo(ItemT) != .@"struct") {
+                    @compileError("Model.create() expects a struct of field values");
+                }
+                for (@typeInfo(ItemT).@"struct".fields) |f| {
+                    if (!@hasField(T, f.name)) {
+                        @compileError("Field '" ++ f.name ++ "' does not exist on model " ++ @typeName(T));
+                    }
+                }
+
+                var col_list: []const u8 = "";
+                var ph_list: []const u8 = "";
+                var param_idx: usize = 0;
+                for (fields) |f| {
+                    if (fieldIncludedInInsert(ItemT, f)) {
+                        if (param_idx > 0) {
+                            col_list = col_list ++ ", ";
+                            ph_list = ph_list ++ ", ";
+                        }
+                        col_list = col_list ++ f.name;
+                        ph_list = ph_list ++ std.fmt.comptimePrint("${d}", .{param_idx + 1});
+                        param_idx += 1;
+                    }
+                }
+                if (param_idx == 0) {
+                    break :blk "INSERT INTO " ++ T.table_name ++ " DEFAULT VALUES RETURNING " ++ cols;
+                }
+                break :blk "INSERT INTO " ++ T.table_name ++ " (" ++ col_list ++ ") VALUES (" ++ ph_list ++ ") RETURNING " ++ cols;
+            };
+        }
+
         /// INSERT a new record using the request-bound allocator.
+        /// Nullable (`?T`), Zig-defaulted, and DB-defaulted (`.default = ...`, `auto_now_add = true`) fields may be omitted.
         pub fn create(source: anytype, item: anytype) !T {
             const request_db = try db_iface.resolveRequestDatabase(source);
             return createWithAllocator(request_db.database, request_db.allocator, item);
         }
 
         /// INSERT a new record with an explicit allocator.
+        /// Nullable (`?T`), Zig-defaulted, and DB-defaulted (`.default = ...`, `auto_now_add = true`) fields may be omitted.
         pub fn createWithAllocator(source: anytype, allocator: std.mem.Allocator, item: anytype) !T {
             const db = try db_iface.resolveDatabase(source);
             const ItemT = @TypeOf(item);
-            if (@typeInfo(ItemT) != .@"struct") {
-                @compileError("Model.create() expects a struct of field values");
-            }
-            const item_fields = @typeInfo(ItemT).@"struct".fields;
-            if (item_fields.len != fields.len) {
-                @compileError("Model.create() expects all fields of " ++ @typeName(T));
-            }
-            inline for (item_fields) |f| {
-                if (!@hasField(T, f.name)) {
-                    @compileError("Field '" ++ f.name ++ "' does not exist on model " ++ @typeName(T));
+            const sql_tpl = comptime insertSqlFor(ItemT);
+            const param_count = comptime blk: {
+                @setEvalBranchQuota(500_000);
+                var n: usize = 0;
+                for (fields) |f| {
+                    if (fieldIncludedInInsert(ItemT, f)) n += 1;
+                }
+                break :blk n;
+            };
+            var params: [param_count]Value = undefined;
+            comptime var idx: usize = 0;
+            inline for (fields) |f| {
+                if (comptime fieldIncludedInInsert(ItemT, f)) {
+                    if (comptime @hasField(ItemT, f.name)) {
+                        params[idx] = Value.from(@field(item, f.name));
+                    } else {
+                        const default_val = @as(*const f.type, @ptrCast(@alignCast(f.default_value_ptr.?))).*;
+                        params[idx] = Value.from(default_val);
+                    }
+                    idx += 1;
                 }
             }
-            var params: [fields.len]Value = undefined;
-            inline for (fields, 0..) |f, i| {
-                params[i] = Value.from(@field(item, f.name));
-            }
-            const q = db_iface.sqlForDialect(insert_sql, db.dialect);
+            const q = db_iface.sqlForDialect(sql_tpl, db.dialect);
             const row = (try db.queryOne(allocator, q, &params)) orelse return error.InsertFailed;
             return try hydrate(row, allocator);
         }

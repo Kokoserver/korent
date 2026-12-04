@@ -22,6 +22,7 @@ pub const Handler = struct {
     pub const WebsocketHandler = ws.Client;
 
     io: std.Io,
+    debug: bool = false,
     auth: ?config.AuthConfig = null,
     db: ?db_pool.Database = null,
     storage: ?Storage = null,
@@ -29,6 +30,7 @@ pub const Handler = struct {
     cache: ?cache_mod.Cache = null,
     jobs: ?JobQueue = null,
     cors: ?config.CorsConfig = null,
+    csrf: ?config.CsrfConfig = null,
     rate_limit: ?config.RateLimitConfig = null,
     middleware: []const config.MiddlewareFn = &.{},
     hub: ?*ws.Hub = null,
@@ -54,8 +56,10 @@ pub const Handler = struct {
             req,
             res,
             self.cors,
+            self.csrf,
             self.rate_limit,
             self.redis,
+            self.debug,
         );
         if (should_continue and self.middleware.len > 0) {
             var ctx = Context{
@@ -63,6 +67,7 @@ pub const Handler = struct {
                 .res = res,
                 .arena = req.arena,
                 .io = self.io,
+                .debug = self.debug,
                 .auth = self.auth,
                 .db = if (self.db) |db| db.forRequest(req.arena) else null,
                 .storage = self.storage,
@@ -233,6 +238,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
 
     var handler = Handler{
         .io = io,
+        .debug = cfg.debug,
         .auth = resolved_auth,
         .db = db_conn,
         .storage = storage_inst,
@@ -240,6 +246,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .cache = cache_inst,
         .jobs = jobs_inst,
         .cors = cfg.cors,
+        .csrf = cfg.csrf,
         .rate_limit = cfg.rate_limit,
         .middleware = cfg.middleware,
         .hub = &hub,

@@ -20,6 +20,8 @@ pub const Redis = config.Redis;
 pub const MemoryCache = config.MemoryCache;
 pub const RedisCache = config.RedisCache;
 pub const Cors = config.Cors;
+pub const Csrf = config.Csrf;
+pub const CsrfConfig = config.CsrfConfig;
 pub const RateLimit = config.RateLimit;
 pub const LiveKit = config.LiveKit;
 pub const MiddlewareFn = config.MiddlewareFn;
@@ -32,6 +34,7 @@ pub const ShutdownFn = config.ShutdownFn;
 /// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;
 pub const CookieOpts = context.CookieOpts;
+pub const AuthTokens = context.AuthTokens;
 pub const status = @import("core/status.zig");
 pub const wrapPublic = context.wrapPublic;
 
@@ -69,6 +72,8 @@ pub const jsonLogFn = @import("core/logger.zig").jsonLogFn;
 pub const logger = @import("core/logger.zig");
 pub const middleware = @import("core/middleware.zig");
 pub const csrfProtect = middleware.csrfProtect;
+pub const securityHeaders = middleware.securityHeaders;
+pub const SecurityHeadersOpts = middleware.SecurityHeadersOpts;
 
 /// Built-in value types and comptime validation fields.
 pub const Dict = @import("types/dict.zig").Dict;

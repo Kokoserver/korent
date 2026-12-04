@@ -41,7 +41,9 @@ pub const AuthConfig = struct {
 };
 
 /// PostgreSQL connection pool settings for `pg.zig`.
+/// Pass either individual fields (`host`, `port`, `username`, `password`, `database`) or a `postgres://` / `postgresql://` `url`.
 pub const DatabaseConfig = struct {
+    url: ?[]const u8 = null,
     host: []const u8 = "127.0.0.1",
     port: u16 = 5432,
     username: []const u8 = "postgres",
@@ -73,10 +75,26 @@ pub const StorageConfig = union(enum) {
 };
 
 /// Redis TCP connection settings used for caching, rate limiting, and background jobs.
+/// Pass either `host`/`port`/`password` or a `redis://` / `rediss://` `url`.
 pub const RedisConfig = struct {
+    url: ?[]const u8 = null,
     host: []const u8 = "127.0.0.1",
     port: u16 = 6379,
     password: ?[]const u8 = null,
+};
+
+/// Runtime Origin/Referer CSRF protection settings for cookie-authenticated apps.
+pub const CsrfConfig = struct {
+    /// Explicit runtime allowed origins (e.g. `&.{ app_origin }`).
+    /// When empty, automatically inherits `CorsConfig.allow_origins`.
+    allowed_origins: []const []const u8 = &.{},
+    /// Allow requests whose `Origin`/`Referer` host matches the request `Host` header
+    /// so built-in Scalar `/docs` "Try It" works out of the box.
+    allow_same_host: bool = true,
+    /// Path prefixes exempt from CSRF checks (e.g. `&.{ "/api/v1/billing/webhooks/" }`).
+    exempt_prefixes: []const []const u8 = &.{},
+    /// Toggle CSRF enforcement at runtime (default `true`).
+    enabled: bool = true,
 };
 
 /// Cross-Origin Resource Sharing (CORS) response header settings.
@@ -173,6 +191,7 @@ pub const Config = struct {
     redis: ?RedisConfig = null,
     cache: ?CacheConfig = null,
     cors: ?CorsConfig = null,
+    csrf: ?CsrfConfig = null,
     rate_limit: ?RateLimitConfig = null,
     livekit: ?LiveKitConfig = null,
     middleware: []const MiddlewareFn = &.{},
@@ -195,9 +214,81 @@ pub fn Auth(cfg: AuthConfig) AuthConfig {
     return cfg;
 }
 
-/// Helper constructor for `DatabaseConfig`.
+const ParsedUrl = struct {
+    host: ?[]const u8 = null,
+    port: ?u16 = null,
+    username: ?[]const u8 = null,
+    password: ?[]const u8 = null,
+    path: ?[]const u8 = null,
+};
+
+fn parseConnectionUrl(raw_url: []const u8) ParsedUrl {
+    var rest = std.mem.trim(u8, raw_url, " \t\r\n");
+    if (std.mem.indexOf(u8, rest, "://")) |scheme_end| {
+        rest = rest[scheme_end + 3 ..];
+    }
+    if (std.mem.indexOfAny(u8, rest, "?#")) |q_idx| {
+        rest = rest[0..q_idx];
+    }
+
+    var out = ParsedUrl{};
+    var authority = rest;
+    if (std.mem.indexOfScalar(u8, rest, '/')) |slash| {
+        authority = rest[0..slash];
+        const path_part = std.mem.trimStart(u8, rest[slash + 1 ..], "/");
+        if (path_part.len > 0) {
+            out.path = if (std.mem.indexOfScalar(u8, path_part, '/')) |next_slash|
+                path_part[0..next_slash]
+            else
+                path_part;
+        }
+    }
+
+    var host_port = authority;
+    if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| {
+        const userinfo = authority[0..at];
+        host_port = authority[at + 1 ..];
+        if (std.mem.indexOfScalar(u8, userinfo, ':')) |colon| {
+            if (colon > 0) out.username = userinfo[0..colon];
+            if (colon + 1 < userinfo.len) out.password = userinfo[colon + 1 ..];
+        } else if (userinfo.len > 0) {
+            out.username = userinfo;
+        }
+    }
+
+    if (host_port.len > 0) {
+        if (host_port[0] == '[') {
+            if (std.mem.indexOfScalar(u8, host_port, ']')) |close| {
+                out.host = host_port[1..close];
+                if (close + 1 < host_port.len and host_port[close + 1] == ':') {
+                    out.port = std.fmt.parseInt(u16, host_port[close + 2 ..], 10) catch null;
+                }
+            }
+        } else if (std.mem.lastIndexOfScalar(u8, host_port, ':')) |colon| {
+            if (colon > 0) out.host = host_port[0..colon];
+            out.port = std.fmt.parseInt(u16, host_port[colon + 1 ..], 10) catch null;
+        } else {
+            out.host = host_port;
+        }
+    }
+
+    return out;
+}
+
+/// Helper constructor for `DatabaseConfig`. Automatically parses `cfg.url` (`postgres://` / `postgresql://`) if provided.
 pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
-    return cfg;
+    var out = cfg;
+    if (cfg.url) |u| {
+        if (u.len > 0) {
+            const parsed = parseConnectionUrl(u);
+            if (parsed.host) |h| out.host = h;
+            if (parsed.port) |p| out.port = p;
+            if (parsed.username) |user| out.username = user;
+            if (parsed.password) |pass| out.password = pass;
+            if (parsed.path) |db_name| out.database = db_name;
+        }
+    }
+    return out;
 }
 
 fn testWorkerHandler(_: std.mem.Allocator, _: []const u8, _: []const u8) anyerror!void {}
@@ -224,13 +315,27 @@ pub fn S3(cfg: S3Config) StorageConfig {
     return .{ .s3 = cfg };
 }
 
-/// Helper constructor for `RedisConfig`.
+/// Helper constructor for `RedisConfig`. Automatically parses `cfg.url` (`redis://` / `rediss://`) if provided.
 pub fn Redis(cfg: RedisConfig) RedisConfig {
-    return cfg;
+    var out = cfg;
+    if (cfg.url) |u| {
+        if (u.len > 0) {
+            const parsed = parseConnectionUrl(u);
+            if (parsed.host) |h| out.host = h;
+            if (parsed.port) |p| out.port = p;
+            if (parsed.password) |pass| out.password = pass;
+        }
+    }
+    return out;
 }
 
 /// Helper constructor for `CorsConfig`.
 pub fn Cors(cfg: CorsConfig) CorsConfig {
+    return cfg;
+}
+
+/// Helper constructor for runtime `CsrfConfig`.
+pub fn Csrf(cfg: CsrfConfig) CsrfConfig {
     return cfg;
 }
 

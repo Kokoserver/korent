@@ -14,14 +14,19 @@ pub const Env = struct {
         return loadWith(init.gpa, init.io, init.environ_map, path);
     }
 
-    /// Loads `path` with explicit allocator, IO, and optional OS environment map (useful in tests).
-    pub fn loadWith(
+    /// Loads multiple `.env` files in order (e.g. `&.{ "../../.env", ".env" }`).
+    /// Missing files are skipped; later files override earlier ones; OS env always wins.
+    pub fn loadFiles(init: std.process.Init, paths: []const []const u8) !Env {
+        return loadFilesWith(init.gpa, init.io, init.environ_map, paths);
+    }
+
+    /// Loads multiple `.env` files with explicit allocator, IO, and optional OS environment map.
+    pub fn loadFilesWith(
         allocator: std.mem.Allocator,
         io: std.Io,
         os_env: ?*const std.process.Environ.Map,
-        path: []const u8,
+        paths: []const []const u8,
     ) !Env {
-        // Step 1: Initialize the empty key-value map.
         var env = Env{
             .allocator = allocator,
             .os_env = os_env,
@@ -29,16 +34,25 @@ pub const Env = struct {
         };
         errdefer env.deinit();
 
-        // Step 2: Read the `.env` file if it exists; missing files are allowed in production.
-        const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
-            error.FileNotFound => return env,
-            else => return err,
-        };
-        defer allocator.free(content);
-
-        // Step 3: Parse lines into the internal map.
-        try env.parseContent(content);
+        for (paths) |path| {
+            const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            defer allocator.free(content);
+            try env.parseContent(content);
+        }
         return env;
+    }
+
+    /// Loads `path` with explicit allocator, IO, and optional OS environment map (useful in tests).
+    pub fn loadWith(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        os_env: ?*const std.process.Environ.Map,
+        path: []const u8,
+    ) !Env {
+        return loadFilesWith(allocator, io, os_env, &.{path});
     }
 
     /// Parses `.env` text (`KEY=VALUE`), ignoring comments/blank lines and stripping matching quotes.
@@ -114,5 +128,40 @@ pub const Env = struct {
         const raw = self.get(key, "");
         if (raw.len == 0) return default;
         return std.fmt.parseInt(T, raw, 10) catch default;
+    }
+
+    /// Parses a boolean environment variable (`true`/`1`/`yes`/`on` vs `false`/`0`/`no`/`off`).
+    pub fn getBool(self: *const Env, key: []const u8, default: bool) bool {
+        const raw = self.get(key, "");
+        if (raw.len == 0) return default;
+        if (std.ascii.eqlIgnoreCase(raw, "true") or
+            std.mem.eql(u8, raw, "1") or
+            std.ascii.eqlIgnoreCase(raw, "yes") or
+            std.ascii.eqlIgnoreCase(raw, "on")) return true;
+        if (std.ascii.eqlIgnoreCase(raw, "false") or
+            std.mem.eql(u8, raw, "0") or
+            std.ascii.eqlIgnoreCase(raw, "no") or
+            std.ascii.eqlIgnoreCase(raw, "off")) return false;
+        return default;
+    }
+
+    /// Returns the first non-empty value found across `keys` (checking OS env before `.env` for each key).
+    pub fn getAny(self: *const Env, keys: []const []const u8, default: []const u8) []const u8 {
+        for (keys) |key| {
+            const val = self.get(key, "");
+            if (val.len > 0) return val;
+        }
+        return default;
+    }
+
+    /// Parses the first non-empty integer found across `keys`.
+    pub fn getAnyInt(self: *const Env, comptime T: type, keys: []const []const u8, default: T) T {
+        for (keys) |key| {
+            const val = self.get(key, "");
+            if (val.len > 0) {
+                return std.fmt.parseInt(T, val, 10) catch default;
+            }
+        }
+        return default;
     }
 };

@@ -90,8 +90,10 @@ test "configured rate limiting fails closed when Redis is unavailable" {
         ht.req,
         ht.res,
         null,
+        null,
         .{ .max_requests = 10, .window_seconds = 60 },
         null,
+        false,
     );
     try std.testing.expect(!continued);
     try std.testing.expectEqual(@as(u16, 503), ht.res.status);
@@ -187,4 +189,174 @@ test "multipart.parse extracts form fields, uploaded files, and enforces file si
 
     // Enforces max_file_bytes
     try std.testing.expectError(error.FileTooLarge, korent.multipart.parse(alloc, ct, body, 4));
+}
+
+test "runtime CsrfConfig supports runtime origins, CORS fallback, same-host, and exempt_prefixes" {
+    const H = struct {
+        fn ok(ctx: *korent.Context) !void {
+            try ctx.ok(.{ .ok = true });
+        }
+    };
+    const route = korent.Post("/api/v1/items", H.ok);
+    const io = std.testing.io;
+
+    // 1. Runtime origin from CORS allow_origins fallback passes
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("origin", "https://app.example.com");
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .cors = korent.Cors(.{ .allow_origins = &.{"https://app.example.com"} }),
+            .csrf = korent.Csrf(.{}),
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+    }
+
+    // 2. Same-host request (e.g. Scalar /docs Try It) passes when allow_same_host = true
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("host", "api.example.com:8080");
+        ht.header("origin", "https://api.example.com:8080");
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .csrf = korent.Csrf(.{ .allowed_origins = &.{"https://app.example.com"} }),
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+    }
+
+    // 3. Evil origin is blocked with 403
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.header("host", "api.example.com");
+        ht.header("origin", "https://evil.attacker.com");
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .csrf = korent.Csrf(.{ .allowed_origins = &.{"https://app.example.com"} }),
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 403), ht.res.status);
+    }
+
+    // 4. Exempt prefix (webhooks) bypasses CSRF even with foreign origin
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        ht.req.method = .POST;
+        ht.url("/api/v1/billing/webhooks/paystack");
+        ht.header("origin", "https://api.paystack.co");
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = io,
+            .csrf = korent.Csrf(.{
+                .allowed_origins = &.{"https://app.example.com"},
+                .exempt_prefixes = &.{"/api/v1/billing/webhooks/"},
+            }),
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+    }
+}
+
+test "securityHeaders and baseline middleware emit HSTS only when !debug" {
+    const H = struct {
+        fn ok(ctx: *korent.Context) !void {
+            try ctx.ok(.{ .ok = true });
+        }
+    };
+    const route = korent.Get("/ping", H.ok);
+    const sec_mw = korent.securityHeaders(.{
+        .content_security_policy = "default-src 'self'",
+    });
+
+    // Production (debug = false): HSTS + CSP present
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = std.testing.io,
+            .debug = false,
+            .middleware = &.{sec_mw},
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+        try std.testing.expectEqualStrings("nosniff", ht.res.headers.get("X-Content-Type-Options").?);
+        try std.testing.expectEqualStrings("DENY", ht.res.headers.get("X-Frame-Options").?);
+        try std.testing.expectEqualStrings("strict-origin-when-cross-origin", ht.res.headers.get("Referrer-Policy").?);
+        try std.testing.expect(ht.res.headers.get("Strict-Transport-Security") != null);
+        try std.testing.expectEqualStrings("default-src 'self'", ht.res.headers.get("Content-Security-Policy").?);
+    }
+
+    // Development (debug = true): HSTS omitted
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = std.testing.io,
+            .debug = true,
+            .middleware = &.{sec_mw},
+        });
+        try client.handler.dispatch(route.path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+        try std.testing.expect(ht.res.headers.get("Strict-Transport-Security") == null);
+    }
+}
+
+test "LocalStorage rejects path traversal, leading slashes, and control characters" {
+    const alloc = std.testing.allocator;
+    const backend = korent.LocalBackend{ .io = std.testing.io, .dir = ".zig-cache/korent_local_sec" };
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(alloc, "../escape.txt", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(alloc, "/etc/passwd", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(alloc, "a\\b.txt", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(alloc, "bad\x00key.txt", "x"));
+    try std.testing.expectError(error.InvalidStorageKey, backend.put(alloc, "bad\nkey.txt", "x"));
+}
+
+test "Context.clearCookieOpts and Context.setAuthCookies emit expected Set-Cookie headers" {
+    const H = struct {
+        fn login(ctx: *korent.Context) !void {
+            const tokens = try ctx.setAuthCookies("user-1", "admin");
+            try ctx.ok(.{ .access = tokens.access_token, .refresh = tokens.refresh_token });
+        }
+        fn logout(ctx: *korent.Context) !void {
+            try ctx.clearCookieOpts("oauth_state", .{ .path = "/api/v1/auth", .same_site = .lax, .secure = false });
+            ctx.noContent();
+        }
+    };
+    const auth_cfg = korent.Auth(.{
+        .jwt_secret = "0123456789abcdef0123456789abcdef",
+        .cookie_secure = false,
+    });
+
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = std.testing.io,
+            .auth = auth_cfg,
+        });
+        try client.handler.dispatch(korent.Post("/login", H.login).path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+        try std.testing.expect(ht.res.headers.get("Set-Cookie") != null);
+    }
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var client = korent.TestClient.init(std.testing.allocator, .{
+            .io = std.testing.io,
+            .auth = auth_cfg,
+        });
+        try client.handler.dispatch(korent.Post("/logout", H.logout).path.action, ht.req, ht.res);
+        try std.testing.expectEqual(@as(u16, 204), ht.res.status);
+        const cookie_hdr = ht.res.headers.get("Set-Cookie").?;
+        try std.testing.expect(std.mem.indexOf(u8, cookie_hdr, "oauth_state=;") != null);
+        try std.testing.expect(std.mem.indexOf(u8, cookie_hdr, "Path=/api/v1/auth") != null);
+        try std.testing.expect(std.mem.indexOf(u8, cookie_hdr, "Max-Age=0") != null);
+    }
 }

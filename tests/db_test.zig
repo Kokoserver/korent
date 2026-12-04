@@ -718,3 +718,28 @@ test "Partial/functional indexes, Query bulk helpers (count/updateWhere/deleteWh
         korent.Model(Notification).upsertSql(&.{ .tenant_id, .key }),
     );
 }
+
+test "Model.create allows omitting nullable, DB-defaulted, and auto_now_add fields" {
+    const Project = struct {
+        pub const table_name = "projects";
+
+        id: m.UuidField(.{ .primary_key = true }),
+        name: m.CharField(.{ .max_len = 120 }),
+        status: m.CharField(.{ .default = "draft" }),
+        description: ?[]const u8 = null,
+        priority: i32 = 1,
+        created_at: m.TimestampField(.{ .auto_now_add = true }),
+    };
+
+    const PartialInput = struct {
+        id: korent.Uuid,
+        name: []const u8,
+    };
+
+    // status (DB default), description (nullable), and created_at (auto_now_add) are omitted from INSERT;
+    // priority (Zig default = 1, no DB default) is automatically bound!
+    try std.testing.expectEqualStrings(
+        "INSERT INTO projects (id, name, priority) VALUES ($1, $2, $3) RETURNING id, name, status, description, priority, created_at",
+        korent.Model(Project).insertSqlFor(PartialInput),
+    );
+}

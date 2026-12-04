@@ -39,12 +39,19 @@ pub const CookieOpts = struct {
     same_site: config.SameSite = .lax,
 };
 
+/// Token pair returned by `Context.setAuthCookies` and `Context.setAuthCookiesWithPermissions`.
+pub const AuthTokens = struct {
+    access_token: []u8,
+    refresh_token: []u8,
+};
+
 /// Request-scoped context injected into any handler accepting `*korent.Context`.
 pub const Context = struct {
     req: *httpz.Request,
     res: *httpz.Response,
     arena: std.mem.Allocator,
     io: std.Io,
+    debug: bool = false,
     auth: ?config.AuthConfig = null,
     db: ?db_iface.RequestDatabase = null,
     storage: ?Storage = null,
@@ -126,9 +133,16 @@ pub const Context = struct {
         self.res.header("Set-Cookie", try buf.toOwnedSlice(self.arena));
     }
 
-    /// Expires a cookie immediately (`Max-Age=0`).
+    /// Expires a cookie immediately (`Max-Age=0`) using default attributes (`Path=/`, `HttpOnly`, `Secure`, `SameSite=Lax`).
     pub fn clearCookie(self: *Context, name: []const u8) !void {
         try self.setCookie(name, "", .{ .max_age = 0 });
+    }
+
+    /// Expires a cookie immediately (`Max-Age=0`) while matching custom `CookieOpts` (e.g. `path`, `same_site`, `secure`).
+    pub fn clearCookieOpts(self: *Context, name: []const u8, opts: CookieOpts) !void {
+        var expired = opts;
+        expired.max_age = 0;
+        try self.setCookie(name, "", expired);
     }
 
     /// Signs an access JWT and sets it as an `HttpOnly` auth cookie using `AuthConfig` settings.
@@ -219,6 +233,31 @@ pub const Context = struct {
             }
         }
         return claims;
+    }
+
+    /// Signs both access and refresh JWTs and sets both `HttpOnly` auth cookies in one call.
+    pub fn setAuthCookies(self: *Context, sub: []const u8, role: []const u8) !AuthTokens {
+        const access_token = try self.setAuthCookie(sub, role);
+        const refresh_token = try self.setRefreshCookie(sub, role);
+        return .{
+            .access_token = access_token,
+            .refresh_token = refresh_token,
+        };
+    }
+
+    /// Signs both access and refresh JWTs with explicit permissions and sets both `HttpOnly` auth cookies in one call.
+    pub fn setAuthCookiesWithPermissions(
+        self: *Context,
+        sub: []const u8,
+        role: []const u8,
+        permissions: []const []const u8,
+    ) !AuthTokens {
+        const access_token = try self.setAuthCookieWithPermissions(sub, role, permissions);
+        const refresh_token = try self.setRefreshCookieWithPermissions(sub, role, permissions);
+        return .{
+            .access_token = access_token,
+            .refresh_token = refresh_token,
+        };
     }
 
     /// Clears both the access and refresh auth cookies immediately (`Max-Age=0`).
