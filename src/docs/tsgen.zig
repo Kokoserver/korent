@@ -116,16 +116,18 @@ pub fn generateTsClient(
         }
 
         if (r.meta.response) |resp| {
-            try out.appendSlice(allocator, "\nexport type ");
-            try out.appendSlice(allocator, r.type_prefix);
-            try out.appendSlice(allocator, "Response = ");
-            if (resp.fields.len > 0) {
-                try writeTsObject(allocator, &out, resp.fields, 0);
-            } else {
-                try out.appendSlice(allocator, tsScalarType(resp.schema_type));
+            if (!std.mem.eql(u8, resp.schema_type, "void")) {
+                try out.appendSlice(allocator, "\nexport type ");
+                try out.appendSlice(allocator, r.type_prefix);
+                try out.appendSlice(allocator, "Response = ");
+                if (resp.fields.len > 0) {
+                    try writeTsObject(allocator, &out, resp.fields, 0);
+                } else {
+                    try out.appendSlice(allocator, tsScalarType(resp.schema_type));
+                }
+                if (resp.is_array) try out.appendSlice(allocator, "[]");
+                try out.appendSlice(allocator, ";\n");
             }
-            if (resp.is_array) try out.appendSlice(allocator, "[]");
-            try out.appendSlice(allocator, ";\n");
         }
     }
 
@@ -196,8 +198,11 @@ pub fn generateTsClient(
     );
 
     for (collected.items) |r| {
-        const ret_type = if (r.meta.response != null)
-            try std.fmt.allocPrint(arena, "{s}Response", .{r.type_prefix})
+        const ret_type = if (r.meta.response) |resp|
+            if (std.mem.eql(u8, resp.schema_type, "void"))
+                "void"
+            else
+                try std.fmt.allocPrint(arena, "{s}Response", .{r.type_prefix})
         else
             "unknown";
 
@@ -258,8 +263,9 @@ fn collectRoutes(
     for (routes) |route| {
         switch (route) {
             .path => |p| {
-                // Skip wildcard static/SPA routes from API client generation
+                // Skip wildcard static/SPA routes and non-HTTP (e.g. WebSocket) routes with untyped :param segments
                 if (std.mem.indexOfScalar(u8, p.pattern, '*') != null) continue;
+                if (std.mem.indexOfScalar(u8, p.pattern, ':') != null and p.meta.params.len == 0) continue;
                 const full = try std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, p.pattern });
                 const type_prefix = try makeTypePrefix(arena, p.method, full);
                 const op_name = try toCamelCase(arena, type_prefix);

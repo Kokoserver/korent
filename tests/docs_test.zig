@@ -127,3 +127,71 @@ test "valibot.generateValibotSchemas emits Valibot v1 schemas for SvelteKit Remo
     try std.testing.expect(std.mem.indexOf(u8, code, "id: v.pipe(v.string(), v.uuid()),") != null);
     try std.testing.expect(std.mem.indexOf(u8, code, "secret_key") == null);
 }
+
+test "typed handler return types auto-infer OpenAPI, TypeScript, and HTTP responses without .returns()" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const MeResp = struct {
+        id: i64,
+        email: []const u8,
+    };
+    const SessionResp = struct {
+        id: []const u8,
+        active: bool,
+    };
+
+    const H = struct {
+        fn me(_: *korent.Context) !MeResp {
+            return .{ .id = 1, .email = "ada@korent.dev" };
+        }
+        fn sessions(_: *korent.Context) ![]const SessionResp {
+            return &.{.{ .id = "s1", .active = true }};
+        }
+        fn register(_: *korent.Context) !korent.Created(MeResp) {
+            return .{ .data = .{ .id = 2, .email = "new@korent.dev" } };
+        }
+        fn logout(_: *korent.Context) !korent.NoContent {
+            return .{};
+        }
+        fn missing(_: *korent.Context) !MeResp {
+            return error.NotFound;
+        }
+    };
+
+    const routes = &[_]korent.Route{
+        korent.Get("/api/v1/auth/me", H.me),
+        korent.Get("/api/v1/auth/me/sessions", H.sessions),
+        korent.Post("/api/v1/auth/register", H.register),
+        korent.Post("/api/v1/auth/logout", H.logout),
+    };
+
+    // 1. TypeScript client automatically infers response types & Promise<void> with ZERO .returns() calls
+    const ts = try korent.tsgen.generateTsClient(allocator, routes, "http://127.0.0.1:8080");
+    defer allocator.free(ts);
+
+    try std.testing.expect(std.mem.indexOf(u8, ts, "getApiV1AuthMe(): Promise<GetApiV1AuthMeResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "getApiV1AuthMeSessions(): Promise<GetApiV1AuthMeSessionsResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "postApiV1AuthRegister(): Promise<PostApiV1AuthRegisterResponse>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "postApiV1AuthLogout(): Promise<void>") != null);
+
+    // 2. Runtime TestClient verifies 200, 201, 204, and mapped 404 errors
+    var client = korent.TestClient.init(allocator, .{ .io = io });
+
+    const r1 = try client.call(routes[0], .{});
+    defer allocator.free(r1.body);
+    try std.testing.expectEqual(@as(u16, 200), r1.status);
+    try std.testing.expect(std.mem.indexOf(u8, r1.body, "\"ada@korent.dev\"") != null);
+
+    const r2 = try client.call(routes[2], .{});
+    defer allocator.free(r2.body);
+    try std.testing.expectEqual(@as(u16, 201), r2.status);
+
+    const r3 = try client.call(routes[3], .{});
+    defer allocator.free(r3.body);
+    try std.testing.expectEqual(@as(u16, 204), r3.status);
+
+    const r4 = try client.call(korent.Get("/missing", H.missing), .{});
+    defer allocator.free(r4.body);
+    try std.testing.expectEqual(@as(u16, 404), r4.status);
+}

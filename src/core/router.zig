@@ -14,6 +14,31 @@ const ws = @import("../realtime/websocket.zig");
 const model_mod = @import("../db/model.zig");
 const Uuid = @import("../types/uuid.zig").Uuid;
 
+/// Empty `204 No Content` typed return value (auto-inferred as `Promise<void>` in `gen:ts`).
+pub const NoContent = struct {
+    pub const is_no_content_response = true;
+};
+
+/// Typed HTTP status + JSON payload return wrapper (auto-inferred in OpenAPI, `gen:ts`, and `gen:valibot`).
+pub fn StatusResponse(comptime code: u16, comptime T: type) type {
+    return struct {
+        pub const is_status_response = true;
+        pub const status_code: u16 = code;
+        pub const Inner = T;
+        data: T,
+    };
+}
+
+/// Typed `201 Created` JSON response return wrapper (e.g. `fn create(...) !korent.Created(User)`).
+pub fn Created(comptime T: type) type {
+    return StatusResponse(201, T);
+}
+
+/// Typed `200 OK` JSON response return wrapper (e.g. `fn get(...) !korent.Json(User)`).
+pub fn Json(comptime T: type) type {
+    return StatusResponse(200, T);
+}
+
 pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
@@ -474,7 +499,45 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 }
             }
 
-            try @call(.auto, handler, args);
+            const RetT = fn_info.return_type.?;
+            const is_err_union = @typeInfo(RetT) == .error_union;
+            const PayloadT = if (is_err_union) @typeInfo(RetT).error_union.payload else RetT;
+
+            if (PayloadT == void) {
+                if (is_err_union) {
+                    try @call(.auto, handler, args);
+                } else {
+                    @call(.auto, handler, args);
+                }
+                return;
+            }
+
+            const result: PayloadT = if (is_err_union)
+                @call(.auto, handler, args) catch |err| switch (@as(anyerror, err)) {
+                    error.ResponseAlreadySent => return,
+                    error.BadRequest => return ctx.badRequest(null),
+                    error.Unauthorized => return ctx.unauthorized(null),
+                    error.Forbidden => return ctx.forbidden(null),
+                    error.NotFound => return ctx.notFound(null),
+                    error.Conflict => return ctx.conflict(null),
+                    else => return err,
+                }
+            else
+                @call(.auto, handler, args);
+
+            if (PayloadT == NoContent) {
+                ctx.noContent();
+            } else if (@typeInfo(PayloadT) == .@"struct" and @hasDecl(PayloadT, "is_status_response")) {
+                try ctx.status(PayloadT.status_code, result.data);
+            } else if (@typeInfo(PayloadT) == .optional) {
+                if (result) |val| {
+                    try ctx.ok(val);
+                } else {
+                    try ctx.notFound(null);
+                }
+            } else {
+                try ctx.ok(result);
+            }
         }
     }.call;
 }
@@ -509,10 +572,24 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             }
         }
 
+        const RetT = fn_info.return_type.?;
+        const PayloadT = if (@typeInfo(RetT) == .error_union) @typeInfo(RetT).error_union.payload else RetT;
+        const inferred_response: ?ResponseSchema = if (PayloadT == void)
+            null
+        else if (PayloadT == NoContent)
+            .{ .schema_type = "void" }
+        else if (@typeInfo(PayloadT) == .@"struct" and @hasDecl(PayloadT, "is_status_response"))
+            extractResponseSchema(PayloadT.Inner)
+        else if (@typeInfo(PayloadT) == .optional)
+            extractResponseSchema(@typeInfo(PayloadT).optional.child)
+        else
+            extractResponseSchema(PayloadT);
+
         return .{
             .params = params,
             .query_params = query_params,
             .body_fields = body_fields,
+            .response = inferred_response,
             .requires_auth = requires_auth,
         };
     }

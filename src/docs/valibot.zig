@@ -78,18 +78,20 @@ pub fn generateValibotSchemas(
         }
 
         if (r.meta.response) |resp| {
-            try out.appendSlice(allocator, "\nexport const ");
-            try out.appendSlice(allocator, r.type_prefix);
-            try out.appendSlice(allocator, "ResponseSchema = ");
-            if (resp.is_array) try out.appendSlice(allocator, "v.array(");
-            if (resp.fields.len > 0) {
-                try writeObjectSchema(allocator, &out, resp.fields, 0);
-            } else {
-                try out.appendSlice(allocator, baseValibotType(resp.schema_type));
+            if (!std.mem.eql(u8, resp.schema_type, "void")) {
+                try out.appendSlice(allocator, "\nexport const ");
+                try out.appendSlice(allocator, r.type_prefix);
+                try out.appendSlice(allocator, "ResponseSchema = ");
+                if (resp.is_array) try out.appendSlice(allocator, "v.array(");
+                if (resp.fields.len > 0) {
+                    try writeObjectSchema(allocator, &out, resp.fields, 0);
+                } else {
+                    try out.appendSlice(allocator, baseValibotType(resp.schema_type));
+                }
+                if (resp.is_array) try out.append(allocator, ')');
+                try out.appendSlice(allocator, ";\n");
+                try writeInferType(allocator, &out, r.type_prefix, "Response");
             }
-            if (resp.is_array) try out.append(allocator, ')');
-            try out.appendSlice(allocator, ";\n");
-            try writeInferType(allocator, &out, r.type_prefix, "Response");
         }
     }
 
