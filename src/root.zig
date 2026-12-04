@@ -92,6 +92,7 @@ pub const OrderDir = @import("db/query.zig").OrderDir;
 pub const transaction = @import("db/query.zig").transaction;
 pub const Schema = @import("db/schema.zig").Schema;
 pub const Blueprint = @import("db/schema.zig").Blueprint;
+pub const Index = @import("db/schema.zig").Index;
 pub const models = @import("db/schema.zig");
 pub const migrate = @import("db/migrate.zig");
 pub const Migration = migrate.Migration;

@@ -20,6 +20,19 @@ pub const OnDelete = enum {
     }
 };
 
+/// Declarative composite/group index definition for model structs:
+/// ```zig
+/// pub const indexes = &[_]korent.models.Index{
+///     .{ .columns = &.{ "user_id", "slug" }, .unique = true },
+///     .{ .name = "idx_posts_status_created", .columns = &.{ "status", "created_at" } },
+/// };
+/// ```
+pub const Index = struct {
+    columns: []const []const u8,
+    name: ?[]const u8 = null,
+    unique: bool = false,
+};
+
 // ============================================================================
 // Django-Style Declarative Model Fields (comptime DDL + validation + JSON)
 // ============================================================================
@@ -634,6 +647,26 @@ pub const Schema = struct {
                     defer self.allocator.free(index_name);
                     try self.createIndex(ModelT.table_name, index_name, &.{field.name}, false);
                 }
+            }
+        }
+
+        if (@hasDecl(ModelT, "indexes")) {
+            inline for (ModelT.indexes) |idx| {
+                if (idx.columns.len == 0) {
+                    @compileError("Model " ++ @typeName(ModelT) ++ " has an index with zero columns");
+                }
+                inline for (idx.columns) |col| {
+                    if (!@hasField(ModelT, col)) {
+                        @compileError("Index column '" ++ col ++ "' does not exist on model " ++ @typeName(ModelT));
+                    }
+                }
+                const auto_name = comptime blk: {
+                    if (idx.name) |n| break :blk n;
+                    var nm: []const u8 = (if (idx.unique) "uq_" else "idx_") ++ ModelT.table_name;
+                    for (idx.columns) |col| nm = nm ++ "_" ++ col;
+                    break :blk nm;
+                };
+                try self.createIndex(ModelT.table_name, auto_name, idx.columns, idx.unique);
             }
         }
     }
