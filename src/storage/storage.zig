@@ -52,4 +52,20 @@ pub const Storage = union(enum) {
             .s3 => |b| b.presignPut(allocator, key, expires_seconds),
         };
     }
+
+    /// Generates a presigned `PUT` URL that strictly enforces `content_type` on direct browser uploads.
+    pub fn presignPutWithContentType(self: Storage, allocator: std.mem.Allocator, key: []const u8, content_type: []const u8, expires_seconds: u32) ![]u8 {
+        return switch (self) {
+            .local => error.PresignNotSupportedForLocalStorage,
+            .s3 => |b| b.presignPutWithContentType(allocator, key, content_type, expires_seconds),
+        };
+    }
+
+    /// Builds a public CDN/asset URL using `S3Config.public_base_url` (or `{endpoint}/{bucket}/{key}`).
+    pub fn publicUrl(self: Storage, allocator: std.mem.Allocator, key: []const u8) ![]u8 {
+        return switch (self) {
+            .local => error.PresignNotSupportedForLocalStorage,
+            .s3 => |b| b.publicUrl(allocator, key),
+        };
+    }
 };

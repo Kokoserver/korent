@@ -39,6 +39,66 @@ pub fn Json(comptime T: type) type {
     return StatusResponse(200, T);
 }
 
+/// Concrete typed response OR early HTTP error return for handlers that need both
+/// early error returns with custom messages AND automatic OpenAPI / `gen:ts` response typing.
+/// Example:
+/// ```zig
+/// fn getProject(ctx: *korent.Context, id: korent.Uuid) !korent.Result(Project) {
+///     const p = (try Model(Project).findById(db, id)) orelse return .notFound("Project not found");
+///     return .ok(p);
+/// }
+/// ```
+pub fn Result(comptime T: type) type {
+    return union(enum) {
+        pub const is_result_response = true;
+        pub const Inner = T;
+
+        ok_val: T,
+        created_val: T,
+        status_val: struct { code: u16, data: T },
+        err_val: struct { code: u16, message: ?[]const u8 = null },
+
+        pub fn ok(value: T) @This() {
+            return .{ .ok_val = value };
+        }
+        pub fn created(value: T) @This() {
+            return .{ .created_val = value };
+        }
+        pub fn status(code: u16, value: T) @This() {
+            return .{ .status_val = .{ .code = code, .data = value } };
+        }
+        pub fn fail(code: u16, message: ?[]const u8) @This() {
+            return .{ .err_val = .{ .code = code, .message = message } };
+        }
+        pub fn badRequest(message: ?[]const u8) @This() {
+            return fail(400, message);
+        }
+        pub fn unauthorized(message: ?[]const u8) @This() {
+            return fail(401, message);
+        }
+        pub fn forbidden(message: ?[]const u8) @This() {
+            return fail(403, message);
+        }
+        pub fn notFound(message: ?[]const u8) @This() {
+            return fail(404, message);
+        }
+        pub fn conflict(message: ?[]const u8) @This() {
+            return fail(409, message);
+        }
+    };
+}
+
+/// Named path parameter extractor (e.g. `tenant: korent.Param("tenant_slug", []const u8)`).
+/// Extracts `:tenant_slug` by name — works seamlessly even when `:tenant_slug` is inherited from an `Include(...)` prefix.
+pub fn Param(comptime param_name: []const u8, comptime T: type) type {
+    return struct {
+        pub const is_named_param_extractor = true;
+        pub const name = param_name;
+        pub const Inner = T;
+        value: T,
+    };
+}
+
 pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
@@ -266,6 +326,7 @@ fn methodRoute(comptime method: httpz.Method, comptime pattern: []const u8, comp
 
 /// Converts a tuple of routes into a slice, making reusable route groups easier to declare.
 pub fn Routes(comptime routes: anytype) []const Route {
+    @setEvalBranchQuota(500_000);
     const fields = switch (@typeInfo(@TypeOf(routes))) {
         .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Routes() expects a tuple literal"),
         else => @compileError("Routes() expects a tuple literal"),
@@ -273,6 +334,7 @@ pub fn Routes(comptime routes: anytype) []const Route {
 
     const RouteStorage = struct {
         const items: [fields.len]Route = blk: {
+            @setEvalBranchQuota(500_000);
             var result: [fields.len]Route = undefined;
             for (fields, 0..) |field, i| {
                 if (field.type != Route) @compileError("Routes() items must be Route values");
@@ -290,40 +352,58 @@ pub fn Include(prefix: []const u8, routes: []const Route) Route {
     return .{ .include = .{ .prefix = prefix, .routes = routes } };
 }
 
-/// Wraps a single comptime `Route` with a route-specific `MiddlewareFn`.
+/// Wraps a single comptime `Route` OR an entire `Include(...)` route group with a `MiddlewareFn`.
+/// Group guards run before every child route and can read inherited `:param` values via `ctx.param(...)`.
 pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Route) Route {
-    const inner = switch (route) {
-        .path => |p| p,
-        .include => @compileError("Guard() wraps a single route (Get/Post/Put/Patch/Delete)"),
-    };
-    const wrapped = struct {
-        fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
-            var ctx = Context{
-                .req = req,
-                .res = res,
-                .arena = req.arena,
-                .io = h.io,
-                .auth = h.auth,
-                .db = if (h.db) |db| db.forRequest(req.arena) else null,
-                .storage = h.storage,
-                .redis = h.redis,
-                .cache = h.cache,
-                .jobs = h.jobs,
-                .hub = h.hub,
-                .livekit = h.livekit,
-            };
-            if (try mw(&ctx)) {
-                try inner.action(h, req, res);
-            }
-        }
-    }.call;
+    @setEvalBranchQuota(500_000);
+    return switch (route) {
+        .path => |inner| blk: {
+            const wrapped = struct {
+                fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
+                    var ctx = Context{
+                        .req = req,
+                        .res = res,
+                        .arena = req.arena,
+                        .io = h.io,
+                        .auth = h.auth,
+                        .db = if (h.db) |db| db.forRequest(req.arena) else null,
+                        .storage = h.storage,
+                        .redis = h.redis,
+                        .cache = h.cache,
+                        .jobs = h.jobs,
+                        .hub = h.hub,
+                        .livekit = h.livekit,
+                    };
+                    if (try mw(&ctx)) {
+                        try inner.action(h, req, res);
+                    }
+                }
+            }.call;
 
-    return .{ .path = .{
-        .method = inner.method,
-        .pattern = inner.pattern,
-        .action = wrapped,
-        .meta = inner.meta,
-    } };
+            break :blk .{ .path = .{
+                .method = inner.method,
+                .pattern = inner.pattern,
+                .action = wrapped,
+                .meta = inner.meta,
+            } };
+        },
+        .include => |inc| blk: {
+            const WrappedStorage = struct {
+                const items: [inc.routes.len]Route = inner_blk: {
+                    @setEvalBranchQuota(500_000);
+                    var res: [inc.routes.len]Route = undefined;
+                    for (inc.routes, 0..) |child, i| {
+                        res[i] = Guard(mw, child);
+                    }
+                    break :inner_blk res;
+                };
+            };
+            break :blk .{ .include = .{
+                .prefix = inc.prefix,
+                .routes = &WrappedStorage.items,
+            } };
+        },
+    };
 }
 
 pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Route {
@@ -486,6 +566,14 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
                     args[i] = .{ .data = parsed };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
+                    const raw = req.param(ParamT.name) orelse {
+                        return ctx.status(400, .{ .detail = "Missing path parameter: " ++ ParamT.name });
+                    };
+                    const val = parseParam(ParamT.Inner, raw) catch {
+                        return ctx.status(400, .{ .detail = "Invalid type for parameter: " ++ ParamT.name });
+                    };
+                    args[i] = .{ .value = val };
                 } else {
                     const name = comptime nthParamName(pattern, param_idx);
                     param_idx += 1;
@@ -527,6 +615,13 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
 
             if (PayloadT == NoContent) {
                 ctx.noContent();
+            } else if (@typeInfo(PayloadT) == .@"union" and @hasDecl(PayloadT, "is_result_response")) {
+                switch (result) {
+                    .ok_val => |v| try ctx.ok(v),
+                    .created_val => |v| try ctx.created(v),
+                    .status_val => |s| try ctx.status(s.code, s.data),
+                    .err_val => |e| try ctx.err(e.code, e.message),
+                }
             } else if (@typeInfo(PayloadT) == .@"struct" and @hasDecl(PayloadT, "is_status_response")) {
                 try ctx.status(PayloadT.status_code, result.data);
             } else if (@typeInfo(PayloadT) == .optional) {
@@ -544,6 +639,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
 
 fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMeta {
     comptime {
+        @setEvalBranchQuota(500_000);
         const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
         var params: []const ParamMeta = &.{};
         var query_params: []const ParamMeta = &.{};
@@ -561,6 +657,12 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
                 query_params = extractQueryParams(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
                 body_fields = extractStructFields(ParamT.Inner);
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
+                params = params ++ &[_]ParamMeta{.{
+                    .name = ParamT.name,
+                    .schema_type = jsonTypeFor(ParamT.Inner),
+                    .format = jsonFormatFor(ParamT.Inner),
+                }};
             } else {
                 const name = nthParamName(pattern, param_idx);
                 param_idx += 1;
@@ -578,6 +680,8 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             null
         else if (PayloadT == NoContent)
             .{ .schema_type = "void" }
+        else if (@typeInfo(PayloadT) == .@"union" and @hasDecl(PayloadT, "is_result_response"))
+            extractResponseSchema(PayloadT.Inner)
         else if (@typeInfo(PayloadT) == .@"struct" and @hasDecl(PayloadT, "is_status_response"))
             extractResponseSchema(PayloadT.Inner)
         else if (@typeInfo(PayloadT) == .optional)
@@ -680,6 +784,7 @@ fn extractResponseSchema(comptime T: type) ResponseSchema {
 
 fn extractStructFields(comptime T: type) []const FieldSchema {
     comptime {
+        @setEvalBranchQuota(500_000);
         const info = @typeInfo(T);
         if (info != .@"struct") return &.{};
 

@@ -26,8 +26,10 @@ pub const TestClient = struct {
             body: ?[]const u8 = null,
             auth_bearer: ?[]const u8 = null,
             cookie: ?[]const u8 = null,
+            headers: []const struct { []const u8, []const u8 } = &.{},
             param_name: ?[]const u8 = null,
             param_value: ?[]const u8 = null,
+            params: []const struct { []const u8, []const u8 } = &.{},
             query: []const struct { []const u8, []const u8 } = &.{},
         },
     ) !TestResponse {
@@ -36,6 +38,9 @@ pub const TestClient = struct {
 
         if (opts.body) |b| ht.body(b);
         if (opts.cookie) |c| ht.header("cookie", c);
+        for (opts.headers) |kv| {
+            ht.header(kv[0], kv[1]);
+        }
         var auth_header_buf: ?[]u8 = null;
         defer if (auth_header_buf) |buf| self.allocator.free(buf);
         if (opts.auth_bearer) |tok| {
@@ -44,6 +49,9 @@ pub const TestClient = struct {
         }
         if (opts.param_name) |k| {
             if (opts.param_value) |v| ht.param(k, v);
+        }
+        for (opts.params) |kv| {
+            ht.param(kv[0], kv[1]);
         }
         for (opts.query) |kv| {
             ht.query(kv[0], kv[1]);

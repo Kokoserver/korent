@@ -276,3 +276,26 @@ test "loadUser(User) populates ctx.user(User) and CurrentUser(User) reuses it wi
     try std.testing.expect(std.mem.indexOf(u8, res2.body, "\"ada@korent.dev\"") != null);
     try std.testing.expectEqual(@as(usize, 1), mock.query_count);
 }
+
+test "oauth2.generatePkce, generateState, and authorizationUrl build valid S256 redirect URL" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const pkce = korent.oauth2.generatePkce(io);
+    const state = korent.oauth2.generateState(io);
+    try std.testing.expectEqual(@as(usize, 43), pkce.verifier.len);
+    try std.testing.expectEqual(@as(usize, 43), pkce.challenge.len);
+    try std.testing.expect(!std.mem.eql(u8, &pkce.verifier, &pkce.challenge));
+
+    const url = try korent.oauth2.authorizationUrl(allocator, korent.oauth2.google, .{
+        .client_id = "cid-123",
+        .redirect_uri = "https://app.example.com/auth/google/callback",
+        .state = &state,
+        .code_challenge = &pkce.challenge,
+    });
+    defer allocator.free(url);
+
+    try std.testing.expect(std.mem.startsWith(u8, url, "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=cid-123"));
+    try std.testing.expect(std.mem.indexOf(u8, url, "code_challenge_method=S256") != null);
+    try std.testing.expect(std.mem.indexOf(u8, url, "redirect_uri=https%3A%2F%2Fapp.example.com%2Fauth%2Fgoogle%2Fcallback") != null);
+}

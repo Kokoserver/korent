@@ -62,6 +62,8 @@ pub const S3Config = struct {
     endpoint: []const u8,
     access_key: []const u8,
     secret_key: []const u8,
+    /// Optional public CDN / custom domain base URL (e.g. `"https://cdn.example.com"`) used by `storage.publicUrl(...)`.
+    public_base_url: ?[]const u8 = null,
 };
 
 /// Tagged union selecting either local disk or S3-compatible object storage.

@@ -612,3 +612,109 @@ test "Schema.sync creates both single-column .index and composite pub const inde
         rec.executed.items[3],
     );
 }
+
+test "Partial/functional indexes, Query bulk helpers (count/updateWhere/deleteWhere), and Model.upsertSql" {
+    const RecordingDb = struct {
+        allocator: std.mem.Allocator,
+        last_sql: []const u8 = "",
+        last_params: usize = 0,
+
+        fn exec(ptr: *anyopaque, sql: []const u8, params: []const korent.DbValue) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_sql = try self.allocator.dupe(u8, sql);
+            self.last_params = params.len;
+            return 3;
+        }
+        fn queryOne(ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror!?korent.DbRow {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_sql = try self.allocator.dupe(u8, sql);
+            self.last_params = params.len;
+            const vals = try allocator.alloc(korent.DbValue, 1);
+            vals[0] = .{ .int = 9 };
+            return .{ .values = vals };
+        }
+        fn queryAll(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(ptr: *anyopaque) anyerror!korent.Db {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            return self.database();
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const vtable = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+
+        fn database(self: *@This()) korent.Db {
+            return .{ .ptr = @ptrCast(self), .vtable = &vtable, .dialect = .postgres };
+        }
+    };
+
+    const Notification = struct {
+        pub const table_name = "notifications";
+        pub const indexes = &[_]korent.Index{
+            .{
+                .name = "uq_notifications_tenant_lower_key",
+                .expressions = &.{ "tenant_id", "LOWER(key)" },
+                .unique = true,
+                .where = "deleted_at IS NULL",
+            },
+        };
+
+        id: i64,
+        tenant_id: i64,
+        key: []const u8,
+        is_read: bool,
+        deleted_at: ?i64 = null,
+    };
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    var rec = RecordingDb{ .allocator = alloc };
+    const db = rec.database();
+
+    // 1. Partial + functional unique index
+    var schema = korent.Schema{ .db = db, .allocator = alloc };
+    try schema.sync(Notification);
+    try std.testing.expectEqualStrings(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_tenant_lower_key ON notifications (tenant_id, LOWER(key)) WHERE deleted_at IS NULL;",
+        rec.last_sql,
+    );
+
+    // 2. Query.count
+    const total = try korent.Query(Notification).init(db, alloc).count("tenant_id = $1 AND is_read = $2", .{ @as(i64, 1), false });
+    try std.testing.expectEqual(@as(i64, 9), total);
+    try std.testing.expectEqualStrings("SELECT COUNT(*) FROM notifications WHERE tenant_id = $1 AND is_read = $2", rec.last_sql);
+
+    // 3. Query.updateWhere shifts WHERE $1/$2 -> $2/$3 automatically
+    const updated = try korent.Query(Notification).init(db, alloc).updateWhere(
+        .{ .is_read = true },
+        "tenant_id = $1 AND is_read = $2",
+        .{ @as(i64, 1), false },
+    );
+    try std.testing.expectEqual(@as(usize, 3), updated);
+    try std.testing.expectEqualStrings("UPDATE notifications SET is_read = $1 WHERE tenant_id = $2 AND is_read = $3", rec.last_sql);
+    try std.testing.expectEqual(@as(usize, 3), rec.last_params);
+
+    // 4. Query.deleteWhere
+    const deleted = try korent.Query(Notification).init(db, alloc).deleteWhere("tenant_id = $1", .{@as(i64, 1)});
+    try std.testing.expectEqual(@as(usize, 3), deleted);
+    try std.testing.expectEqualStrings("DELETE FROM notifications WHERE tenant_id = $1", rec.last_sql);
+
+    // 5. Model.upsertSql
+    try std.testing.expectEqualStrings(
+        "INSERT INTO notifications (id, tenant_id, key, is_read, deleted_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, key) DO UPDATE SET id = EXCLUDED.id, is_read = EXCLUDED.is_read, deleted_at = EXCLUDED.deleted_at RETURNING id, tenant_id, key, is_read, deleted_at",
+        korent.Model(Notification).upsertSql(&.{ .tenant_id, .key }),
+    );
+}

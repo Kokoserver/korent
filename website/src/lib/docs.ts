@@ -226,7 +226,7 @@ fn searchPosts(ctx: *korent.Context, query: korent.QueryParams(SearchQuery)) !vo
 				id: 'typed-returns',
 				heading: 'Typed Handler Returns & Auto-Inferred Responses',
 				paragraphs: [
-					'Handlers can return typed values directly (!User, ![]Session, !?User, !korent.Created(User), !korent.NoContent, or !korent.StatusResponse(202, T)) instead of !void. Korent automatically serializes the returned value as JSON (stripping pub const hidden fields), maps common HTTP errors (error.BadRequest -> 400, error.Unauthorized -> 401, error.Forbidden -> 403, error.NotFound -> 404, error.Conflict -> 409, or error.ResponseAlreadySent after calling ctx.err/ctx.unauthorized), and infers the exact response schema for OpenAPI 3.1, gen:ts, and gen:valibot with zero .returns(T) boilerplate.'
+					'Handlers can return typed values directly (!User, ![]Session, !?User, !korent.Created(User), !korent.NoContent, !korent.Result(User), or !korent.StatusResponse(202, T)) instead of !void. Use korent.Result(T) when a handler needs early error returns with custom messages (.notFound("..."), .forbidden("..."), .ok(val), .created(val)) while still emitting concrete response types in OpenAPI 3.1, gen:ts, and gen:valibot. Use korent.Param("tenant_slug", []const u8) and korent.Guard(mw, korent.Include("/api/v1/tenants/:tenant_slug", ...)) to share prefix params and route-group guards across multi-tenant route trees.'
 				],
 				code: [
 					{
@@ -354,7 +354,7 @@ const app = korent.Korent(.{
 					'ChoiceField(&.{ "admin", "member" }) — comptime string whitelist',
 					'IntField(.{ .min = 18, .max = 120 }) and FloatField(.{ .min = 0.0, .max = 100.0 }) — defaults to i64 / f64; pass optional .type = u6 | u8 | u16 | f32 to optimize',
 					'ArrayField(ElemT, .{ .min_items, .max_items, .unique }) — validates array rules + every element',
-					'ObjectField(.{ .min_keys, .max_keys, .required_keys, .allowed_keys }) — dynamic JSON objects'
+					'ObjectField(.{ .min_keys, .max_keys, .required_keys, .allowed_keys }) and JsonObjectField — dynamic JSON objects (emits Record<string, unknown> in gen:ts)'
 				]
 			},
 			{
@@ -507,8 +507,8 @@ try ctx.ok(users_with_posts);`
 				id: 'indexes-and-db-interface',
 				heading: 'Composite Indexes, Small Integers & Database Interface',
 				paragraphs: [
-					'Declare composite/group indexes directly on a model struct with pub const indexes = &[_]korent.Index{ ... }. Column names are verified at compile time (@hasField), index names auto-generate when omitted (idx_<table>_<cols> or uq_<table>_<cols>), and Schema.sync / autoMigration create them automatically.',
-					'korent.models.IntField(.{ .min, .max, .default, .type }) supports arbitrary Zig integer widths (u6, u8, i16, u16, u32, i64), mapping automatically to PostgreSQL SMALLINT, INTEGER, or BIGINT. ctx.db is a runtime vtable interface (korent.Db) with built-in PostgreSQL PgDriver and Dialect (.postgres, .sqlite, .mysql) placeholder rewriting so custom SQLite, MySQL, or mock test drivers plug in directly.'
+					'Declare composite, partial (.where = "deleted_at IS NULL"), or functional/expression (.expressions = &.{ "tenant_id", "LOWER(name)" }) indexes directly on a model struct with pub const indexes = &[_]korent.Index{ ... }. Column names are verified at compile time (@hasField), index names auto-generate when omitted (idx_<table>_<cols> or uq_<table>_<cols>), and Schema.sync / autoMigration create them automatically.',
+					'Query(T) also supports bulk operations: count(where, args), updateWhere(patch, where, args) (with automatic $N placeholder shifting), and deleteWhere(where, args), while Model(T).upsert(db, item, &.{ .tenant_id, .key }) generates ON CONFLICT ... DO UPDATE SET ... RETURNING.'
 				],
 				code: [
 					{
@@ -735,7 +735,9 @@ if (form.file("avatar")) |f| {
 
 // Presigned PUT/GET URLs for direct browser-to-S3/R2/MinIO uploads (up to 7 days):
 const upload_url = try store.presignPut(ctx.arena, "uploads/u1/video.mp4", 300);
-const download_url = try store.presignGet(ctx.arena, "uploads/u1/video.mp4", 300);`
+const strict_put = try store.presignPutWithContentType(ctx.arena, "uploads/u1/pic.webp", "image/webp", 300);
+const download_url = try store.presignGet(ctx.arena, "uploads/u1/video.mp4", 300);
+const cdn_url = try store.publicUrl(ctx.arena, "uploads/u1/pic.webp"); // uses S3Config.public_base_url`
 					}
 				]
 			},
@@ -948,7 +950,7 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
 				id: 'testing',
 				heading: 'In-Memory TestClient',
 				paragraphs: [
-					'Test routes, middleware, validation, cookies, query params, and JWT auth inside zig build test with zero TCP sockets.'
+					'Test routes, middleware, validation, cookies, query params, arbitrary .headers / .params, and JWT auth inside zig build test with zero TCP sockets.'
 				],
 				code: [
 					{

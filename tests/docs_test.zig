@@ -195,3 +195,80 @@ test "typed handler return types auto-infer OpenAPI, TypeScript, and HTTP respon
     defer allocator.free(r4.body);
     try std.testing.expectEqual(@as(u16, 404), r4.status);
 }
+
+test "Result(T), Param, Guard on Include, JsonObjectField, and TestClient.headers work together" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Project = struct {
+        id: []const u8,
+        tenant: []const u8,
+        metadata: korent.validation.JsonObjectField,
+    };
+
+    const H = struct {
+        fn checkApiKey(ctx: *korent.Context) !bool {
+            const key = ctx.header("x-api-key") orelse {
+                try ctx.unauthorized("Missing API key");
+                return false;
+            };
+            if (!std.mem.eql(u8, key, "secret-123")) {
+                try ctx.forbidden("Invalid API key");
+                return false;
+            }
+            return true;
+        }
+
+        fn getProject(
+            _: *korent.Context,
+            tenant: korent.Param("tenant_slug", []const u8),
+            id: []const u8,
+        ) !korent.Result(Project) {
+            if (std.mem.eql(u8, id, "missing")) return .notFound("Project not found");
+            return .ok(.{
+                .id = id,
+                .tenant = tenant.value,
+                .metadata = .{ .map = .empty },
+            });
+        }
+    };
+
+    const tenant_group = korent.Guard(H.checkApiKey, korent.Include("/api/v1/tenants/:tenant_slug", korent.Routes(.{
+        korent.Get("/projects/:id", H.getProject),
+    })));
+    const routes = &[_]korent.Route{tenant_group};
+
+    // 1. gen:ts inherits :tenant_slug from Include prefix, emits Result(Project) response & Record<string, unknown>
+    const ts = try korent.tsgen.generateTsClient(allocator, routes, "http://127.0.0.1:8080");
+    defer allocator.free(ts);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "tenant_slug: string;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "id: string;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "metadata: Record<string, unknown>;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ts, "Promise<GetApiV1TenantsByTenantSlugProjectsByIdResponse>") != null);
+
+    // 2. Runtime Guard + arbitrary .headers + multi-.params + Result(T) early .notFound vs .ok
+    var client = korent.TestClient.init(allocator, .{ .io = io });
+    const child_route = tenant_group.include.routes[0];
+
+    const unauth = try client.call(child_route, .{
+        .params = &.{ .{ "tenant_slug", "acme" }, .{ "id", "p1" } },
+    });
+    defer allocator.free(unauth.body);
+    try std.testing.expectEqual(@as(u16, 401), unauth.status);
+
+    const not_found = try client.call(child_route, .{
+        .headers = &.{.{ "x-api-key", "secret-123" }},
+        .params = &.{ .{ "tenant_slug", "acme" }, .{ "id", "missing" } },
+    });
+    defer allocator.free(not_found.body);
+    try std.testing.expectEqual(@as(u16, 404), not_found.status);
+    try std.testing.expect(std.mem.indexOf(u8, not_found.body, "Project not found") != null);
+
+    const ok_res = try client.call(child_route, .{
+        .headers = &.{.{ "x-api-key", "secret-123" }},
+        .params = &.{ .{ "tenant_slug", "acme" }, .{ "id", "p1" } },
+    });
+    defer allocator.free(ok_res.body);
+    try std.testing.expectEqual(@as(u16, 200), ok_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "\"tenant\":\"acme\"") != null);
+}
