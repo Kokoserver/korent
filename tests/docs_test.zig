@@ -290,8 +290,8 @@ test "OpenAPI groups routes into Scalar sidebar tags automatically and via .tagg
             korent.Get("/galleries", H.ok),
         })),
         korent.Include("/api/v1/billing", korent.Routes(.{
-            korent.Get("/invoices", H.ok),
-        })).tagged("Billing & Plans"),
+            korent.Get("/invoices", H.ok).tag("Invoices"),
+        })).tags(&.{ "Billing & Plans", "Finance" }),
     };
 
     const spec = try korent.openapi.buildSpecJson(allocator, .{ .title = "SaaS API" }, routes, false);
@@ -302,4 +302,6 @@ test "OpenAPI groups routes into Scalar sidebar tags automatically and via .tagg
     try std.testing.expect(std.mem.indexOf(u8, spec, "\"Projects\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, spec, "\"Galleries\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, spec, "\"Billing & Plans\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Finance\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, spec, "\"Invoices\"") != null);
 }
