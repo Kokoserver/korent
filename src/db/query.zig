@@ -194,11 +194,112 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
                 .total_pages = total_pages,
             };
         }
+
+        /// Counts rows matching an optional `WHERE` clause + parameterized `args`.
+        pub fn count(self: Self, where_sql: ?[]const u8, args: anytype) !i64 {
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const raw_count_sql = try self.buildCountSql(where_sql);
+            defer self.allocator.free(raw_count_sql);
+
+            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_count_sql);
+            defer if (formatted.owned) self.allocator.free(formatted.sql);
+
+            const params = db_iface.tupleToValues(args);
+            const count_row = try db.queryOne(self.allocator, formatted.sql, &params);
+            return if (count_row) |r| try r.get(i64, 0, self.allocator) else 0;
+        }
+
+        /// Bulk `DELETE FROM <table> WHERE ...` returning the number of deleted rows.
+        pub fn deleteWhere(self: Self, where_sql: []const u8, args: anytype) !usize {
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const raw_sql = try std.fmt.allocPrint(self.allocator, "DELETE FROM " ++ BaseT.table_name ++ " WHERE {s}", .{where_sql});
+            defer self.allocator.free(raw_sql);
+
+            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
+            defer if (formatted.owned) self.allocator.free(formatted.sql);
+
+            const params = db_iface.tupleToValues(args);
+            return try db.exec(formatted.sql, &params);
+        }
+
+        /// Bulk `UPDATE <table> SET ... WHERE ...` with comptime-checked `patch` fields and automatic `$N` placeholder shifting.
+        pub fn updateWhere(self: Self, patch: anytype, where_sql: []const u8, where_args: anytype) !usize {
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const PatchT = @TypeOf(patch);
+            const p_fields = @typeInfo(PatchT).@"struct".fields;
+            if (p_fields.len == 0) @compileError("updateWhere() patch struct cannot be empty");
+
+            const set_clause = comptime blk: {
+                @setEvalBranchQuota(500_000);
+                var s: []const u8 = "";
+                for (p_fields, 0..) |pf, i| {
+                    if (!@hasField(BaseT, pf.name)) {
+                        @compileError("Field '" ++ pf.name ++ "' does not exist on model " ++ @typeName(BaseT));
+                    }
+                    if (i > 0) s = s ++ ", ";
+                    s = s ++ pf.name ++ " = " ++ std.fmt.comptimePrint("${d}", .{i + 1});
+                }
+                break :blk s;
+            };
+
+            // Shift `$1, $2, ...` inside `where_sql` by `p_fields.len` so params align seamlessly.
+            const shifted_where = try shiftPlaceholders(self.allocator, where_sql, p_fields.len);
+            defer self.allocator.free(shifted_where);
+
+            const raw_sql = try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{shifted_where});
+            defer self.allocator.free(raw_sql);
+
+            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
+            defer if (formatted.owned) self.allocator.free(formatted.sql);
+
+            const w_params = db_iface.tupleToValues(where_args);
+            var all_params: [p_fields.len + w_params.len]db_iface.Value = undefined;
+            inline for (p_fields, 0..) |pf, i| {
+                all_params[i] = db_iface.Value.from(@field(patch, pf.name));
+            }
+            for (w_params, 0..) |wp, i| {
+                all_params[p_fields.len + i] = wp;
+            }
+            return try db.exec(formatted.sql, &all_params);
+        }
     };
 }
 
+fn shiftPlaceholders(allocator: std.mem.Allocator, sql: []const u8, offset: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var in_quote = false;
+    var i: usize = 0;
+    while (i < sql.len) {
+        const c = sql[i];
+        if (c == '\'') {
+            in_quote = !in_quote;
+            try out.append(allocator, c);
+            i += 1;
+            continue;
+        }
+        if (!in_quote and c == '$' and i + 1 < sql.len and std.ascii.isDigit(sql[i + 1])) {
+            var j = i + 1;
+            while (j < sql.len and std.ascii.isDigit(sql[j])) : (j += 1) {}
+            const n = std.fmt.parseInt(usize, sql[i + 1 .. j], 10) catch {
+                try out.appendSlice(allocator, sql[i..j]);
+                i = j;
+                continue;
+            };
+            var num_buf: [24]u8 = undefined;
+            const shifted = std.fmt.bufPrint(&num_buf, "${d}", .{n + offset}) catch unreachable;
+            try out.appendSlice(allocator, shifted);
+            i = j;
+            continue;
+        }
+        try out.append(allocator, c);
+        i += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 pub fn Query(comptime T: type) type {
-    @setEvalBranchQuota(10000);
+    @setEvalBranchQuota(500_000);
     return ProjectedQuery(T, model_mod.OmitHidden(T));
 }
 

@@ -20,17 +20,21 @@ pub const OnDelete = enum {
     }
 };
 
-/// Declarative composite/group index definition for model structs:
+/// Declarative composite/group, partial, or functional index definition for model structs:
 /// ```zig
 /// pub const indexes = &[_]korent.models.Index{
-///     .{ .columns = &.{ "user_id", "slug" }, .unique = true },
-///     .{ .name = "idx_posts_status_created", .columns = &.{ "status", "created_at" } },
+///     .{ .columns = &.{ "user_id", "slug" }, .unique = true, .where = "deleted_at IS NULL" },
+///     .{ .name = "uq_tenants_lower_name", .expressions = &.{ "tenant_id", "LOWER(name)" }, .unique = true },
 /// };
 /// ```
 pub const Index = struct {
-    columns: []const []const u8,
+    columns: []const []const u8 = &.{},
+    /// Optional raw index expressions (e.g. `&.{ "tenant_id", "LOWER(name)" }`) for functional indexes.
+    expressions: []const []const u8 = &.{},
     name: ?[]const u8 = null,
     unique: bool = false,
+    /// Optional SQL predicate for partial indexes (e.g. `"deleted_at IS NULL"`).
+    where: ?[]const u8 = null,
 };
 
 // ============================================================================
@@ -346,6 +350,7 @@ fn columnConstraintSuffix(
 /// Supports Django-style `korent.db.*Field`, `korent.validation.*Field`, `Uuid`, and plain Zig types (`?T` = nullable).
 pub fn createTableSql(comptime T: type) []const u8 {
     return comptime blk: {
+        @setEvalBranchQuota(500_000);
         const fields = @typeInfo(T).@"struct".fields;
         var sql: []const u8 = "CREATE TABLE IF NOT EXISTS " ++ T.table_name ++ " (\n";
         var fk_clauses: []const u8 = "";
@@ -652,8 +657,8 @@ pub const Schema = struct {
 
         if (@hasDecl(ModelT, "indexes")) {
             inline for (ModelT.indexes) |idx| {
-                if (idx.columns.len == 0) {
-                    @compileError("Model " ++ @typeName(ModelT) ++ " has an index with zero columns");
+                if (idx.columns.len == 0 and idx.expressions.len == 0) {
+                    @compileError("Model " ++ @typeName(ModelT) ++ " has an index with neither columns nor expressions");
                 }
                 inline for (idx.columns) |col| {
                     if (!@hasField(ModelT, col)) {
@@ -662,11 +667,14 @@ pub const Schema = struct {
                 }
                 const auto_name = comptime blk: {
                     if (idx.name) |n| break :blk n;
+                    if (idx.columns.len == 0) {
+                        @compileError("Functional/expression index on " ++ @typeName(ModelT) ++ " requires an explicit .name");
+                    }
                     var nm: []const u8 = (if (idx.unique) "uq_" else "idx_") ++ ModelT.table_name;
                     for (idx.columns) |col| nm = nm ++ "_" ++ col;
                     break :blk nm;
                 };
-                try self.createIndex(ModelT.table_name, auto_name, idx.columns, idx.unique);
+                try self.createIndexEx(ModelT.table_name, auto_name, idx.columns, idx.expressions, idx.unique, idx.where);
             }
         }
     }
@@ -714,6 +722,49 @@ pub const Schema = struct {
         const sql = try Blueprint.buildIndexSql(self.allocator, table_name, index_name, columns, unique_idx);
         defer self.allocator.free(sql);
         _ = try self.db.exec(sql, &.{});
+    }
+
+    /// Creates a composite, functional/expression, or partial (`WHERE ...`) index on `table_name`.
+    pub fn createIndexEx(
+        self: *Schema,
+        table_name: []const u8,
+        index_name: []const u8,
+        columns: []const []const u8,
+        expressions: []const []const u8,
+        unique_idx: bool,
+        where_clause: ?[]const u8,
+    ) !void {
+        try Blueprint.validateIdentifier(table_name);
+        try Blueprint.validateIdentifier(index_name);
+        if (columns.len == 0 and expressions.len == 0) return error.InvalidSqlIdentifier;
+
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(self.allocator);
+        try buf.appendSlice(self.allocator, if (unique_idx) "CREATE UNIQUE INDEX IF NOT EXISTS " else "CREATE INDEX IF NOT EXISTS ");
+        try buf.appendSlice(self.allocator, index_name);
+        try buf.appendSlice(self.allocator, " ON ");
+        try buf.appendSlice(self.allocator, table_name);
+        try buf.appendSlice(self.allocator, " (");
+
+        var item_idx: usize = 0;
+        for (columns) |col| {
+            try Blueprint.validateIdentifier(col);
+            if (item_idx > 0) try buf.appendSlice(self.allocator, ", ");
+            try buf.appendSlice(self.allocator, col);
+            item_idx += 1;
+        }
+        for (expressions) |expr| {
+            if (item_idx > 0) try buf.appendSlice(self.allocator, ", ");
+            try buf.appendSlice(self.allocator, expr);
+            item_idx += 1;
+        }
+        try buf.append(self.allocator, ')');
+        if (where_clause) |w| {
+            try buf.appendSlice(self.allocator, " WHERE ");
+            try buf.appendSlice(self.allocator, w);
+        }
+        try buf.append(self.allocator, ';');
+        _ = try self.db.exec(buf.items, &.{});
     }
 
     /// Drops an index if it exists.

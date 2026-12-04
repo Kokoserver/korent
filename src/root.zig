@@ -41,6 +41,8 @@ pub const NoContent = router.NoContent;
 pub const StatusResponse = router.StatusResponse;
 pub const Created = router.Created;
 pub const Json = router.Json;
+pub const Result = router.Result;
+pub const Param = router.Param;
 pub const Body = router.Body;
 pub const QueryParams = router.QueryParams;
 pub const AuthUser = router.AuthUser;
@@ -76,6 +78,7 @@ pub const validation = @import("validation/fields.zig");
 /// Authentication (HS256 JWT and Argon2id password hashing) and OpenAPI docs.
 pub const jwt = @import("auth/jwt.zig");
 pub const password = @import("auth/password.zig");
+pub const oauth2 = @import("auth/oauth2.zig");
 pub const openapi = @import("docs/openapi.zig");
 pub const tsgen = @import("docs/tsgen.zig");
 pub const valibot = @import("docs/valibot.zig");

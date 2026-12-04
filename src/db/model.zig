@@ -11,6 +11,7 @@ const BaseModel = Model;
 
 /// Creates a projected struct type containing all fields of `T` EXCEPT those listed in `excluded`.
 pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
+    @setEvalBranchQuota(500_000);
     const all_fields = @typeInfo(T).@"struct".fields;
     const keep_count = comptime blk: {
         var n: usize = 0;
@@ -571,7 +572,7 @@ pub fn ModelRegistry(comptime Models: anytype) type {
 }
 
 pub fn Model(comptime T: type) type {
-    @setEvalBranchQuota(10000);
+    @setEvalBranchQuota(500_000);
     const fields = @typeInfo(T).@"struct".fields;
     const DefaultOutT = OmitHidden(T);
     const default_fields = @typeInfo(DefaultOutT).@"struct".fields;
@@ -680,6 +681,58 @@ pub fn Model(comptime T: type) type {
                 params[i] = Value.from(@field(item, f.name));
             }
             const q = db_iface.sqlForDialect(insert_sql, db.dialect);
+            const row = (try db.queryOne(allocator, q, &params)) orelse return error.InsertFailed;
+            return try hydrate(row, allocator);
+        }
+
+        /// Generates `INSERT INTO ... ON CONFLICT (<conflict_cols>) DO UPDATE SET ... RETURNING ...` at comptime.
+        pub fn upsertSql(comptime conflict_cols: []const std.meta.FieldEnum(T)) []const u8 {
+            return comptime blk: {
+                @setEvalBranchQuota(500_000);
+                if (conflict_cols.len == 0) @compileError("upsert() requires at least one conflict column");
+
+                var conflict_list: []const u8 = "";
+                for (conflict_cols, 0..) |cc, i| {
+                    if (i > 0) conflict_list = conflict_list ++ ", ";
+                    conflict_list = conflict_list ++ @tagName(cc);
+                }
+
+                var update_set: []const u8 = "";
+                var set_count: usize = 0;
+                for (fields) |f| {
+                    var is_conflict = false;
+                    for (conflict_cols) |cc| {
+                        if (std.mem.eql(u8, f.name, @tagName(cc))) {
+                            is_conflict = true;
+                            break;
+                        }
+                    }
+                    if (!is_conflict) {
+                        if (set_count > 0) update_set = update_set ++ ", ";
+                        update_set = update_set ++ f.name ++ " = EXCLUDED." ++ f.name;
+                        set_count += 1;
+                    }
+                }
+
+                const action = if (set_count > 0) "DO UPDATE SET " ++ update_set else "DO NOTHING";
+                break :blk "INSERT INTO " ++ T.table_name ++ " (" ++ cols ++ ") VALUES (" ++ placeholders ++ ") ON CONFLICT (" ++ conflict_list ++ ") " ++ action ++ " RETURNING " ++ cols;
+            };
+        }
+
+        /// INSERT or UPDATE on conflict using the request-bound allocator.
+        pub fn upsert(source: anytype, item: anytype, comptime conflict_cols: []const std.meta.FieldEnum(T)) !T {
+            const request_db = try db_iface.resolveRequestDatabase(source);
+            return upsertWithAllocator(request_db.database, request_db.allocator, item, conflict_cols);
+        }
+
+        /// INSERT or UPDATE on conflict with an explicit allocator.
+        pub fn upsertWithAllocator(source: anytype, allocator: std.mem.Allocator, item: anytype, comptime conflict_cols: []const std.meta.FieldEnum(T)) !T {
+            const db = try db_iface.resolveDatabase(source);
+            var params: [fields.len]Value = undefined;
+            inline for (fields, 0..) |f, i| {
+                params[i] = Value.from(@field(item, f.name));
+            }
+            const q = db_iface.sqlForDialect(comptime upsertSql(conflict_cols), db.dialect);
             const row = (try db.queryOne(allocator, q, &params)) orelse return error.InsertFailed;
             return try hydrate(row, allocator);
         }

@@ -28,6 +28,20 @@ pub const S3Backend = struct {
         allocator.free(body);
     }
 
+    /// Builds a public asset URL using `cfg.public_base_url` (CDN/R2 custom domain) when set,
+    /// falling back to `{endpoint}/{bucket}/{key}`.
+    pub fn publicUrl(self: S3Backend, allocator: std.mem.Allocator, key: []const u8) ![]u8 {
+        const clean_key = std.mem.trimStart(u8, key, "/");
+        const encoded_key = try uriEncode(allocator, clean_key, false);
+        defer allocator.free(encoded_key);
+        if (self.cfg.public_base_url) |base| {
+            const clean_base = std.mem.trimEnd(u8, base, "/");
+            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ clean_base, encoded_key });
+        }
+        const clean_endpoint = std.mem.trimEnd(u8, self.cfg.endpoint, "/");
+        return std.fmt.allocPrint(allocator, "{s}/{s}/{s}", .{ clean_endpoint, self.cfg.bucket, encoded_key });
+    }
+
     /// Generates an AWS SigV4 presigned `GET` URL for temporary private file downloads.
     pub fn presignGet(self: S3Backend, allocator: std.mem.Allocator, key: []const u8, expires_seconds: u32) ![]u8 {
         const now: u64 = @intCast(std.Io.Clock.real.now(self.io).toSeconds());
@@ -40,6 +54,18 @@ pub const S3Backend = struct {
         return presignUrlAt(allocator, self.cfg, .PUT, key, expires_seconds, now);
     }
 
+    /// Generates an AWS SigV4 presigned `PUT` URL that strictly enforces `content_type` in `X-Amz-SignedHeaders`.
+    pub fn presignPutWithContentType(
+        self: S3Backend,
+        allocator: std.mem.Allocator,
+        key: []const u8,
+        content_type: []const u8,
+        expires_seconds: u32,
+    ) ![]u8 {
+        const now: u64 = @intCast(std.Io.Clock.real.now(self.io).toSeconds());
+        return presignUrlWithContentTypeAt(allocator, self.cfg, .PUT, key, content_type, expires_seconds, now);
+    }
+
     /// Generates an AWS SigV4 query-string presigned URL at an explicit Unix timestamp `epoch_secs`.
     /// Works with AWS S3, Cloudflare R2, MinIO, Contabo, and other S3-compatible providers.
     pub fn presignUrlAt(
@@ -47,6 +73,18 @@ pub const S3Backend = struct {
         cfg: S3Config,
         method: std.http.Method,
         key: []const u8,
+        expires_seconds: u32,
+        epoch_secs: u64,
+    ) ![]u8 {
+        return presignUrlWithContentTypeAt(allocator, cfg, method, key, null, expires_seconds, epoch_secs);
+    }
+
+    pub fn presignUrlWithContentTypeAt(
+        allocator: std.mem.Allocator,
+        cfg: S3Config,
+        method: std.http.Method,
+        key: []const u8,
+        content_type: ?[]const u8,
         expires_seconds: u32,
         epoch_secs: u64,
     ) ![]u8 {
@@ -91,17 +129,26 @@ pub const S3Backend = struct {
         const encoded_credential = try uriEncode(allocator, raw_credential, true);
         defer allocator.free(encoded_credential);
 
+        const signed_headers = if (content_type != null) "content-type;host" else "host";
+        const encoded_signed_headers = if (content_type != null) "content-type%3Bhost" else "host";
+
         const canonical_query = try std.fmt.allocPrint(
             allocator,
-            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={s}&X-Amz-Date={s}&X-Amz-Expires={d}&X-Amz-SignedHeaders=host",
-            .{ encoded_credential, amz_date, expires_seconds },
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={s}&X-Amz-Date={s}&X-Amz-Expires={d}&X-Amz-SignedHeaders={s}",
+            .{ encoded_credential, amz_date, expires_seconds, encoded_signed_headers },
         );
         defer allocator.free(canonical_query);
 
+        const canonical_headers = if (content_type) |ct|
+            try std.fmt.allocPrint(allocator, "content-type:{s}\nhost:{s}\n", .{ ct, host_header })
+        else
+            try std.fmt.allocPrint(allocator, "host:{s}\n", .{host_header});
+        defer allocator.free(canonical_headers);
+
         const canonical_req = try std.fmt.allocPrint(
             allocator,
-            "{s}\n{s}\n{s}\nhost:{s}\n\nhost\nUNSIGNED-PAYLOAD",
-            .{ @tagName(method), canonical_uri, canonical_query, host_header },
+            "{s}\n{s}\n{s}\n{s}\n{s}\nUNSIGNED-PAYLOAD",
+            .{ @tagName(method), canonical_uri, canonical_query, canonical_headers, signed_headers },
         );
         defer allocator.free(canonical_req);
 

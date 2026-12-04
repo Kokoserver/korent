@@ -469,6 +469,7 @@ pub const ObjectOpts = struct {
 pub fn ObjectField(comptime opts: ObjectOpts) type {
     return struct {
         pub const is_validated_field = true;
+        pub const ValueType = std.json.ObjectMap;
         pub const openapi_type: []const u8 = "object";
         pub const openapi_format: ?[]const u8 = null;
 
@@ -516,6 +517,9 @@ pub fn ObjectField(comptime opts: ObjectOpts) type {
         }
     };
 }
+
+/// Shorthand for an unrestricted validated JSON object (`Record<string, unknown>` in `gen:ts`).
+pub const JsonObjectField = ObjectField(.{});
 
 // ============================================================================
 // Recursive Struct Validator (supports nested structs, optionals, slices, arrays, & custom validate)

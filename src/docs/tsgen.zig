@@ -263,16 +263,41 @@ fn collectRoutes(
     for (routes) |route| {
         switch (route) {
             .path => |p| {
-                // Skip wildcard static/SPA routes and non-HTTP (e.g. WebSocket) routes with untyped :param segments
+                // Skip wildcard static/SPA routes
                 if (std.mem.indexOfScalar(u8, p.pattern, '*') != null) continue;
-                if (std.mem.indexOfScalar(u8, p.pattern, ':') != null and p.meta.params.len == 0) continue;
                 const full = try std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, p.pattern });
+                // Skip WebSocket routes (`/ws/...` with untyped :room and no response/body)
+                if (std.mem.startsWith(u8, full, "/ws/") and p.meta.params.len == 0 and p.meta.response == null) continue;
+
                 const type_prefix = try makeTypePrefix(arena, p.method, full);
                 const op_name = try toCamelCase(arena, type_prefix);
+
+                // Merge any `:param` segments from Include(...) prefixes with handler meta.params
+                var merged_params: std.ArrayList(router_mod.ParamMeta) = .empty;
+                var seg_it = std.mem.splitScalar(u8, full, '/');
+                while (seg_it.next()) |seg| {
+                    if (seg.len > 1 and seg[0] == ':') {
+                        const pname = seg[1..];
+                        var found: ?router_mod.ParamMeta = null;
+                        for (p.meta.params) |mp| {
+                            if (std.mem.eql(u8, mp.name, pname)) {
+                                found = mp;
+                                break;
+                            }
+                        }
+                        try merged_params.append(arena, found orelse .{
+                            .name = pname,
+                            .schema_type = "string",
+                        });
+                    }
+                }
+                var merged_meta = p.meta;
+                merged_meta.params = try merged_params.toOwnedSlice(arena);
+
                 try out.append(arena, .{
                     .method = p.method,
                     .full_path = full,
-                    .meta = p.meta,
+                    .meta = merged_meta,
                     .op_name = op_name,
                     .type_prefix = type_prefix,
                 });

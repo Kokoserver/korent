@@ -71,4 +71,21 @@ test "S3Backend presignUrlAt generates valid SigV4 presigned PUT and GET URLs" {
     // Invalid expiry bounds (0 or > 7 days) must fail
     try std.testing.expectError(error.InvalidExpires, korent.S3Backend.presignUrlAt(allocator, cfg, .PUT, "a.png", 0, 1_700_000_000));
     try std.testing.expectError(error.InvalidExpires, korent.S3Backend.presignUrlAt(allocator, cfg, .PUT, "a.png", 604_801, 1_700_000_000));
+
+    // Content-Type signed presignPut + public_base_url CDN helper
+    const ct_url = try korent.S3Backend.presignUrlWithContentTypeAt(allocator, cfg, .PUT, "avatars/u1.webp", "image/webp", 300, 1_700_000_000);
+    defer allocator.free(ct_url);
+    try std.testing.expect(std.mem.indexOf(u8, ct_url, "X-Amz-SignedHeaders=content-type%3Bhost") != null);
+
+    const cdn_backend = korent.S3Backend.init(std.testing.io, .{
+        .bucket = "uploads",
+        .region = "auto",
+        .endpoint = "https://r2.example.com",
+        .access_key = "k",
+        .secret_key = "s",
+        .public_base_url = "https://cdn.example.com/",
+    });
+    const pub_url = try cdn_backend.publicUrl(allocator, "/avatars/my file.webp");
+    defer allocator.free(pub_url);
+    try std.testing.expectEqualStrings("https://cdn.example.com/avatars/my%20file.webp", pub_url);
 }
