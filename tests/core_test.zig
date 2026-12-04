@@ -501,3 +501,121 @@ test "Database and Redis parse postgres:// and redis:// connection URLs" {
     try std.testing.expectEqual(@as(u16, 6380), redis_cfg.port);
     try std.testing.expectEqualStrings("upstash_secret", redis_cfg.password.?);
 }
+
+test "korent.http URL building, form encoding, basic auth, and JSON response parsing" {
+    const alloc = std.testing.allocator;
+
+    const url_one = try korent.http.buildUrl(alloc, "https://api.paystack.co/", "/transaction/initialize", &.{
+        .{ .name = "ref", .value = "abc 123" },
+        .{ .name = "currency", .value = "NGN" },
+    });
+    defer alloc.free(url_one);
+    try std.testing.expectEqualStrings("https://api.paystack.co/transaction/initialize?ref=abc%20123&currency=NGN", url_one);
+
+    const url_two = try korent.http.buildUrl(alloc, "https://api.example.com", "https://other.io/v1?a=1", &.{
+        .{ .name = "b", .value = "2" },
+    });
+    defer alloc.free(url_two);
+    try std.testing.expectEqualStrings("https://other.io/v1?a=1&b=2", url_two);
+
+    const form = try korent.http.encodeForm(alloc, &.{
+        .{ .name = "grant_type", .value = "authorization_code" },
+        .{ .name = "redirect_uri", .value = "https://app.io/cb?x=1" },
+    });
+    defer alloc.free(form);
+    try std.testing.expectEqualStrings("grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.io%2Fcb%3Fx%3D1", form);
+
+    const basic = try korent.http.formatBasicAuth(alloc, "user", "pass");
+    defer alloc.free(basic);
+    try std.testing.expectEqualStrings("Basic dXNlcjpwYXNz", basic);
+
+    var res = korent.http.Response{
+        .status = 201,
+        .body = try alloc.dupe(u8, "{\"id\":42,\"status\":\"ok\",\"extra\":true}"),
+        .allocator = alloc,
+    };
+    defer res.deinit();
+    try std.testing.expect(res.isOk());
+
+    const Parsed = struct { id: i64, status: []const u8 };
+    const managed = try res.jsonManaged(Parsed, alloc);
+    defer managed.deinit();
+    try std.testing.expectEqual(@as(i64, 42), managed.value.id);
+    try std.testing.expectEqualStrings("ok", managed.value.status);
+}
+
+test "korent.http.Client performs real loopback POST JSON request with Bearer auth" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var srv = try addr.listen(io, .{ .reuse_address = true });
+    defer srv.deinit(io);
+    const port = srv.socket.address.getPort();
+
+    const ServerCtx = struct {
+        srv: *std.Io.net.Server,
+        io: std.Io,
+        saw_bearer: bool = false,
+        saw_body: bool = false,
+
+        fn run(c: *@This()) void {
+            var stream = c.srv.accept(c.io) catch return;
+            defer stream.close(c.io);
+
+            var read_buf: [2048]u8 = undefined;
+            var reader = stream.reader(c.io, &read_buf);
+            var content_len: usize = 0;
+            while (true) {
+                const line = reader.interface.takeDelimiter('\n') catch break orelse break;
+                const trimmed = std.mem.trimEnd(u8, line, "\r");
+                if (trimmed.len == 0) break;
+                if (std.mem.indexOf(u8, trimmed, "Bearer secret_tok") != null) c.saw_bearer = true;
+                if (std.ascii.startsWithIgnoreCase(trimmed, "content-length:")) {
+                    const val = std.mem.trim(u8, trimmed["content-length:".len..], " \t");
+                    content_len = std.fmt.parseInt(usize, val, 10) catch 0;
+                }
+            }
+            if (content_len > 0 and content_len <= 1024) {
+                var body_buf: [1024]u8 = undefined;
+                reader.interface.readSliceAll(body_buf[0..content_len]) catch {};
+                if (std.mem.indexOf(u8, body_buf[0..content_len], "\"amount\":500") != null) c.saw_body = true;
+            }
+
+            const resp =
+                "HTTP/1.1 201 Created\r\n" ++
+                "Content-Type: application/json\r\n" ++
+                "Content-Length: 23\r\n" ++
+                "Connection: close\r\n\r\n" ++
+                "{\"ok\":true,\"ref\":\"r_1\"}";
+            var write_buf: [256]u8 = undefined;
+            var writer = stream.writer(c.io, &write_buf);
+            writer.interface.writeAll(resp) catch {};
+            writer.interface.flush() catch {};
+        }
+    };
+    var sctx = ServerCtx{ .srv = &srv, .io = io };
+    var future = try io.concurrent(ServerCtx.run, .{&sctx});
+
+    const base = try std.fmt.allocPrint(alloc, "http://127.0.0.1:{d}", .{port});
+    defer alloc.free(base);
+
+    const client = korent.http.Client.init(io, alloc)
+        .withBaseUrl(base)
+        .withBearer("secret_tok");
+
+    var res = try client.postJson("/charges", .{ .amount = 500 }, .{});
+    defer res.deinit();
+    future.await(io);
+
+    try std.testing.expectEqual(@as(u16, 201), res.status);
+    try std.testing.expect(res.isOk());
+    try std.testing.expect(sctx.saw_bearer);
+    try std.testing.expect(sctx.saw_body);
+
+    const ChargeRes = struct { ok: bool, ref: []const u8 };
+    const parsed = try res.jsonManaged(ChargeRes, alloc);
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value.ok);
+    try std.testing.expectEqualStrings("r_1", parsed.value.ref);
+}

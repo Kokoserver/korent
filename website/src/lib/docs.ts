@@ -369,6 +369,55 @@ const app = korent.Korent(.{
 					}
 				],
 				note: 'Behind a reverse proxy, all users may share the proxy IP bucket. Korent currently ignores X-Forwarded-For intentionally because clients can spoof it.'
+			},
+			{
+				id: 'http-client',
+				heading: 'Outbound HTTP Client (korent.http & ctx.http())',
+				paragraphs: [
+					'Call external REST APIs (Paystack, Stripe, Resend, OpenAI, webhooks, OAuth providers) without std.http.Client boilerplate. Inside any handler, ctx.http() returns an arena-backed korent.http.Client.',
+					'Chain .withBaseUrl(...), .withBearer(...), and .withHeaders(...) to build reusable API clients, or use one-shot korent.http.get / post / postJson / putJson / patchJson / delete helpers in background workers.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Calling an external JSON API inside a handler',
+						code: `const PaystackRes = struct {
+    status: bool,
+    message: []const u8,
+};
+
+fn initCheckout(ctx: *korent.Context) !korent.Result(PaystackRes) {
+    const res = try ctx.http()
+        .withBaseUrl("https://api.paystack.co")
+        .withBearer(paystack_secret)
+        .postJson("/transaction/initialize", .{
+            .email = "ada@example.com",
+            .amount = 500000,
+        }, .{
+            .query = &.{.{ .name = "currency", .value = "NGN" }},
+        });
+
+    if (!res.isOk()) return .badRequest("Payment provider rejected request");
+    return .ok(try res.json(PaystackRes, ctx.arena));
+}`
+					},
+					{
+						lang: 'zig',
+						title: 'One-shot requests & form-urlencoded bodies (workers / scripts)',
+						code: `var res = try korent.http.post(io, allocator, "https://api.example.com/oauth/token", .{
+    .basic_auth = .{ .username = client_id, .password = client_secret },
+    .form = &.{
+        .{ .name = "grant_type", .value = "client_credentials" },
+    },
+});
+defer res.deinit();
+
+if (res.isOk()) {
+    const parsed = try res.jsonManaged(TokenPayload, allocator);
+    defer parsed.deinit();
+}`
+					}
+				]
 			}
 		]
 	},

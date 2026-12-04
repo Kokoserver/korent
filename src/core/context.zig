@@ -17,6 +17,7 @@ const ws = @import("../realtime/websocket.zig");
 const sse_mod = @import("../realtime/sse.zig");
 const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
+const http_client = @import("http_client.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -64,6 +65,12 @@ pub const Context = struct {
     /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
         return Dict.init(self.arena);
+    }
+
+    /// Creates an arena-backed outbound HTTP client (`korent.http.Client`) for calling external APIs
+    /// (Paystack, Stripe, Resend, OpenAI, webhooks, etc.).
+    pub fn http(self: *Context) http_client.Client {
+        return http_client.Client.init(self.io, self.arena);
     }
 
     /// Attaches a typed user struct (`context.user`) to the current request (allocated in `ctx.arena`).
