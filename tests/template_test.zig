@@ -1,0 +1,200 @@
+const std = @import("std");
+const korent = @import("korent");
+const tmpl = korent.template;
+
+test "template.render preserves full memori compatibility (variables, fallbacks, filters, conditionals)" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\Hello {{ full_name }}!
+        \\{% if days_until is not none %}
+        \\{% if days_until == 0 %}Today{% elif days_until == 1 %}Tomorrow{% else %}In {{ days_until }} days{% endif %}
+        \\{% endif %}
+        \\{% if message %}<p>{{ message }}</p>{% endif %}
+        \\{{ (inviter_name or 'A team member') | title }}
+        \\{{ subject | urlencode }}
+    ;
+    const output = try tmpl.render(allocator, source, .{
+        .full_name = "Ada & Co",
+        .days_until = @as(?i64, 3),
+        .message = @as(?[]const u8, null),
+        .inviter_name = @as(?[]const u8, "ada lovelace"),
+        .subject = "Re: a & b",
+    });
+    defer allocator.free(output);
+
+    try std.testing.expect(std.mem.indexOf(u8, output, "Hello Ada &amp; Co!") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "In 3 days") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "<p>") == null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "Ada Lovelace") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output, "Re%3A%20a%20%26%20b") != null);
+}
+
+test "template supports loops, loop metadata, empty else, nested structs, and indexing" {
+    const allocator = std.testing.allocator;
+    const Item = struct { name: []const u8, qty: i64 };
+    const source =
+        \\{%- for item in items -%}
+        \\{{ loop.index }}:{{ item.name }}({{ item.qty }}){% if not loop.last %}, {% endif %}
+        \\{%- else -%}
+        \\empty
+        \\{%- endfor -%}
+        \\ | last={{ items[-1].name }} | nums={% for n in range(1, 4) %}{{ n }}{% endfor %}
+    ;
+    const items = [_]Item{
+        .{ .name = "Album", .qty = 2 },
+        .{ .name = "Print", .qty = 5 },
+    };
+    const out = try tmpl.render(allocator, source, .{ .items = items[0..] });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("1:Album(2), 2:Print(5)| last=Print | nums=123", out);
+
+    const empty_items: []const Item = &.{};
+    const empty_out = try tmpl.render(allocator, "{% for x in items %}{{ x }}{% else %}Nothing yet{% endfor %}", .{ .items = empty_items });
+    defer allocator.free(empty_out);
+    try std.testing.expectEqualStrings("Nothing yet", empty_out);
+}
+
+test "template supports filters with args, safe HTML, expressions, set, with, comments, and raw" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\{# ignored comment #}
+        \\{%- set greeting = "hello " ~ name -%}
+        \\{{ greeting | title }} | {{ missing | default('fallback') }} | {{ tags | join(', ') }}
+        \\ | {{ "  hi  " | trim | upper }} | {{ "foo bar" | replace("bar", "baz") }}
+        \\ | {{ "abcdefghij" | truncate(7) }} | {{ raw_html | safe }}
+        \\ | {{ 'even' if count is even else 'odd' }} | {{ 'zig' in tags }}
+        \\ | {% with x = 2 + 3 * 4 %}{{ x }}{% endwith %}
+        \\ | {% raw %}{{ literal }}{% endraw %}
+    ;
+    const tags = [_][]const u8{ "zig", "korent" };
+    const out = try tmpl.render(allocator, source, .{
+        .name = "ada",
+        .missing = @as(?[]const u8, null),
+        .tags = tags[0..],
+        .raw_html = "<b>bold</b>",
+        .count = @as(i64, 4),
+    });
+    defer allocator.free(out);
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "Hello Ada") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "fallback") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "zig, korent") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "HI") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "foo baz") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "abcd...") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<b>bold</b>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "even") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "14") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "{{ literal }}") != null);
+}
+
+test "template Engine supports multi-level extends, blocks, and super()" {
+    const allocator = std.testing.allocator;
+    var engine = try tmpl.Engine.initEmbedded(allocator, &.{
+        .{
+            .name = "base.html",
+            .source = "<html><head><title>{% block title %}Base{% endblock %}</title></head><body>{% block body %}Default{% endblock %}</body></html>",
+        },
+        .{
+            .name = "section.html",
+            .source = "{% extends 'base.html' %}{% block title %}{{ super() }} - Section{% endblock %}",
+        },
+        .{
+            .name = "page.html",
+            .source = "{% extends 'section.html' %}{% block title %}{{ super() }} - {{ page_name }}{% endblock %}{% block body %}<h1>{{ page_name }}</h1>{% endblock %}",
+        },
+    });
+    defer engine.deinit();
+
+    const out = try engine.render("page.html", .{ .page_name = "Dashboard" });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings(
+        "<html><head><title>Base - Section - Dashboard</title></head><body><h1>Dashboard</h1></body></html>",
+        out,
+    );
+}
+
+test "template Engine supports include (with, only, ignore missing), macros, imports, and call/caller components" {
+    const allocator = std.testing.allocator;
+    var engine = try tmpl.Engine.initEmbedded(allocator, &.{
+        .{
+            .name = "components/ui.html",
+            .source =
+                \\{% macro button(label, href="#", variant="primary") -%}
+                \\<a href="{{ href }}" class="btn-{{ variant }}">{{ label }}</a>
+                \\{%- endmacro %}
+                \\{% macro card(title) -%}
+                \\<section class="card"><h2>{{ title }}</h2><div>{{ caller() }}</div></section>
+                \\{%- endmacro %}
+            ,
+        },
+        .{
+            .name = "partials/badge.html",
+            .source = "<span class=\"badge\">{{ label }}{% if secret %}-LEAK{% endif %}</span>",
+        },
+        .{
+            .name = "emails/invite.html",
+            .source =
+                \\{%- import "components/ui.html" as ui -%}
+                \\{%- from "components/ui.html" import button as cta -%}
+                \\{%- call ui.card("Invite for " ~ tenant) -%}
+                \\  <p>Hello {{ user }}!</p>
+                \\  {{ cta("Accept", href=invite_url, variant="dark") }}
+                \\  {% include "partials/badge.html" with { label: "Pro" } only %}
+                \\  {% include "partials/optional.html" ignore missing %}
+                \\{%- endcall -%}
+            ,
+        },
+    });
+    defer engine.deinit();
+
+    const out = try engine.render("emails/invite.html", .{
+        .tenant = "Tichly",
+        .user = "Ada <Admin>",
+        .invite_url = "https://tichly.app/join/123",
+        .secret = "should-not-leak",
+    });
+    defer allocator.free(out);
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "<section class=\"card\"><h2>Invite for Tichly</h2>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<p>Hello Ada &lt;Admin&gt;!</p>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<a href=\"https://tichly.app/join/123\" class=\"btn-dark\">Accept</a>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<span class=\"badge\">Pro</span>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "LEAK") == null);
+}
+
+test "template Engine filesystem loader rejects path traversal and integrates with ctx.render" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const dir = ".zig-cache/korent_templates_test";
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/hello.html",
+        .data = "<h1>Hello {{ name }}</h1>",
+    });
+
+    var engine = tmpl.Engine.initDir(io, allocator, dir);
+    defer engine.deinit();
+
+    try std.testing.expectError(error.InvalidTemplateName, engine.render("../secret.html", .{}));
+    try std.testing.expectError(error.InvalidTemplateName, engine.render("/etc/passwd", .{}));
+
+    const H = struct {
+        fn page(ctx: *korent.Context) !void {
+            try ctx.render("hello.html", .{ .name = "Korent" });
+        }
+    };
+    var client = korent.TestClient.init(allocator, .{
+        .io = io,
+        .templates = &engine,
+    });
+    const res = try client.call(korent.Get("/hello", H.page), .{});
+    defer allocator.free(res.body);
+
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expectEqualStrings("<h1>Hello Korent</h1>", res.body);
+}

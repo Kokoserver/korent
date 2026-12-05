@@ -18,6 +18,7 @@ const sse_mod = @import("../realtime/sse.zig");
 const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
 const http_client = @import("http_client.zig");
+const template_mod = @import("../template/engine.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -61,6 +62,7 @@ pub const Context = struct {
     jobs: ?JobQueue = null,
     hub: ?*ws.Hub = null,
     livekit: ?config.LiveKitConfig = null,
+    templates: ?*const template_mod.Engine = null,
 
     /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
@@ -366,6 +368,37 @@ pub const Context = struct {
         self.res.header("Content-Type", "text/event-stream");
         self.res.header("Cache-Control", "no-cache");
         self.res.body = stream.bytes();
+    }
+
+    /// Sends a `200 OK` HTML response (`text/html; charset=utf-8`).
+    pub fn html(self: *Context, body: []const u8) void {
+        self.htmlStatus(200, body);
+    }
+
+    /// Sends an HTML response with an explicit HTTP status `code`.
+    pub fn htmlStatus(self: *Context, code: u16, body: []const u8) void {
+        self.res.status = code;
+        self.res.content_type = .HTML;
+        self.res.body = body;
+    }
+
+    /// Renders a named Jinja2 template configured via `Config.templates` into a `ctx.arena` string.
+    /// Useful for generating HTML emails or fragments inside handlers.
+    pub fn renderToString(self: *Context, name: []const u8, data: anytype) ![]u8 {
+        const eng = self.templates orelse return error.TemplatesNotConfigured;
+        return eng.renderWithAllocator(self.arena, name, data);
+    }
+
+    /// Renders a named Jinja2 template and sends it as a `200 OK` HTML response.
+    pub fn render(self: *Context, name: []const u8, data: anytype) !void {
+        const rendered = try self.renderToString(name, data);
+        self.html(rendered);
+    }
+
+    /// Renders a named Jinja2 template and sends it as an HTML response with status `code`.
+    pub fn renderStatus(self: *Context, code: u16, name: []const u8, data: anytype) !void {
+        const rendered = try self.renderToString(name, data);
+        self.htmlStatus(code, rendered);
     }
 
     /// Sends a `200 OK` JSON response, automatically hiding any `pub const hidden` fields.
