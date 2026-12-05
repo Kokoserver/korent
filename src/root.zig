@@ -19,6 +19,7 @@ pub const S3 = config.S3;
 pub const Redis = config.Redis;
 pub const MemoryCache = config.MemoryCache;
 pub const RedisCache = config.RedisCache;
+pub const RedisCacheWith = config.RedisCacheWith;
 pub const Cors = config.Cors;
 pub const Csrf = config.Csrf;
 pub const CsrfConfig = config.CsrfConfig;
@@ -32,6 +33,9 @@ pub const Workers = config.Workers;
 pub const WorkerConfig = config.WorkerConfig;
 pub const StartupFn = config.StartupFn;
 pub const ShutdownFn = config.ShutdownFn;
+pub const lifecycle = @import("core/lifecycle.zig");
+pub const AppState = lifecycle.AppState;
+pub const LifecycleFn = lifecycle.LifecycleFn;
 
 /// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;
@@ -139,6 +143,24 @@ pub const livekit = @import("realtime/livekit.zig");
 /// Top-level Korent application handle created by `Korent(cfg)`.
 pub const App = struct {
     cfg: Config,
+
+    /// Registers `before_startup` hooks (each receives `*korent.AppState`). Chainable.
+    pub fn beforeStartup(self: *App, hooks: []const LifecycleFn) *App {
+        self.cfg.before_startup = hooks;
+        return self;
+    }
+
+    /// Registers `after_startup` hooks (each receives `*korent.AppState`). Chainable.
+    pub fn afterStartup(self: *App, hooks: []const LifecycleFn) *App {
+        self.cfg.after_startup = hooks;
+        return self;
+    }
+
+    /// Registers `before_shutdown` hooks (each receives `*korent.AppState`, runs in reverse order). Chainable.
+    pub fn beforeShutdown(self: *App, hooks: []const LifecycleFn) *App {
+        self.cfg.before_shutdown = hooks;
+        return self;
+    }
 
     /// Dispatches the CLI subcommand (`serve`, `worker`, `migrate`, `migrate:rollback`, `routes`).
     pub fn run(self: *App, init: std.process.Init) !void {

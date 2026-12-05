@@ -19,6 +19,7 @@ const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
 const http_client = @import("http_client.zig");
 const template_mod = @import("../template/engine.zig");
+const lifecycle = @import("lifecycle.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -63,6 +64,14 @@ pub const Context = struct {
     hub: ?*ws.Hub = null,
     livekit: ?config.LiveKitConfig = null,
     templates: ?*const template_mod.Engine = null,
+    /// Live application instance (set by the server; `null` inside bare `TestClient` unless provided).
+    app: ?*lifecycle.AppState = null,
+
+    /// Returns typed application state attached in a lifecycle hook via `app.setState(T, ptr)`.
+    pub fn appState(self: *const Context, comptime T: type) ?*T {
+        const a = self.app orelse return null;
+        return a.state(T);
+    }
 
     /// Creates a new `Dict` backed by the per-request arena.
     pub fn dict(self: *Context) Dict {
