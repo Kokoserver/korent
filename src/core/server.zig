@@ -17,6 +17,7 @@ const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const middleware = @import("middleware.zig");
 const ws = @import("../realtime/websocket.zig");
 const template_mod = @import("../template/engine.zig");
+const lifecycle = @import("lifecycle.zig");
 
 /// Shared server state passed by `http.zig` into every route action and WebSocket upgrade.
 pub const Handler = struct {
@@ -37,6 +38,7 @@ pub const Handler = struct {
     hub: ?*ws.Hub = null,
     livekit: ?config.LiveKitConfig = null,
     templates: ?*const template_mod.Engine = null,
+    app: ?*lifecycle.AppState = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
 
@@ -79,6 +81,7 @@ pub const Handler = struct {
                 .hub = self.hub,
                 .livekit = self.livekit,
                 .templates = self.templates,
+                .app = self.app,
             };
             for (self.middleware) |mw| {
                 if (!(try mw(&ctx))) {
@@ -202,46 +205,14 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         }
     }
 
-    // Step 2: Connect optional subsystems (Database, Storage, Redis, WebSocket Hub).
-    var db_conn: ?db_pool.Database = null;
-    if (cfg.db) |db_cfg| {
-        db_conn = try db_pool.connect(io, allocator, db_cfg);
-    }
-    defer if (db_conn) |d| d.deinit();
-
-    const storage_inst: ?Storage = if (cfg.storage) |s_cfg| try Storage.init(io, s_cfg) else null;
-
-    var redis_client: ?redis_mod.Client = null;
-    if (cfg.redis) |r_cfg| {
-        redis_client = try redis_mod.Client.connect(io, r_cfg);
-    }
-    defer if (redis_client) |*rc| rc.deinit();
-
-    const redis_ptr: ?*redis_mod.Client = if (redis_client != null) &redis_client.? else null;
-    const jobs_inst: ?JobQueue = if (redis_ptr) |rp| .{ .client = rp } else null;
-
-    var mem_cache: ?cache_mod.MemoryCache = null;
-    defer if (mem_cache) |*mc| mc.deinit();
-    const cache_inst: ?cache_mod.Cache = if (cfg.cache) |c_cfg| switch (c_cfg) {
-        .memory => |mc| blk: {
-            mem_cache = cache_mod.MemoryCache.init(io, allocator, mc.max_entries);
-            break :blk .{ .memory = &mem_cache.? };
-        },
-        .redis => if (redis_ptr) |rp| .{ .redis = rp } else return error.RedisNotConfigured,
-    } else null;
+    // Step 2: Run FastAPI-style lifecycle: before_startup hooks -> optional auto-connect -> after_startup hooks.
+    var app_state = lifecycle.AppState.init(io, allocator, &cfg);
+    defer app_state.deinit();
+    try lifecycle.startup(&app_state);
+    defer lifecycle.shutdown(&app_state);
 
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
-
-    var template_inst: ?template_mod.Engine = null;
-    if (cfg.templates) |t_cfg| {
-        var eng = try template_mod.Engine.initEmbedded(allocator, t_cfg.embedded);
-        eng.io = io;
-        eng.dir = t_cfg.dir;
-        template_inst = eng;
-    }
-    defer if (template_inst) |*t| t.deinit();
-    const templates_ptr: ?*const template_mod.Engine = if (template_inst != null) &template_inst.? else null;
 
     // Step 3: Resolve auto cookie_secure based on cfg.debug and initialize the http.zig server.
     var resolved_auth = cfg.auth;
@@ -253,18 +224,19 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .io = io,
         .debug = cfg.debug,
         .auth = resolved_auth,
-        .db = db_conn,
-        .storage = storage_inst,
-        .redis = redis_ptr,
-        .cache = cache_inst,
-        .jobs = jobs_inst,
+        .db = app_state.db,
+        .storage = app_state.storage,
+        .redis = app_state.redis,
+        .cache = app_state.cache,
+        .jobs = app_state.jobs,
         .cors = cfg.cors,
         .csrf = cfg.csrf,
         .rate_limit = cfg.rate_limit,
         .middleware = cfg.middleware,
         .hub = &hub,
         .livekit = cfg.livekit,
-        .templates = templates_ptr,
+        .templates = app_state.templates,
+        .app = &app_state,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
     };
@@ -295,13 +267,13 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     installSignalHandlers(&server);
     defer active_server = null;
 
-    if (cfg.on_shutdown) |shutdown| {
-        defer _ = shutdown(io, allocator) catch |err| {
+    defer if (cfg.on_shutdown) |legacy_shutdown| {
+        legacy_shutdown(io, allocator) catch |err| {
             std.log.err("Application shutdown callback failed: {}", .{err});
         };
-    }
-    if (cfg.on_startup) |startup| {
-        try startup(io, allocator);
+    };
+    if (cfg.on_startup) |legacy_startup| {
+        try legacy_startup(io, allocator);
     }
 
     std.debug.print("Korent listening on http://127.0.0.1:{d}\n", .{cfg.port});

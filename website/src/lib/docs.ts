@@ -119,24 +119,41 @@ korent new my-service --simple             # Minimal single-file starter (src/ma
 					},
 					{
 						lang: 'zig',
-						title: 'Startup & graceful shutdown lifecycle hooks',
-						code: `fn onStartup(io: std.Io, allocator: std.mem.Allocator) !void {
-    _ = io;
-    _ = allocator;
-    std.log.info("warming up caches...", .{});
+						title: 'FastAPI-style lifecycle hooks (before_startup, after_startup, before_shutdown)',
+						code: `const Services = struct { mailer: Mailer, started_at: i64 };
+var services: Services = undefined;
+
+// 1. Runs BEFORE Korent connects anything. Connect / replace subsystems yourself.
+fn connectInfra(app: *korent.AppState) !void {
+    // Custom DB (e.g. secrets fetched at runtime) - Korent skips auto-connecting db because it's set.
+    _ = try app.connectDbWith(.{ .url = try fetchSecret(app.allocator, "DATABASE_URL") });
 }
 
-fn onShutdown(io: std.Io, allocator: std.mem.Allocator) !void {
-    _ = io;
-    _ = allocator;
-    std.log.info("flushing telemetry before exit...", .{});
+// 2. Runs AFTER subsystems connect, before the server listens.
+fn initServices(app: *korent.AppState) !void {
+    services = .{ .mailer = try Mailer.init(app.allocator), .started_at = 0 };
+    app.setState(Services, &services);
+}
+
+// 3. Runs in REVERSE order on shutdown, before Korent closes its own connections.
+fn closeServices(app: *korent.AppState) !void {
+    app.state(Services).?.mailer.deinit();
 }
 
 const app = korent.Korent(.{
-    .on_startup = onStartup,
-    .on_shutdown = onShutdown,
+    .db = korent.Database(.{ .url = env.get("DATABASE_URL", "") }),
+    .auto_connect = true, // set false to connect db/redis/cache/storage only when YOU call app.connect*()
+    .before_startup = &.{connectInfra},
+    .after_startup = &.{initServices},
+    .before_shutdown = &.{closeServices},
     .routes = &.{ ... },
-});`
+});
+
+// In any handler:
+fn sendInvite(ctx: *korent.Context) !void {
+    const svc = ctx.appState(Services) orelse return ctx.serverError(null);
+    try svc.mailer.send(...);
+}`
 					}
 				],
 				note: 'Once running, open http://127.0.0.1:8080/docs for interactive Scalar API documentation, /health for liveness, and /ready for dependency readiness.'
@@ -886,14 +903,16 @@ const cdn_url = try store.publicUrl(ctx.arena, "uploads/u1/pic.webp"); // uses S
 				id: 'caching',
 				heading: 'Unified Caching (In-Memory TTL & Redis)',
 				paragraphs: [
-					'Configure korent.MemoryCache(.{ .max_entries = 4096 }) for zero-dependency single-node caching or korent.RedisCache() for multi-instance Redis caching behind one ctx.cache API. Use getOrSet(T, ...) for one-line typed JSON cache-aside loading.'
+					'Configure korent.MemoryCache(.{ .max_entries = 4096 }) for zero-dependency single-node caching, korent.RedisCache() to reuse the jobs Config.redis connection, or korent.RedisCacheWith(.{ .url = "redis://cache-host:6379/1" }) for a dedicated cache Redis (different host, port, password, or database index) fully decoupled from the worker Redis. Use getOrSet(T, ...) for one-line typed JSON cache-aside loading.'
 				],
 				code: [
 					{
 						lang: 'zig',
 						title: 'Configure Cache and use getOrSet(T)',
 						code: `// In Korent(.{ ... }):
-.cache = korent.MemoryCache(.{ .max_entries = 4096 }), // or korent.RedisCache()
+.cache = korent.MemoryCache(.{ .max_entries = 4096 }),
+// or reuse the worker Redis:        .cache = korent.RedisCache(),
+// or a dedicated cache Redis/db:    .cache = korent.RedisCacheWith(.{ .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1") }),
 
 // Inside a handler:
 const cache = ctx.cache orelse return error.InternalServerError;

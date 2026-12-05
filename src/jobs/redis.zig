@@ -29,6 +29,13 @@ pub const Client = struct {
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             _ = try client.command(fba.allocator(), &.{ "AUTH", pass });
         }
+        if (cfg.db > 0) {
+            var buf: [256]u8 = undefined;
+            var fba = std.heap.FixedBufferAllocator.init(&buf);
+            var db_buf: [8]u8 = undefined;
+            const db_str = std.fmt.bufPrint(&db_buf, "{d}", .{cfg.db}) catch unreachable;
+            _ = try client.command(fba.allocator(), &.{ "SELECT", db_str });
+        }
         return client;
     }
 

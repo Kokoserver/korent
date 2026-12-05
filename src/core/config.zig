@@ -6,6 +6,10 @@ const router_mod = @import("router.zig");
 const Context = @import("context.zig").Context;
 const Migration = @import("../db/migrate.zig").Migration;
 const template_mod = @import("../template/engine.zig");
+const lifecycle = @import("lifecycle.zig");
+
+/// FastAPI-style lifecycle hook receiving the live `*korent.AppState`.
+pub const LifecycleFn = lifecycle.LifecycleFn;
 
 /// Custom middleware callback. Return `true` to continue, or `false` if a response was already sent.
 pub const MiddlewareFn = *const fn (ctx: *Context) anyerror!bool;
@@ -76,12 +80,14 @@ pub const StorageConfig = union(enum) {
 };
 
 /// Redis TCP connection settings used for caching, rate limiting, and background jobs.
-/// Pass either `host`/`port`/`password` or a `redis://` / `rediss://` `url`.
+/// Pass either `host`/`port`/`password`/`db` or a `redis://` / `rediss://` `url` (e.g. `redis://:pass@host:6379/1`).
 pub const RedisConfig = struct {
     url: ?[]const u8 = null,
     host: []const u8 = "127.0.0.1",
     port: u16 = 6379,
     password: ?[]const u8 = null,
+    /// Logical Redis database index (`SELECT <db>`, default `0`).
+    db: u8 = 0,
 };
 
 /// Runtime Origin/Referer CSRF protection settings for cookie-authenticated apps.
@@ -123,7 +129,9 @@ pub const MemoryCacheConfig = struct {
 
 pub const CacheConfig = union(enum) {
     memory: MemoryCacheConfig,
-    redis: void,
+    /// When `null`, reuses `Config.redis`. When set, opens a dedicated Redis connection
+    /// (separate host/port/url/db index) independent of the worker Redis config.
+    redis: ?RedisConfig,
 };
 
 /// LiveKit server credentials for 1:1/group WebRTC calls, screen sharing, and recording.
@@ -212,6 +220,37 @@ pub const Config = struct {
     worker_handler: ?WorkerFn = null,
     on_startup: ?StartupFn = null,
     on_shutdown: ?ShutdownFn = null,
+    /// When `true` (default), Korent connects every configured subsystem (`db`, `storage`, `redis`, `cache`)
+    /// that a `before_startup` hook did not already set. Set to `false` to manage connections yourself
+    /// via `app.connectDb()`, `app.connectRedis()`, `app.connectCache()`, `app.setDb(...)`, etc.
+    auto_connect: bool = true,
+    /// Hooks run in order BEFORE built-in subsystems connect (receive `*korent.AppState`).
+    before_startup: []const LifecycleFn = &.{},
+    /// Hooks run in order AFTER subsystems connect and BEFORE the server starts listening.
+    after_startup: []const LifecycleFn = &.{},
+    /// Hooks run in REVERSE order when the server stops, before Korent closes its own connections.
+    before_shutdown: []const LifecycleFn = &.{},
+
+    /// Registers `before_startup` lifecycle hooks on this configuration (each receives `*korent.AppState`).
+    pub fn beforeStartup(self: Config, hooks: []const LifecycleFn) Config {
+        var copy = self;
+        copy.before_startup = hooks;
+        return copy;
+    }
+
+    /// Registers `after_startup` lifecycle hooks on this configuration (each receives `*korent.AppState`).
+    pub fn afterStartup(self: Config, hooks: []const LifecycleFn) Config {
+        var copy = self;
+        copy.after_startup = hooks;
+        return copy;
+    }
+
+    /// Registers `before_shutdown` lifecycle hooks on this configuration (each receives `*korent.AppState`).
+    pub fn beforeShutdown(self: Config, hooks: []const LifecycleFn) Config {
+        var copy = self;
+        copy.before_shutdown = hooks;
+        return copy;
+    }
 };
 
 /// Helper constructor for `DocsConfig`.
@@ -334,6 +373,9 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
             if (parsed.host) |h| out.host = h;
             if (parsed.port) |p| out.port = p;
             if (parsed.password) |pass| out.password = pass;
+            if (parsed.path) |db_str| {
+                out.db = std.fmt.parseInt(u8, db_str, 10) catch out.db;
+            }
         }
     }
     return out;
@@ -354,9 +396,16 @@ pub fn MemoryCache(cfg: MemoryCacheConfig) CacheConfig {
     return .{ .memory = cfg };
 }
 
-/// Helper constructor for a Redis-backed cache (requires `Config.redis`).
+/// Helper constructor for a Redis-backed cache that reuses `Config.redis`.
 pub fn RedisCache() CacheConfig {
-    return .{ .redis = {} };
+    return .{ .redis = null };
+}
+
+/// Helper constructor for a Redis-backed cache using its own dedicated `RedisConfig`
+/// (e.g. a different Redis database index `.db = 1` or separate cache cluster URL),
+/// completely decoupled from the worker `Config.redis`.
+pub fn RedisCacheWith(cfg: RedisConfig) CacheConfig {
+    return .{ .redis = Redis(cfg) };
 }
 
 /// Helper constructor for `LiveKitConfig`.
