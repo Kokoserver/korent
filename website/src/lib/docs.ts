@@ -1136,6 +1136,98 @@ docker run -p 8080:8080 --env-file .env my-korent-app`
 				]
 			}
 		]
+	},
+	{
+		slug: 'templates',
+		title: 'Jinja2 Templates & Components',
+		group: 'Batteries',
+		description: 'Built-in Jinja2-compatible template engine with inheritance (extends/block/super), includes, macros, slot components (call/caller), imports, loops, filters, and HTML auto-escaping.',
+		sections: [
+			{
+				id: 'setup',
+				heading: 'Configuring Templates & Rendering HTML / Emails',
+				paragraphs: [
+					'Configure korent.Templates(.{ ... }) with compile-time @embedFile templates (zero disk I/O in production), a filesystem directory (for live editing), or both. Embedded templates take precedence over disk files, and all template names are protected against path traversal.',
+					'Inside any route handler, call ctx.render("pages/welcome.html", .{ ... }) to send text/html, or ctx.renderToString("emails/invite.html", .{ ... }) to generate HTML email bodies. For standalone scripts or workers, use korent.template.render(allocator, source, .{ ... }) or korent.TemplateEngine.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Embedded & directory templates in Korent(.{ ... })',
+						code: `var app = korent.Korent(.{
+    .templates = korent.Templates(.{
+        .dir = "templates",
+        .embedded = &.{
+            .{ .name = "emails/base.html", .source = @embedFile("templates/emails/base.html") },
+            .{ .name = "components/ui.html", .source = @embedFile("templates/components/ui.html") },
+            .{ .name = "emails/invite.html", .source = @embedFile("templates/emails/invite.html") },
+        },
+    }),
+    .routes = korent.Routes(.{
+        korent.Get("/preview/invite", previewInvite),
+    }),
+});
+
+fn previewInvite(ctx: *korent.Context) !void {
+    try ctx.render("emails/invite.html", .{
+        .tenant_name = "Tichly",
+        .inviter_name = "ada lovelace",
+        .invite_url = "https://tichly.app/join/abc",
+    });
+}`
+					}
+				]
+			},
+			{
+				id: 'inheritance-components',
+				heading: 'Inheritance, Partials, Imports & Slot Components',
+				paragraphs: [
+					'Compose layouts with {% extends "emails/base.html" %}, {% block content %}...{% endblock %}, and {{ super() }}. Build reusable component libraries with {% macro %}, {% import "components/ui.html" as ui %}, {% from "..." import button as cta %}, and slot-based {% call ui.card("Title") %}...{% endcall %} with {{ caller() }}.',
+					'Include partials with {% include "partials/footer.html" %}, optional ignore missing, scoped data with { label: "Pro" }, and isolated only scopes.'
+				],
+				code: [
+					{
+						lang: 'html',
+						title: 'components/ui.html (reusable macros & slot components)',
+						code: `{% macro button(label, href="#", variant="primary") -%}
+<a href="{{ href }}" class="btn btn-{{ variant }}">{{ label }}</a>
+{%- endmacro %}
+
+{% macro card(title) -%}
+<section class="card">
+  <h2>{{ title }}</h2>
+  <div class="card-body">{{ caller() }}</div>
+</section>
+{%- endmacro %}`
+					},
+					{
+						lang: 'html',
+						title: 'emails/invite.html (extends + import + call + include)',
+						code: `{% extends "emails/base.html" %}
+{% import "components/ui.html" as ui %}
+{% from "components/ui.html" import button as cta %}
+
+{% block title %}Join {{ tenant_name }}{% endblock %}
+
+{% block content %}
+  {% call ui.card("You're invited to " ~ tenant_name) %}
+    <p>Hello, <strong>{{ (inviter_name or 'A team member') | title }}</strong> invited you.</p>
+    {{ cta("Accept Invitation", href=invite_url, variant="dark") }}
+    {% include "partials/footer.html" ignore missing %}
+  {% endcall %}
+{% endblock %}`
+					}
+				]
+			},
+			{
+				id: 'syntax-filters',
+				heading: 'Loops, Expressions, Auto-Escaping & Built-in Filters',
+				paragraphs: [
+					'All {{ ... }} outputs are HTML-escaped by default. Use {{ snippet | safe }} for trusted HTML. Supports {% for item in items %} (with loop.index, loop.index0, loop.first, loop.last, loop.length, and {% else %}), {% if %}/{% elif %}/{% else %}, {% set %}, {% with %}, {% raw %}, {# comments #}, and {{- / -}} whitespace trimming.',
+					'Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape/e, safe, default/d, length/count, join, replace, truncate, first, last, reverse, abs, int, string, and json/tojson.'
+				]
+			}
+		]
 	}
 ];
 

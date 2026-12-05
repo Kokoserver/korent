@@ -438,6 +438,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
                         .jobs = h.jobs,
                         .hub = h.hub,
                         .livekit = h.livekit,
+                        .templates = h.templates,
                     };
                     if (try mw(&ctx)) {
                         try inner.action(h, req, res);
@@ -526,6 +527,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                 .jobs = h.jobs,
                 .hub = h.hub,
                 .livekit = h.livekit,
+                .templates = h.templates,
             };
             var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
             comptime var param_idx: usize = 0;

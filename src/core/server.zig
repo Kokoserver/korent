@@ -16,6 +16,7 @@ const cache_mod = @import("../cache/cache.zig");
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const middleware = @import("middleware.zig");
 const ws = @import("../realtime/websocket.zig");
+const template_mod = @import("../template/engine.zig");
 
 /// Shared server state passed by `http.zig` into every route action and WebSocket upgrade.
 pub const Handler = struct {
@@ -35,6 +36,7 @@ pub const Handler = struct {
     middleware: []const config.MiddlewareFn = &.{},
     hub: ?*ws.Hub = null,
     livekit: ?config.LiveKitConfig = null,
+    templates: ?*const template_mod.Engine = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
 
@@ -76,6 +78,7 @@ pub const Handler = struct {
                 .jobs = self.jobs,
                 .hub = self.hub,
                 .livekit = self.livekit,
+                .templates = self.templates,
             };
             for (self.middleware) |mw| {
                 if (!(try mw(&ctx))) {
@@ -230,6 +233,16 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
 
+    var template_inst: ?template_mod.Engine = null;
+    if (cfg.templates) |t_cfg| {
+        var eng = try template_mod.Engine.initEmbedded(allocator, t_cfg.embedded);
+        eng.io = io;
+        eng.dir = t_cfg.dir;
+        template_inst = eng;
+    }
+    defer if (template_inst) |*t| t.deinit();
+    const templates_ptr: ?*const template_mod.Engine = if (template_inst != null) &template_inst.? else null;
+
     // Step 3: Resolve auto cookie_secure based on cfg.debug and initialize the http.zig server.
     var resolved_auth = cfg.auth;
     if (resolved_auth) |*a| {
@@ -251,6 +264,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .middleware = cfg.middleware,
         .hub = &hub,
         .livekit = cfg.livekit,
+        .templates = templates_ptr,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
     };

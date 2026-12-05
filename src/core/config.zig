@@ -5,6 +5,7 @@ const std = @import("std");
 const router_mod = @import("router.zig");
 const Context = @import("context.zig").Context;
 const Migration = @import("../db/migrate.zig").Migration;
+const template_mod = @import("../template/engine.zig");
 
 /// Custom middleware callback. Return `true` to continue, or `false` if a response was already sent.
 pub const MiddlewareFn = *const fn (ctx: *Context) anyerror!bool;
@@ -132,6 +133,14 @@ pub const LiveKitConfig = struct {
     api_secret: []const u8,
 };
 
+/// Jinja2-compatible HTML template engine configuration (embedded `@embedFile`, filesystem `dir`, or both).
+pub const TemplatesConfig = struct {
+    /// Optional filesystem directory root (e.g. `"templates"`).
+    dir: ?[]const u8 = null,
+    /// Optional compile-time embedded templates (checked before `dir`).
+    embedded: []const template_mod.EmbeddedTemplate = &.{},
+};
+
 /// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
@@ -194,6 +203,7 @@ pub const Config = struct {
     csrf: ?CsrfConfig = null,
     rate_limit: ?RateLimitConfig = null,
     livekit: ?LiveKitConfig = null,
+    templates: ?TemplatesConfig = null,
     middleware: []const MiddlewareFn = &.{},
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
@@ -356,5 +366,10 @@ pub fn LiveKit(cfg: LiveKitConfig) LiveKitConfig {
 
 /// Helper constructor for `RateLimitConfig`.
 pub fn RateLimit(cfg: RateLimitConfig) RateLimitConfig {
+    return cfg;
+}
+
+/// Helper constructor for `TemplatesConfig`.
+pub fn Templates(cfg: TemplatesConfig) TemplatesConfig {
     return cfg;
 }
