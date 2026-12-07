@@ -8,7 +8,7 @@ pub const std_options: std.Options = .{
 };
 
 // ============================================================================
-// Models (Django-style auto-DDL + partial/functional indexes + hidden fields)
+// Models (auto-DDL + partial/functional indexes + hidden fields)
 // ============================================================================
 
 const User = struct {
@@ -39,7 +39,7 @@ const Post = struct {
 };
 
 // ============================================================================
-// Shared Application State & FastAPI-style Lifecycle Hooks
+// Shared Application State & Lifecycle Hooks
 // ============================================================================
 
 const BlogServices = struct {
@@ -113,7 +113,7 @@ const PostCreatedJob = struct {
 };
 
 // ============================================================================
-// Auth Handlers (HttpOnly cookies + Bearer JWT + Jinja2 welcome email render)
+// Auth Handlers (HttpOnly cookies + Bearer JWT + Kora welcome email render)
 // ============================================================================
 
 fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result(AuthResponse) {
@@ -132,7 +132,7 @@ fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result
         .password_hash = hash,
     });
 
-    // Render Jinja2 welcome email HTML using inherited layout + slot component.
+    // Render Kora welcome email HTML using inherited layout + slot component.
     if (ctx.templates != null) {
         const svc = ctx.appState(BlogServices);
         const email_html = ctx.renderToString("emails/welcome.html", .{
@@ -394,7 +394,7 @@ pub fn main(init: std.process.Init) !void {
     });
     defer app.deinit();
 
-    // FastAPI-style lifecycle hooks (each receives `*korent.AppState`)
+    // Lifecycle hooks (each receives `*korent.AppState`)
     _ = app.beforeStartup(&.{setupInfra})
         .afterStartup(&.{onReady})
         .beforeShutdown(&.{onShutdown});

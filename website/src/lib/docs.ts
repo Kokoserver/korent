@@ -1017,16 +1017,16 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 	},
 	{
 		slug: 'templates',
-		title: 'HTML Templates & Components',
+		title: 'Kora Templates & Components',
 		group: 'Batteries',
-		description: 'Built-in HTML template engine with layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping.',
+		description: 'Kora is Korent\'s built-in HTML template engine with layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping.',
 		sections: [
 			{
 				id: 'setup',
-				heading: 'Rendering HTML Pages and Emails',
+				heading: 'Rendering HTML Pages and Emails with Kora',
 				paragraphs: [
-					'Korent includes a built-in template engine for server-rendered HTML pages and transactional emails. You can embed templates into your binary with @embedFile for zero disk I/O in production, load them from a folder on disk during development, or combine both.',
-					'Call ctx.render("pages/welcome.html", .{ ... }) to send an HTML response, or ctx.renderToString("emails/invite.html", .{ ... }) to build an HTML email body. Outside handlers, use korent.template.render(allocator, source, .{ ... }) or korent.TemplateEngine.'
+					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. You can embed templates into your binary with @embedFile for zero disk I/O in production, load them from a folder on disk during development, or combine both.',
+					'Call ctx.render("pages/welcome.html", .{ ... }) to send an HTML response, or ctx.renderToString("emails/invite.html", .{ ... }) to build an HTML email body. Outside handlers, use korent.kora.render(allocator, source, .{ ... }) or korent.Kora.'
 				],
 				code: [
 					{

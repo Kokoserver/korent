@@ -56,8 +56,8 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 			slug: 'auth'
 		},
 		{
-			title: 'HTML Templates & Components',
-			desc: 'Render HTML pages and emails with layouts (extends/block/super), includes, macros, slot components (call/caller), and auto-escaping.',
+			title: 'Kora Templates & Components',
+			desc: 'Render HTML pages and emails with layouts (extends/block/super), includes, macros, slot components, automatic user context, and url_for.',
 			slug: 'templates'
 		},
 		{

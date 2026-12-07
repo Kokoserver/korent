@@ -141,7 +141,7 @@ pub const LiveKitConfig = struct {
     api_secret: []const u8,
 };
 
-/// Jinja2-compatible HTML template engine configuration (embedded `@embedFile`, filesystem `dir`, or both).
+/// Kora HTML template engine configuration (embedded `@embedFile`, filesystem `dir`, or both).
 pub const TemplatesConfig = struct {
     /// Optional filesystem directory root (e.g. `"templates"`).
     dir: ?[]const u8 = null,
