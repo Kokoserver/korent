@@ -1,4 +1,4 @@
-//! Jinja2-compatible expression lexer, recursive-descent parser, evaluator, and built-in filters.
+//! Kora expression lexer, recursive-descent parser, evaluator, and built-in filters.
 //!
 //! Supports:
 //!   - Literals: strings (`'...'`, `"..."` with escapes), ints, floats, bools, `none`, lists `[...]`, dicts `{...}`

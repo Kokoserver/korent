@@ -1,4 +1,4 @@
-//! Full Jinja2-compatible template engine for Korent (`korent.template` / `ctx.render(...)`).
+//! Kora: Korent's built-in HTML template engine (`korent.kora` / `ctx.render(...)`).
 //!
 //! Supported features:
 //!   - Variables & HTML auto-escaping: `{{ user.name }}`, `{{ items[0] }}`, `{{ html | safe }}`

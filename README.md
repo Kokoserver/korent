@@ -39,7 +39,7 @@
 - **Automatic OpenAPI**: Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
 - **Comptime ORM & Migrations**: Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
 - **Auth & Security**: Argon2id passwords, HS256 JWT access/refresh tokens, HttpOnly cookies, Redis revocation, CORS, CSRF, and rate limiting
-- **HTML Templates & Components**: Layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping
+- **Kora Templates & Components**: Built-in HTML template engine with layouts, partials, macros, slot components, `url_for`, automatic user context, and HTML auto-escaping
 - **Storage, Cache & Background Jobs**: Local disk, pure-Zig SigV4 S3, in-memory or dedicated Redis cache, and JSON worker queues
 - **Realtime & HTTP Client**: Native WebSocket rooms (`WsHub`), Server-Sent Events (`SSE`), LiveKit calls, and outbound `ctx.http()`
 - **Single-Binary Deploy**: Built-in CLI (`serve`, `migrate`, `worker`, `gen:ts`, `gen:valibot`), health probes, JSON logs, and `FROM scratch` Docker support

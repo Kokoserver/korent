@@ -3,7 +3,7 @@ const korent = @import("korent");
 const v = korent.validation;
 const m = korent.models;
 
-// --- Declarative Django-style Models ---
+// --- Declarative Models ---
 
 const User = struct {
     pub const table_name = "users";
@@ -25,7 +25,7 @@ const Post = struct {
     body: ?m.TextField(.{}) = null,
 };
 
-// --- Shared App State (FastAPI-style lifecycle) ---
+// --- Shared App State & Lifecycle Hooks ---
 
 const AppServices = struct {
     app_name: []const u8,
@@ -70,7 +70,7 @@ const UserSummary = struct {
     city: []const u8,
 };
 
-// --- Embedded Jinja2 Templates (inheritance + slot components) ---
+// --- Embedded Kora Templates (layouts + slot components) ---
 
 const base_tmpl =
     \\<!DOCTYPE html>
