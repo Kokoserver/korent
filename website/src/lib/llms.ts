@@ -38,12 +38,12 @@ function codeFence(code: string): string {
 
 export function createLlmsFullText(): string {
 	const output = [
-		'# Korent — Full Documentation & Exact API Reference',
+		'# Korent: Full Documentation and API Reference',
 		'',
-		'> Batteries-included, compile-time-typed web framework for Zig 0.16.0.',
+		'> Batteries-included, compile-time-typed web framework for Zig 0.16.0 with FastAPI-style ergonomics.',
 		`> Source: ${repositoryUrl}`,
 		'',
-		'## Critical Zig 0.16.0 & Korent Rules (Read First)',
+		'## Critical Zig 0.16.0 and Korent Rules (Read First)',
 		'',
 		'- Target compiler: **Zig 0.16.0**. Use `pub fn main(init: std.process.Init) !void` with `init.gpa`, `init.io`, and `korent.Env.load(init, ".env")` or `korent.Env.loadFiles(init, &.{ "../../.env", ".env" })` (`env.getBool`, `env.getAny`, `env.getAnyInt`). `korent.Database(.{ .url = ... })` and `korent.Redis(.{ .url = ... })` parse `postgres://` and `redis://` URLs.',
 		'- Use `std.ArrayList(T) = .empty` (pass allocator to methods like `.append(allocator, item)`).',
