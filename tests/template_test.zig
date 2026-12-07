@@ -198,3 +198,129 @@ test "template Engine filesystem loader rejects path traversal and integrates wi
     try std.testing.expectEqual(@as(u16, 200), res.status);
     try std.testing.expectEqualStrings("<h1>Hello Korent</h1>", res.body);
 }
+
+test "named routes populate url_for() in templates and ctx.urlFor() in handlers" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const H = struct {
+        fn noop(_: *korent.Context) !void {}
+        fn nav(ctx: *korent.Context) !void {
+            const direct = try ctx.urlFor("users.show", .{ .user_id = 42, .tab = "posts" });
+            try ctx.render("nav.html", .{ .direct = direct });
+        }
+    };
+
+    const cfg = korent.Config{
+        .templates = korent.Templates(.{
+            .embedded = &.{
+                .{
+                    .name = "nav.html",
+                    .source = "index={{ url_for('users.index') }}|show={{ url_for('users.show', user_id=7, tab='bio') }}|direct={{ direct }}|path={{ request.path }}",
+                },
+            },
+        }),
+        .routes = korent.Routes(.{
+            korent.Include("/users", korent.Routes(.{
+                korent.Get("", H.noop).name("index"),
+                korent.Get("/:user_id", H.noop).name("show"),
+            })).name("users"),
+            korent.Get("/nav", H.nav).name("nav"),
+        }),
+    };
+
+    var app = korent.AppState.init(io, alloc, &cfg);
+    defer app.deinit();
+    try app.initTemplates();
+
+    const eng = app.templates.?;
+    try std.testing.expectError(error.RouteNotFound, eng.urlFor(alloc, "missing.route", .{}));
+    try std.testing.expectError(error.MissingRouteParam, eng.urlFor(alloc, "users.show", .{}));
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .templates = eng,
+    });
+    const res = try client.call(korent.Get("/nav", H.nav), .{});
+    defer alloc.free(res.body);
+
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "index=/users|") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "show=/users/7?tab=bio|") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "direct=/users/42?tab=posts|") != null);
+}
+
+test "ctx.render automatically injects user (without hidden fields), is_authenticated, and request" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const User = struct {
+        pub const hidden = &.{"password_hash"};
+        id: i64,
+        username: []const u8,
+        password_hash: []const u8,
+    };
+
+    const H = struct {
+        fn attachUser(ctx: *korent.Context) !bool {
+            _ = try ctx.setUser(User, .{
+                .id = 9,
+                .username = "ada",
+                .password_hash = "super-secret-hash",
+            });
+            return true;
+        }
+        fn profile(ctx: *korent.Context) !void {
+            try ctx.render("profile.html", .{});
+        }
+        fn overrideUser(ctx: *korent.Context) !void {
+            try ctx.render("profile.html", .{ .user = .{ .username = "guest" } });
+        }
+    };
+
+    var engine = try tmpl.Engine.initEmbedded(alloc, &.{
+        .{
+            .name = "profile.html",
+            .source = "{% if is_authenticated %}hi {{ user.username }}|secret={{ user.password_hash }}{% else %}anon{% endif %}",
+        },
+    });
+    defer engine.deinit();
+
+    // 1. Authenticated request: user & is_authenticated auto-injected, hidden password_hash stripped!
+    {
+        var client = korent.TestClient.init(alloc, .{
+            .io = io,
+            .templates = &engine,
+            .middleware = &.{H.attachUser},
+        });
+        const res = try client.call(korent.Get("/profile", H.profile), .{});
+        defer alloc.free(res.body);
+        try std.testing.expectEqual(@as(u16, 200), res.status);
+        try std.testing.expectEqualStrings("hi ada|secret=", res.body);
+    }
+
+    // 2. Unauthenticated request: is_authenticated is false
+    {
+        var client = korent.TestClient.init(alloc, .{
+            .io = io,
+            .templates = &engine,
+        });
+        const res = try client.call(korent.Get("/profile", H.profile), .{});
+        defer alloc.free(res.body);
+        try std.testing.expectEqual(@as(u16, 200), res.status);
+        try std.testing.expectEqualStrings("anon", res.body);
+    }
+
+    // 3. Explicit data overrides auto-injected user
+    {
+        var client = korent.TestClient.init(alloc, .{
+            .io = io,
+            .templates = &engine,
+            .middleware = &.{H.attachUser},
+        });
+        const res = try client.call(korent.Get("/override", H.overrideUser), .{});
+        defer alloc.free(res.body);
+        try std.testing.expectEqual(@as(u16, 200), res.status);
+        try std.testing.expectEqualStrings("hi guest|secret=", res.body);
+    }
+}

@@ -94,6 +94,32 @@ pub const Value = union(enum) {
         };
     }
 
+    /// Converts any Zig struct into a template `Value`, automatically omitting any field
+    /// listed in `pub const hidden` (e.g. `password_hash`) so secrets never leak to HTML.
+    pub fn fromPublic(allocator: std.mem.Allocator, input: anytype) std.mem.Allocator.Error!Value {
+        const T = @TypeOf(input);
+        if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "hidden")) {
+            return from(allocator, input);
+        }
+        const info = @typeInfo(T).@"struct";
+        var list: std.ArrayList(Field) = .empty;
+        inline for (info.fields) |f| {
+            const is_hidden = comptime blk: {
+                for (T.hidden) |h| {
+                    if (std.mem.eql(u8, h, f.name)) break :blk true;
+                }
+                break :blk false;
+            };
+            if (!is_hidden) {
+                try list.append(allocator, .{
+                    .key = f.name,
+                    .value = try fromPublic(allocator, @field(input, f.name)),
+                });
+            }
+        }
+        return .{ .object = try list.toOwnedSlice(allocator) };
+    }
+
     /// Looks up a field by name on an `.object` value.
     pub fn getField(self: Value, key: []const u8) ?Value {
         return switch (self) {

@@ -260,6 +260,7 @@ pub const RouteMeta = struct {
     requires_auth: bool = false,
     tag: ?[]const u8 = null,
     tags: []const []const u8 = &.{},
+    name: ?[]const u8 = null,
 };
 
 pub const ActionFn = *const fn (*Handler, *httpz.Request, *httpz.Response) anyerror!void;
@@ -276,7 +277,38 @@ pub const Route = union(enum) {
         routes: []const Route,
         tag: ?[]const u8 = null,
         tags: []const []const u8 = &.{},
+        name_prefix: ?[]const u8 = null,
     },
+
+    /// Assigns a logical route name for reverse URL generation (`url_for("users.show", ...)` in templates
+    /// and `ctx.urlFor("users.show", ...)` in handlers). On an `Include(...)` group, prefixes child route names
+    /// with `<prefix>.<child_name>`.
+    pub fn name(self: Route, route_name: []const u8) Route {
+        return switch (self) {
+            .path => |p| .{ .path = .{
+                .method = p.method,
+                .pattern = p.pattern,
+                .action = p.action,
+                .meta = .{
+                    .params = p.meta.params,
+                    .query_params = p.meta.query_params,
+                    .body_fields = p.meta.body_fields,
+                    .response = p.meta.response,
+                    .requires_auth = p.meta.requires_auth,
+                    .tag = p.meta.tag,
+                    .tags = p.meta.tags,
+                    .name = route_name,
+                },
+            } },
+            .include => |inc| .{ .include = .{
+                .prefix = inc.prefix,
+                .routes = inc.routes,
+                .tag = inc.tag,
+                .tags = inc.tags,
+                .name_prefix = route_name,
+            } },
+        };
+    }
 
     /// Attaches a single OpenAPI / Scalar sidebar group tag to a route or `Include(...)` group.
     pub fn tag(self: Route, tag_name: []const u8) Route {
@@ -298,6 +330,7 @@ pub const Route = union(enum) {
                     .requires_auth = p.meta.requires_auth,
                     .tag = tag_name,
                     .tags = p.meta.tags,
+                    .name = p.meta.name,
                 },
             } },
             .include => |inc| .{ .include = .{
@@ -305,6 +338,7 @@ pub const Route = union(enum) {
                 .routes = inc.routes,
                 .tag = tag_name,
                 .tags = inc.tags,
+                .name_prefix = inc.name_prefix,
             } },
         };
     }
@@ -325,6 +359,7 @@ pub const Route = union(enum) {
                     .requires_auth = p.meta.requires_auth,
                     .tag = p.meta.tag,
                     .tags = tag_list,
+                    .name = p.meta.name,
                 },
             } },
             .include => |inc| .{ .include = .{
@@ -332,6 +367,7 @@ pub const Route = union(enum) {
                 .routes = inc.routes,
                 .tag = inc.tag,
                 .tags = tag_list,
+                .name_prefix = inc.name_prefix,
             } },
         };
     }
@@ -470,9 +506,49 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
                 .routes = &WrappedStorage.items,
                 .tag = inc.tag,
                 .tags = inc.tags,
+                .name_prefix = inc.name_prefix,
             } };
         },
     };
+}
+
+/// Recursively walks `routes` and records every named route (`name -> full path pattern`)
+/// into `out`. Both keys and values are allocated from `allocator`.
+pub fn collectNamedRoutes(
+    allocator: std.mem.Allocator,
+    routes: []const Route,
+    prefix: []const u8,
+    name_prefix: ?[]const u8,
+    out: *std.StringHashMapUnmanaged([]const u8),
+) std.mem.Allocator.Error!void {
+    for (routes) |route| {
+        switch (route) {
+            .path => |p| {
+                if (p.meta.name) |rname| {
+                    const full_name = if (name_prefix) |np|
+                        try std.fmt.allocPrint(allocator, "{s}.{s}", .{ np, rname })
+                    else
+                        try allocator.dupe(u8, rname);
+                    const full_path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, p.pattern });
+                    try out.put(allocator, full_name, full_path);
+                }
+            },
+            .include => |inc| {
+                const next_prefix = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, inc.prefix });
+                defer allocator.free(next_prefix);
+                const next_name_prefix: ?[]const u8 = if (inc.name_prefix) |np|
+                    if (name_prefix) |prev|
+                        try std.fmt.allocPrint(allocator, "{s}.{s}", .{ prev, np })
+                    else
+                        try allocator.dupe(u8, np)
+                else
+                    null;
+                defer if (next_name_prefix) |np| allocator.free(np);
+
+                try collectNamedRoutes(allocator, inc.routes, next_prefix, next_name_prefix orelse name_prefix, out);
+            },
+        }
+    }
 }
 
 pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Route {

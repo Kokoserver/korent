@@ -34,6 +34,9 @@ pub const Engine = struct {
     io: ?std.Io = null,
     dir: ?[]const u8 = null,
     embedded: std.StringHashMapUnmanaged([]const u8) = .empty,
+    /// Named routes (`name -> path pattern`, e.g. `"users.show" -> "/users/:user_id"`) used by `url_for(...)`.
+    routes: std.StringHashMapUnmanaged([]const u8) = .empty,
+    owned_route_bufs: std.ArrayList([]const u8) = .empty,
 
     /// Creates an in-memory template engine (ideal with `@embedFile`).
     pub fn init(allocator: std.mem.Allocator) Engine {
@@ -60,11 +63,39 @@ pub const Engine = struct {
 
     pub fn deinit(self: *Engine) void {
         self.embedded.deinit(self.allocator);
+        self.routes.deinit(self.allocator);
+        for (self.owned_route_bufs.items) |buf| self.allocator.free(buf);
+        self.owned_route_bufs.deinit(self.allocator);
     }
 
     /// Registers an in-memory template by logical name (e.g. `"emails/welcome.html"`).
     pub fn addTemplate(self: *Engine, name: []const u8, source: []const u8) std.mem.Allocator.Error!void {
         try self.embedded.put(self.allocator, name, source);
+    }
+
+    /// Registers a named route pattern for `url_for("users.show", user_id=...)` in templates and `ctx.urlFor(...)`.
+    pub fn addRoute(self: *Engine, route_name: []const u8, pattern: []const u8) std.mem.Allocator.Error!void {
+        const name_copy = try self.allocator.dupe(u8, route_name);
+        try self.owned_route_bufs.append(self.allocator, name_copy);
+        const pat_copy = try self.allocator.dupe(u8, pattern);
+        try self.owned_route_bufs.append(self.allocator, pat_copy);
+        try self.routes.put(self.allocator, name_copy, pat_copy);
+    }
+
+    /// Resolves a named route into a concrete URL path (substituting `:param` segments and appending extra params as query strings).
+    pub fn urlFor(self: *const Engine, out_allocator: std.mem.Allocator, route_name: []const u8, params: anytype) Error![]u8 {
+        var arena_state = std.heap.ArenaAllocator.init(out_allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        const pattern = self.routes.get(route_name) orelse return error.RouteNotFound;
+        const val = try Value.from(arena, params);
+        const fields: []const Field = switch (val) {
+            .object => |fs| fs,
+            else => &.{},
+        };
+        const resolved = try buildRouteUrl(arena, pattern, fields);
+        return out_allocator.dupe(u8, resolved);
     }
 
     /// Renders a named template with `context` and returns a buffer owned by `self.allocator`.
@@ -74,12 +105,24 @@ pub const Engine = struct {
 
     /// Renders a named template with `context` and returns a buffer owned by `out_allocator`.
     pub fn renderWithAllocator(self: *const Engine, out_allocator: std.mem.Allocator, name: []const u8, context: anytype) Error![]u8 {
+        return self.renderWithDefaults(out_allocator, name, &.{}, context);
+    }
+
+    /// Renders a named template with automatic default globals (e.g. `user`, `is_authenticated`, `request`)
+    /// that explicit fields in `context` can override.
+    pub fn renderWithDefaults(
+        self: *const Engine,
+        out_allocator: std.mem.Allocator,
+        name: []const u8,
+        defaults: []const Field,
+        context: anytype,
+    ) Error![]u8 {
         var arena_state = std.heap.ArenaAllocator.init(out_allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
         const source = try self.loadSource(arena, name);
-        return self.renderSourceInto(arena, out_allocator, source, context);
+        return self.renderSourceInto(arena, out_allocator, source, defaults, context);
     }
 
     /// Renders an inline template `source` with full access to `extends`/`include`/`import` from this engine.
@@ -92,7 +135,7 @@ pub const Engine = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
-        return self.renderSourceInto(arena, out_allocator, source, context);
+        return self.renderSourceInto(arena, out_allocator, source, &.{}, context);
     }
 
     fn renderSourceInto(
@@ -100,10 +143,11 @@ pub const Engine = struct {
         arena: std.mem.Allocator,
         out_allocator: std.mem.Allocator,
         source: []const u8,
+        defaults: []const Field,
         context: anytype,
     ) Error![]u8 {
         const root_val = try Value.from(arena, context);
-        var state = try RenderState.init(arena, self, root_val);
+        var state = try RenderState.init(arena, self, defaults, root_val);
 
         var out: std.ArrayList(u8) = .empty;
         try state.renderDocument(source, &out);
@@ -206,9 +250,12 @@ const RenderState = struct {
     caller_stack: std.ArrayList(CallerFrame) = .empty,
     depth: usize = 0,
 
-    fn init(arena: std.mem.Allocator, engine: *const Engine, root_val: Value) Error!RenderState {
+    fn init(arena: std.mem.Allocator, engine: *const Engine, defaults: []const Field, root_val: Value) Error!RenderState {
         var state = RenderState{ .arena = arena, .engine = engine };
         var root_scope = Scope{ .isolated = true };
+        for (defaults) |f| {
+            try root_scope.vars.put(arena, f.key, f.value);
+        }
         switch (root_val) {
             .object => |fields| {
                 for (fields) |f| {
@@ -794,6 +841,17 @@ const RenderState = struct {
             if (std.mem.eql(u8, name, "range")) {
                 return evalRange(self.arena, args);
             }
+            if (std.mem.eql(u8, name, "url_for")) {
+                if (args.positional.len == 0) return error.InvalidExpression;
+                const route_name = args.positional[0].rawString() orelse return error.InvalidExpression;
+                const pattern = self.engine.routes.get(route_name) orelse return error.RouteNotFound;
+                const fields = try self.arena.alloc(Field, args.kwargs.len);
+                for (args.kwargs, 0..) |kw, i| {
+                    fields[i] = .{ .key = kw.name, .value = kw.value };
+                }
+                const resolved = try buildRouteUrl(self.arena, pattern, fields);
+                return .{ .string = resolved };
+            }
         }
 
         const macro: MacroDef = if (namespace) |ns| blk: {
@@ -1164,4 +1222,63 @@ const CommaSplitter = struct {
 
 fn splitTopLevelCommas(input: []const u8) CommaSplitter {
     return .{ .input = input };
+}
+
+/// Substitutes `:param` path segments in `pattern` using `params` and appends any
+/// remaining key-value pairs as percent-encoded query parameters.
+pub fn buildRouteUrl(allocator: std.mem.Allocator, pattern: []const u8, params: []const Field) Error![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var used = try allocator.alloc(bool, params.len);
+    @memset(used, false);
+
+    var it = std.mem.splitScalar(u8, pattern, '/');
+    var first = true;
+    while (it.next()) |seg| {
+        if (first) {
+            first = false;
+            if (seg.len == 0) continue;
+        }
+        try out.append(allocator, '/');
+        if (seg.len > 1 and seg[0] == ':') {
+            const pname = seg[1..];
+            var found = false;
+            for (params, 0..) |p, idx| {
+                if (std.mem.eql(u8, p.key, pname)) {
+                    const str_val = try p.value.toString(allocator);
+                    try appendUrlEncoded(allocator, &out, str_val);
+                    used[idx] = true;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return error.MissingRouteParam;
+        } else {
+            try out.appendSlice(allocator, seg);
+        }
+    }
+    if (out.items.len == 0) try out.append(allocator, '/');
+
+    var has_query = false;
+    for (params, 0..) |p, idx| {
+        if (used[idx] or p.value == .null) continue;
+        try out.append(allocator, if (!has_query) '?' else '&');
+        has_query = true;
+        try appendUrlEncoded(allocator, &out, p.key);
+        try out.append(allocator, '=');
+        const str_val = try p.value.toString(allocator);
+        try appendUrlEncoded(allocator, &out, str_val);
+    }
+
+    return out.toOwnedSlice(allocator);
+}
+
+fn appendUrlEncoded(allocator: std.mem.Allocator, out: *std.ArrayList(u8), input: []const u8) std.mem.Allocator.Error!void {
+    const hex = "0123456789ABCDEF";
+    for (input) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') {
+            try out.append(allocator, c);
+        } else {
+            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0f] });
+        }
+    }
 }
