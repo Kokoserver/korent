@@ -5,6 +5,7 @@
 	import { resolve } from '$app/paths';
 	import { docs } from '$lib/docs';
 
+	const korentVersion = __KORENT_VERSION__;
 	let { children } = $props();
 
 	let searchOpen = $state(false);
@@ -76,7 +77,7 @@
 			<a href={resolve('/')} class="brand">
 				<span class="brand-mark">K</span>
 				<span class="brand-name">Korent</span>
-				<span class="version-pill">v0.3.0</span>
+				<span class="version-pill">v{korentVersion}</span>
 			</a>
 			<nav class="nav-links">
 				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')}>Docs</a>

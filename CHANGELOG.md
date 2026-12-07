@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v0.6.1 - 2026-12-07
+
+### Fixed
+- Made the documentation navbar version read automatically from `build.zig.zon`, keeping it in sync with framework releases.
+
 ## v0.6.0 - 2026-12-07
 
 ### Added
