@@ -1025,24 +1025,32 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 				id: 'setup',
 				heading: 'Rendering HTML Pages and Emails with Kora',
 				paragraphs: [
-					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. You can embed templates into your binary with @embedFile for zero disk I/O in production, load them from a folder on disk during development, or combine both.',
-					'Call ctx.render("pages/welcome.html", .{ ... }) to send an HTML response, or ctx.renderToString("emails/invite.html", .{ ... }) to build an HTML email body. Outside handlers, use korent.kora.render(allocator, source, .{ ... }) or korent.Kora.'
+					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. Point .dir (or .dirs for multiple folders) at your templates directory and Kora loads layouts, partials, and components automatically with built-in path-traversal protection.',
+					'Pass default .globals and custom Zig .helpers right in Templates(.{ ... }) so every template has access to shared values and formatting functions without passing them on every render. Call ctx.render("pages/welcome.html", .{ ... }) to send HTML, or ctx.renderToString("emails/invite.html", .{ ... }) for email bodies.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Configure templates and render from a handler',
-						code: `var app = korent.Korent(.{
+						title: 'Point to your templates directory with default globals and helpers',
+						code: `fn formatMoney(alloc: std.mem.Allocator, args: korent.kora.CallArgs) korent.kora.Error!korent.kora.Value {
+    const cents = if (args.positional.len > 0 and args.positional[0] == .integer) args.positional[0].integer else 0;
+    const text = try std.fmt.allocPrint(alloc, "\${d}.{d:0>2}", .{ @divTrunc(cents, 100), @mod(@abs(cents), 100) });
+    return .{ .string = text };
+}
+
+var app = korent.Korent(.{
     .templates = korent.Templates(.{
         .dir = "templates",
-        .embedded = &.{
-            .{ .name = "emails/base.html", .source = @embedFile("templates/emails/base.html") },
-            .{ .name = "components/ui.html", .source = @embedFile("templates/components/ui.html") },
-            .{ .name = "emails/invite.html", .source = @embedFile("templates/emails/invite.html") },
+        .globals = &.{
+            .{ .key = "site_name", .value = .{ .string = "My App" } },
+            .{ .key = "year", .value = .{ .integer = 2026 } },
+        },
+        .helpers = &.{
+            .{ .name = "money", .func = formatMoney },
         },
     }),
     .routes = korent.Routes(.{
-        korent.Get("/preview/invite", previewInvite),
+        korent.Get("/preview/invite", previewInvite).name("preview.invite"),
     }),
 });
 

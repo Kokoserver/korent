@@ -136,6 +136,9 @@ pub const AppState = struct {
         errdefer eng.deinit();
         eng.io = self.io;
         eng.dir = t_cfg.dir;
+        eng.dirs = t_cfg.dirs;
+        for (t_cfg.globals) |g| try eng.addGlobal(g.key, g.value);
+        for (t_cfg.helpers) |h| try eng.addHelper(h.name, h.func);
         if (self.cfg.routes.len > 0) {
             var collected: std.StringHashMapUnmanaged([]const u8) = .empty;
             defer {
