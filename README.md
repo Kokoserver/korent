@@ -6,14 +6,14 @@
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
   <a href="https://ziglang.org/"><img src="https://img.shields.io/badge/Zig-0.16.0-f7a41d?style=flat-square&logo=zig&logoColor=white" alt="Zig 0.16.0" /></a>
   <a href="https://github.com/Kokoserver/korent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kokoserver/korent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.3.0-blue?style=flat-square" alt="Version v0.3.0" /></a>
+  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.5.0-blue?style=flat-square" alt="Version v0.5.0" /></a>
   <a href="https://github.com/Kokoserver/korent/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-52525b?style=flat-square" alt="Supported Platforms" />
 </p>
 
 <p>
-  <em>Batteries-included, compile-time-typed web framework for Zig 0.16.0.<br />
-  FastAPI ergonomics, Django-style models, and a single static binary.</em>
+  <em>A complete, compile-time-typed web framework for Zig 0.16.0.<br />
+  Routing, validation, Postgres models, HTML templates, caching, and workers in one static binary.</em>
 </p>
 
 <p>
@@ -34,15 +34,16 @@
 
 ## ⚙️ Features
 
-- ⚡ **Comptime Routing** — Zero-reflection route matching, typed extractors, and custom middleware
-- 🛡️ **Built-in Validation** — Declarative field, array, and nested object validation with automatic `422` errors
-- 📝 **Automatic OpenAPI** — Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
-- 🗄️ **Comptime ORM & Migrations** — Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
-- 🔐 **Auth & Security** — Argon2id passwords, HS256 JWT access/refresh tokens, Redis revocation, CORS, and rate limiting
-- ☁️ **Storage & Background Jobs** — Local disk, pure-Zig SigV4 S3, pure-Zig Redis client, and JSON worker queues
-- 🔌 **Realtime Ready** — Native WebSocket rooms (`WsHub`) and Server-Sent Events (`SSE`)
-- 🚀 **Single-Binary Deploy** — Built-in CLI (`serve`, `migrate`, `worker`), health probes, JSON logs, and `FROM scratch` Docker support
-- 🌐 **Cross-Platform** — Linux, Windows, and macOS on Zig 0.16.0
+- **Comptime Routing**: Zero-reflection route matching, typed extractors, route groups, and custom middleware
+- **Built-in Validation**: Declarative field, array, and nested object validation with automatic `422` errors
+- **Automatic OpenAPI**: Auto-generated OpenAPI 3.1 specification with embedded Scalar `/docs` UI
+- **Comptime ORM & Migrations**: Declarative models, auto-DDL, column exclusion, pagination, and advisory-locked migrations
+- **Auth & Security**: Argon2id passwords, HS256 JWT access/refresh tokens, HttpOnly cookies, Redis revocation, CORS, CSRF, and rate limiting
+- **HTML Templates & Components**: Layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping
+- **Storage, Cache & Background Jobs**: Local disk, pure-Zig SigV4 S3, in-memory or dedicated Redis cache, and JSON worker queues
+- **Realtime & HTTP Client**: Native WebSocket rooms (`WsHub`), Server-Sent Events (`SSE`), LiveKit calls, and outbound `ctx.http()`
+- **Single-Binary Deploy**: Built-in CLI (`serve`, `migrate`, `worker`, `gen:ts`, `gen:valibot`), health probes, JSON logs, and `FROM scratch` Docker support
+- **Cross-Platform**: Linux, Windows, and macOS on Zig 0.16.0
 
 ---
 
@@ -206,7 +207,7 @@ zig build run -- new my-api        # Scaffold a full scalable codebase (models/r
 zig build run -- new my-api --simple  # Scaffold a minimal single-file starter
 ```
 
-Build a static Linux release binary (~10–15 MB inside `FROM scratch`):
+Build a static Linux release binary (10 to 15 MB inside `FROM scratch`):
 
 ```bash
 zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
@@ -247,6 +248,6 @@ See the full starter app with Postgres, Redis, and MinIO in [`examples/blog-api/
 
 ## 🤝 Contributing & License
 
-Contributions are welcome—see [CONTRIBUTING.md](./CONTRIBUTING.md) and [CHANGELOG.md](./CHANGELOG.md).
+Contributions are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) and [CHANGELOG.md](./CHANGELOG.md).
 
 Licensed under the [MIT License](./LICENSE).
