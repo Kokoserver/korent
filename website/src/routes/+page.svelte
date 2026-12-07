@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 
-	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.3.0"';
+	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.4.1"';
 	let copied = $state(false);
 
 	async function copyInstall() {
@@ -27,42 +27,43 @@ const User = struct {
     password_hash: m.TextField(.{}),
 };
 
-fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
-    const db = ctx.db orelse return ctx.serverError(null);
-    const user = (try korent.Model(User).findById(db, ctx.arena, user_id)) orelse return ctx.notFound("User not found");
-    try ctx.ok(user);
+fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
+    const user = (try korent.Model(User).includeAll().findById(ctx.db, user_id)) orelse {
+        return .notFound("User not found");
+    };
+    return .ok(user);
 }`;
 
 	const features = [
 		{
-			title: 'Comptime Routing & Extractors',
-			desc: 'Path params, Body(T), QueryParams(T), AuthUser, and RequireRole("admin") parsed and validated at zero reflection cost.',
+			title: 'FastAPI-Style Routing & Extractors',
+			desc: 'Declare path params, Body(T), QueryParams(T), and auth guards right in your handler arguments. Parsed and validated at compile time.',
 			slug: 'routing'
 		},
 		{
-			title: 'Django-Style Models & ORM',
-			desc: 'Auto-generate PostgreSQL DDL from Zig structs, exclude sensitive columns at SQL level, paginate, and query relations.',
+			title: 'Declarative Models & ORM',
+			desc: 'Define Postgres tables as Zig structs, hide sensitive columns automatically, paginate queries, and load relations without N+1 queries.',
 			slug: 'orm'
 		},
 		{
 			title: 'Auto OpenAPI 3.1 & /docs',
-			desc: 'Every route, path param, query param, nested validation schema, and Bearer lock icon is documented automatically.',
+			desc: 'Every route, group tag, query param, validation schema, and auth lock icon shows up automatically in interactive Scalar docs.',
 			slug: 'quickstart'
 		},
 		{
-			title: 'Argon2id + HS256 JWT Auth',
-			desc: 'Built-in password hashing, access & refresh tokens, Redis revocation, and secure HttpOnly cookies.',
+			title: 'Auth, Cookies & OAuth2 PKCE',
+			desc: 'Argon2id passwords, HS256 JWTs, HttpOnly session cookies, runtime CSRF protection, Redis token revocation, and Google/GitHub PKCE.',
 			slug: 'auth'
 		},
 		{
-			title: 'Storage, Jobs, WebSockets & SSE',
-			desc: 'Local disk + pure-Zig SigV4 S3, pure-Zig RESP2 Redis worker queues, WebSocket rooms, and Server-Sent Events.',
-			slug: 'storage-jobs-realtime'
+			title: 'Jinja2 Templates & Components',
+			desc: 'Render HTML pages and emails with layouts (extends/block/super), includes, macros, slot components (call/caller), and auto-escaping.',
+			slug: 'templates'
 		},
 		{
-			title: 'Single-Binary Operations',
-			desc: 'In-memory TestClient, .env loader, /health & /ready probes, JSON logs, and a ~12 MB static musl Docker image.',
-			slug: 'deployment'
+			title: 'Storage, Cache, Jobs & Realtime',
+			desc: 'Local disk and SigV4 S3 presigned uploads, in-memory or dedicated Redis cache, background workers, WebSockets, SSE, and ctx.http().',
+			slug: 'storage-jobs-realtime'
 		}
 	];
 </script>
@@ -71,10 +72,10 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 	<section class="hero">
 		<div class="hero-copy">
 			<span class="eyebrow">Built for Zig 0.16.0</span>
-			<h1>Batteries-included web framework for Zig.</h1>
+			<h1>FastAPI ergonomics, compiled to one Zig binary.</h1>
 			<p class="lead">
-				FastAPI ergonomics, Django-style declarative models, and zero-overhead comptime safety—compiled
-				into one static binary with HTTP, migrations, and background workers built in.
+				If you know FastAPI, you can pick up Korent in minutes. Routing, validation, Postgres models,
+				Jinja2 templates, caching, and background workers all ship in one fast static binary.
 			</p>
 
 			<div class="cta-row">
