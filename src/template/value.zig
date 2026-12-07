@@ -13,7 +13,7 @@ pub const Field = struct {
 pub const Value = union(enum) {
     null,
     string: []const u8,
-    /// Pre-escaped / trusted HTML string (produced by `| safe`, macros, or `caller()`).
+    /// Pre-escaped / trusted HTML string (produced by `| safe`, `| escape`, or helpers).
     safe_string: []const u8,
     integer: i64,
     float: f64,
@@ -133,7 +133,7 @@ pub const Value = union(enum) {
         };
     }
 
-    /// Looks up an item by index (supports negative indices like `-1` in Python/Jinja2).
+    /// Looks up an item by index (supports negative indices like `-1`).
     pub fn getIndex(self: Value, idx: i64) ?Value {
         return switch (self) {
             .list => |items| {
@@ -286,7 +286,8 @@ pub const Value = union(enum) {
     }
 };
 
-/// Writes a `Value` to `out`, HTML-escaping `.string` values while emitting `.safe_string` verbatim.
+/// Writes a `Value` to `out`, HTML-escaping `.string` values while emitting trusted
+/// `.safe_string` values verbatim (produced by `| safe`, `| escape`, or helpers).
 pub fn appendRendered(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Value) std.mem.Allocator.Error!void {
     switch (value) {
         .null => {},

@@ -70,37 +70,34 @@ const UserSummary = struct {
     city: []const u8,
 };
 
-// --- Embedded Kora Templates (layouts + slot components) ---
+// --- Embedded Kora Templates (components + slots) ---
 
-const base_tmpl =
+const layout_component_tmpl =
+    \\@props(title)
     \\<!DOCTYPE html>
     \\<html lang="en">
-    \\<head><meta charset="utf-8"><title>{% block title %}Korent{% endblock %}</title></head>
+    \\<head><meta charset="utf-8"><title>{title}</title></head>
     \\<body style="font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px;">
-    \\  {% block content %}{% endblock %}
+    \\  <slot></slot>
     \\</body>
     \\</html>
 ;
 
-const ui_components_tmpl =
-    \\{% macro card(title) -%}
+const card_component_tmpl =
+    \\@props(title)
     \\<section style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px;">
-    \\  <h1 style="margin-top: 0;">{{ title }}</h1>
-    \\  <div>{{ caller() }}</div>
+    \\  <h1 style="margin-top: 0;">{title}</h1>
+    \\  <div><slot></slot></div>
     \\</section>
-    \\{%- endmacro %}
 ;
 
 const home_tmpl =
-    \\{% extends "base.html" %}
-    \\{% import "components/ui.html" as ui %}
-    \\{% block title %}{{ app_name }}{% endblock %}
-    \\{% block content %}
-    \\  {% call ui.card(app_name) %}
-    \\    <p>Status: <strong>{{ status | upper }}</strong></p>
+    \\<Layout title={app_name}>
+    \\  <Card title={app_name}>
+    \\    <p>Status: <strong>{status | upper}</strong></p>
     \\    <p>Interactive API docs: <a href="/docs">/docs</a></p>
-    \\  {% endcall %}
-    \\{% endblock %}
+    \\  </Card>
+    \\</Layout>
 ;
 
 // --- Handlers ---
@@ -166,8 +163,8 @@ pub fn main(init: std.process.Init) !void {
         .cache = korent.MemoryCache(.{ .max_entries = 1024 }),
         .templates = korent.Templates(.{
             .embedded = &.{
-                .{ .name = "base.html", .source = base_tmpl },
-                .{ .name = "components/ui.html", .source = ui_components_tmpl },
+                .{ .name = "components/Layout.kora", .source = layout_component_tmpl },
+                .{ .name = "components/Card.kora", .source = card_component_tmpl },
                 .{ .name = "home.html", .source = home_tmpl },
             },
         }),

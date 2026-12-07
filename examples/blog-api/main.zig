@@ -132,7 +132,7 @@ fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result
         .password_hash = hash,
     });
 
-    // Render Kora welcome email HTML using inherited layout + slot component.
+    // Render Kora welcome email HTML using a nested component tree and slots.
     if (ctx.templates != null) {
         const svc = ctx.appState(BlogServices);
         const email_html = ctx.renderToString("emails/welcome.html", .{

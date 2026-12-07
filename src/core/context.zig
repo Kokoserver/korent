@@ -88,7 +88,7 @@ pub const Context = struct {
 
     /// Attaches a typed user struct (`context.user`) to the current request (allocated in `ctx.arena`).
     /// Accessible in any downstream middleware or route handler via `ctx.user(T)`, and automatically
-    /// exposed to templates as `{{ user }}` (with `pub const hidden` fields stripped).
+    /// exposed to templates as `{user}` (with `pub const hidden` fields stripped).
     pub fn setUser(self: *Context, comptime T: type, value: T) !*T {
         const ptr = try self.arena.create(T);
         ptr.* = value;
@@ -409,8 +409,10 @@ pub const Context = struct {
     }
 
     /// Renders a named template configured via `Config.templates` into a `ctx.arena` string.
-    /// Runs the configured app-context builder, then injects `user`, `is_authenticated`, and `request`;
-    /// explicit fields in `data` override all defaults.
+    /// Exact filenames win; a name ending in `.html` also resolves its `.kora.html` file, and an
+    /// extensionless name tries `.kora.html` then `.kora`. Runs the configured app-context builder,
+    /// then injects `user`, `is_authenticated`, and `request`; explicit fields in `data` override
+    /// all defaults.
     pub fn renderToString(self: *Context, name: []const u8, data: anytype) ![]u8 {
         const eng = self.templates orelse return error.TemplatesNotConfigured;
         var template_context = template_mod.TemplateContext.init(self.arena);
@@ -445,13 +447,13 @@ pub const Context = struct {
         return eng.renderWithDefaults(self.arena, name, all_defaults.items, data);
     }
 
-    /// Renders a named Jinja2 template and sends it as a `200 OK` HTML response.
+    /// Renders a named Kora template and sends it as a `200 OK` HTML response.
     pub fn render(self: *Context, name: []const u8, data: anytype) !void {
         const rendered = try self.renderToString(name, data);
         self.html(rendered);
     }
 
-    /// Renders a named Jinja2 template and sends it as an HTML response with status `code`.
+    /// Renders a named Kora template and sends it as an HTML response with status `code`.
     pub fn renderStatus(self: *Context, code: u16, name: []const u8, data: anytype) !void {
         const rendered = try self.renderToString(name, data);
         self.htmlStatus(code, rendered);

@@ -2,16 +2,24 @@ const std = @import("std");
 const korent = @import("korent");
 const tmpl = korent.template;
 
-test "template.render preserves full memori compatibility (variables, fallbacks, filters, conditionals)" {
+test "template renders new interpolation and brace-delimited conditional syntax" {
     const allocator = std.testing.allocator;
     const source =
-        \\Hello {{ full_name }}!
-        \\{% if days_until is not none %}
-        \\{% if days_until == 0 %}Today{% elif days_until == 1 %}Tomorrow{% else %}In {{ days_until }} days{% endif %}
-        \\{% endif %}
-        \\{% if message %}<p>{{ message }}</p>{% endif %}
-        \\{{ (inviter_name or 'A team member') | title }}
-        \\{{ subject | urlencode }}
+        \\Hello {full_name}!
+        \\@if (days_until is not none) {
+        \\@if (days_until == 0) {
+        \\Today
+        \\}
+        \\@else if (days_until == 1) {
+        \\Tomorrow
+        \\}
+        \\@else {
+        \\In {days_until} days
+        \\}
+        \\}
+        \\@if (message) {<p>{message}</p>}
+        \\{(inviter_name or 'A team member') | title}
+        \\{subject | urlencode}
     ;
     const output = try tmpl.render(allocator, source, .{
         .full_name = "Ada & Co",
@@ -29,16 +37,17 @@ test "template.render preserves full memori compatibility (variables, fallbacks,
     try std.testing.expect(std.mem.indexOf(u8, output, "Re%3A%20a%20%26%20b") != null);
 }
 
-test "template supports loops, loop metadata, empty else, nested structs, and indexing" {
+test "template supports lexical loops, loop metadata, and control-line whitespace stripping" {
     const allocator = std.testing.allocator;
     const Item = struct { name: []const u8, qty: i64 };
     const source =
-        \\{%- for item in items -%}
-        \\{{ loop.index }}:{{ item.name }}({{ item.qty }}){% if not loop.last %}, {% endif %}
-        \\{%- else -%}
+        \\@for (item in items) {
+        \\{loop.index}:{item.name}({item.qty})@if (not loop.last) {, }
+        \\}
+        \\@else {
         \\empty
-        \\{%- endfor -%}
-        \\ | last={{ items[-1].name }} | nums={% for n in range(1, 4) %}{{ n }}{% endfor %}
+        \\}
+        \\ | last={items[-1].name}
     ;
     const items = [_]Item{
         .{ .name = "Album", .qty = 2 },
@@ -46,122 +55,236 @@ test "template supports loops, loop metadata, empty else, nested structs, and in
     };
     const out = try tmpl.render(allocator, source, .{ .items = items[0..] });
     defer allocator.free(out);
-    try std.testing.expectEqualStrings("1:Album(2), 2:Print(5)| last=Print | nums=123", out);
+    try std.testing.expectEqualStrings("1:Album(2), \n2:Print(5)\n | last=Print", out);
 
     const empty_items: []const Item = &.{};
-    const empty_out = try tmpl.render(allocator, "{% for x in items %}{{ x }}{% else %}Nothing yet{% endfor %}", .{ .items = empty_items });
+    const empty_out = try tmpl.render(allocator, "@for (x in items) {\n{x}\n}\n@else {Nothing yet}", .{ .items = empty_items });
     defer allocator.free(empty_out);
     try std.testing.expectEqualStrings("Nothing yet", empty_out);
 }
 
-test "template supports filters with args, safe HTML, expressions, set, with, comments, and raw" {
+test "template strips only directive-only lines and preserves content newlines" {
     const allocator = std.testing.allocator;
     const source =
-        \\{# ignored comment #}
-        \\{%- set greeting = "hello " ~ name -%}
-        \\{{ greeting | title }} | {{ missing | default('fallback') }} | {{ tags | join(', ') }}
-        \\ | {{ "  hi  " | trim | upper }} | {{ "foo bar" | replace("bar", "baz") }}
-        \\ | {{ "abcdefghij" | truncate(7) }} | {{ raw_html | safe }}
-        \\ | {{ 'even' if count is even else 'odd' }} | {{ 'zig' in tags }}
-        \\ | {% with x = 2 + 3 * 4 %}{{ x }}{% endwith %}
-        \\ | {% raw %}{{ literal }}{% endraw %}
+        \\<ul>
+        \\@for (item in items) {
+        \\  <li>{item}</li>
+        \\}
+        \\@* note *@
+        \\</ul>
+    ;
+    const items = [_][]const u8{ "a", "b" };
+    const out = try tmpl.render(allocator, source, .{ .items = items[0..] });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>", out);
+}
+
+test "template supports raw output, safe/escape filters, strict undefined values, and lexical assignment" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\@* comment removed *@
+        \\@set count = count + 1
+        \\@for (tag in tags) {
+        \\  @set count = count + 1
+        \\  {tag}
+        \\}
+        \\| {count} | {("  hi  " | trim | upper)} | {("foo bar" | replace("bar", "baz"))}
+        \\| {! raw_html !} | {raw_html | safe} | {raw_html | escape} | @if (count is even) {even}
+        \\@else {odd}
+        \\| @@literal user@example.com | {{ literal }}
     ;
     const tags = [_][]const u8{ "zig", "korent" };
+    const raw_html = "<b>bold & \"quoted\"</b>";
     const out = try tmpl.render(allocator, source, .{
-        .name = "ada",
-        .missing = @as(?[]const u8, null),
         .tags = tags[0..],
-        .raw_html = "<b>bold</b>",
-        .count = @as(i64, 4),
+        .raw_html = raw_html,
+        .count = @as(i64, 1),
     });
     defer allocator.free(out);
 
-    try std.testing.expect(std.mem.indexOf(u8, out, "Hello Ada") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "fallback") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "zig, korent") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "HI") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "foo baz") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "abcd...") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "<b>bold</b>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "zig") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "korent") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "| 4 | HI | foo baz") != null);
+    // `{! ... !}` and `| safe` emit trusted HTML verbatim; `| escape` escapes exactly once.
+    try std.testing.expect(std.mem.indexOf(u8, out, "| <b>bold & \"quoted\"</b> | <b>bold & \"quoted\"</b> |") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "&lt;b&gt;bold &amp; &#34;quoted&#34;&lt;/b&gt;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "&amp;lt;") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "even") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "true") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "14") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "{{ literal }}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "@literal user@example.com") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "{ literal }") != null);
+    try std.testing.expectError(error.UndefinedVariable, tmpl.render(allocator, "{missing}", .{}));
+    try std.testing.expectError(error.UndefinedProperty, tmpl.render(allocator, "{user.missing}", .{ .user = .{ .name = "x" } }));
 }
 
-test "template Engine supports multi-level extends, blocks, and super()" {
+test "template escape sequences cover literal @, braces in inline CSS/JS, and raw blocks" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\Email: user@example.com | Handle: @@ada
+        \\<style>body {{ background: #fff; }} .card {{ color: red; }}</style>
+        \\<script>const config = {{ "ok": true, "count": 2 }};</script>
+        \\@raw {body { margin: 0; } .inline { color: blue; }}
+        \\{{ not an interpolation }}
+    ;
+    const out = try tmpl.render(allocator, source, .{});
+    defer allocator.free(out);
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "Email: user@example.com | Handle: @ada") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<style>body { background: #fff; } .card { color: red; }</style>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<script>const config = { \"ok\": true, \"count\": 2 };</script>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "body { margin: 0; } .inline { color: blue; }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "{ not an interpolation }") != null);
+
+    // A lone `<` at the end of a template is plain text, not the start of an unterminated tag.
+    const lt = try tmpl.render(allocator, "a <", .{});
+    defer allocator.free(lt);
+    try std.testing.expectEqualStrings("a <", lt);
+}
+
+test "template components support self-closing tags and named slot fallbacks" {
     const allocator = std.testing.allocator;
     var engine = try tmpl.Engine.initEmbedded(allocator, &.{
         .{
-            .name = "base.html",
-            .source = "<html><head><title>{% block title %}Base{% endblock %}</title></head><body>{% block body %}Default{% endblock %}</body></html>",
+            .name = "components/Icon.kora",
+            .source = "@props(name, size)\n<i class=\"icon icon-{name}\" data-size=\"{size}\"></i>",
         },
         .{
-            .name = "section.html",
-            .source = "{% extends 'base.html' %}{% block title %}{{ super() }} - Section{% endblock %}",
-        },
-        .{
-            .name = "page.html",
-            .source = "{% extends 'section.html' %}{% block title %}{{ super() }} - {{ page_name }}{% endblock %}{% block body %}<h1>{{ page_name }}</h1>{% endblock %}",
+            .name = "components/Panel.kora",
+            .source = "@props(title)\n<section><h2>{title}</h2><slot name=\"body\">Empty</slot></section>",
         },
     });
     defer engine.deinit();
 
-    const out = try engine.render("page.html", .{ .page_name = "Dashboard" });
-    defer allocator.free(out);
-    try std.testing.expectEqualStrings(
-        "<html><head><title>Base - Section - Dashboard</title></head><body><h1>Dashboard</h1></body></html>",
-        out,
+    try engine.addTemplate("icon.kora", "<Icon name=\"chart\" size={size} />");
+    const icon = try engine.render("icon.kora", .{ .size = @as(i64, 24) });
+    defer allocator.free(icon);
+    try std.testing.expectEqualStrings("<i class=\"icon icon-chart\" data-size=\"24\"></i>", icon);
+
+    try engine.addTemplate("fallback.kora", "<Panel title=\"Stats\" />");
+    const fallback = try engine.render("fallback.kora", .{});
+    defer allocator.free(fallback);
+    try std.testing.expectEqualStrings("<section><h2>Stats</h2>Empty</section>", fallback);
+
+    try engine.addTemplate("filled.kora", "<Panel title=\"Stats\"><template slot=\"body\"><p>OK</p></template></Panel>");
+    const filled = try engine.render("filled.kora", .{});
+    defer allocator.free(filled);
+    try std.testing.expectEqualStrings("<section><h2>Stats</h2><p>OK</p></section>", filled);
+}
+
+test "template include, with, and keyed iteration" {
+    const allocator = std.testing.allocator;
+    var engine = try tmpl.Engine.initEmbedded(allocator, &.{
+        .{ .name = "partials/item.html", .source = "<li>{label}</li>" },
+    });
+    defer engine.deinit();
+
+    try engine.addTemplate("list.kora",
+        \\@include("partials/item.html")
+        \\@with (heading = 'Tags') {<h2>{heading}</h2>}
+        \\<ul>@for (i, tag in tags) {<li>{i}:{tag}</li>}</ul>
     );
+    const tags = [_][]const u8{ "a", "b" };
+    const out = try engine.render("list.kora", .{ .label = "Hi", .tags = tags[0..] });
+    defer allocator.free(out);
+    // `@include`/`@with` are control-only lines there, so their line breaks are stripped.
+    try std.testing.expectEqualStrings("<li>Hi</li><h2>Tags</h2>\n<ul><li>0:a</li><li>1:b</li></ul>", out);
 }
 
-test "template Engine supports include (with, only, ignore missing), macros, imports, and call/caller components" {
+test "template props enforce required top-level inputs" {
+    const allocator = std.testing.allocator;
+    const source = "@props(user, items)\n{user}|{items | length}";
+
+    try std.testing.expectError(error.MissingTemplateProp, tmpl.render(allocator, source, .{ .user = "Ada" }));
+
+    const items = [_][]const u8{ "a", "b" };
+    const out = try tmpl.render(allocator, source, .{ .user = "Ada", .items = items[0..] });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("Ada|2", out);
+}
+
+test "template components support required props and default and named slots" {
     const allocator = std.testing.allocator;
     var engine = try tmpl.Engine.initEmbedded(allocator, &.{
         .{
-            .name = "components/ui.html",
-            .source =
-                \\{% macro button(label, href="#", variant="primary") -%}
-                \\<a href="{{ href }}" class="btn-{{ variant }}">{{ label }}</a>
-                \\{%- endmacro %}
-                \\{% macro card(title) -%}
-                \\<section class="card"><h2>{{ title }}</h2><div>{{ caller() }}</div></section>
-                \\{%- endmacro %}
-            ,
-        },
-        .{
-            .name = "partials/badge.html",
-            .source = "<span class=\"badge\">{{ label }}{% if secret %}-LEAK{% endif %}</span>",
-        },
-        .{
-            .name = "emails/invite.html",
-            .source =
-                \\{%- import "components/ui.html" as ui -%}
-                \\{%- from "components/ui.html" import button as cta -%}
-                \\{%- call ui.card("Invite for " ~ tenant) -%}
-                \\  <p>Hello {{ user }}!</p>
-                \\  {{ cta("Accept", href=invite_url, variant="dark") }}
-                \\  {% include "partials/badge.html" with { label: "Pro" } only %}
-                \\  {% include "partials/optional.html" ignore missing %}
-                \\{%- endcall -%}
-            ,
+            .name = "components/Layout.kora",
+            .source = "@props(title)\n<main><h1>{title}</h1><slot></slot><footer><slot name=\"actions\">No actions</slot></footer></main>",
         },
     });
     defer engine.deinit();
 
-    const out = try engine.render("emails/invite.html", .{
-        .tenant = "Tichly",
-        .user = "Ada <Admin>",
-        .invite_url = "https://tichly.app/join/123",
-        .secret = "should-not-leak",
+    try engine.addTemplate("page.kora", "<Layout title=\"Home\"><p>{name}</p><template slot=\"actions\"><a href=\"/\">Go</a></template></Layout>");
+    const out = try engine.render("page.kora", .{ .name = "Ada & Co" });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("<main><h1>Home</h1><p>Ada &amp; Co</p><footer><a href=\"/\">Go</a></footer></main>", out);
+    try engine.addTemplate("missing-prop.kora", "<Layout></Layout>");
+    try std.testing.expectError(error.MissingTemplateProp, engine.render("missing-prop.kora", .{}));
+}
+
+test "blog-api example welcome email renders its component tree and slots" {
+    const allocator = std.testing.allocator;
+    var engine = tmpl.Engine.initDir(std.testing.io, allocator, "examples/blog-api/templates");
+    defer engine.deinit();
+
+    const out = try engine.render("emails/welcome.html", .{
+        .site_name = "Korent Blog",
+        .username = "ada lovelace",
+        .dashboard_url = "https://blog.example.com/dashboard",
     });
     defer allocator.free(out);
 
-    try std.testing.expect(std.mem.indexOf(u8, out, "<section class=\"card\"><h2>Invite for Tichly</h2>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "<p>Hello Ada &lt;Admin&gt;!</p>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "<a href=\"https://tichly.app/join/123\" class=\"btn-dark\">Accept</a>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "<span class=\"badge\">Pro</span>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "LEAK") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<title>Welcome to Korent Blog, Ada Lovelace</title>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, ">Welcome to Korent Blog</h1>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "Hi <strong>Ada Lovelace</strong>, your writer account is ready.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<a href=\"https://blog.example.com/dashboard\" class=\"button button-primary\">Open Dashboard</a>") != null);
+}
+
+test "template resolves .kora.html names for .html and extensionless paths" {
+    const allocator = std.testing.allocator;
+    var engine = try tmpl.Engine.initEmbedded(allocator, &.{
+        .{ .name = "pages/home.kora.html", .source = "home:{name}" },
+        .{ .name = "pages/about.kora", .source = "about" },
+    });
+    defer engine.deinit();
+
+    const from_html = try engine.render("pages/home.html", .{ .name = "Ada" });
+    defer allocator.free(from_html);
+    try std.testing.expectEqualStrings("home:Ada", from_html);
+
+    const exact = try engine.render("pages/home.kora.html", .{ .name = "Ada" });
+    defer allocator.free(exact);
+    try std.testing.expectEqualStrings("home:Ada", exact);
+
+    const extensionless = try engine.render("pages/about", .{});
+    defer allocator.free(extensionless);
+    try std.testing.expectEqualStrings("about", extensionless);
+}
+
+test "template resolves .kora.html components, includes, and pages on disk" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = ".zig-cache/kora_double_ext_test";
+    try std.Io.Dir.cwd().createDirPath(io, dir ++ "/components");
+    try std.Io.Dir.cwd().createDirPath(io, dir ++ "/partials");
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/components/Card.kora.html",
+        .data = "@props(title)\n<article><h2>{title}</h2><slot></slot></article>",
+    });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/partials/footer.kora.html",
+        .data = "<footer>{year}</footer>",
+    });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = dir ++ "/page.kora.html",
+        .data = "<Card title=\"Hi\"><p>Body</p></Card>\n@include(\"partials/footer.html\")\n",
+    });
+
+    var engine = tmpl.Engine.initDir(io, allocator, dir);
+    defer engine.deinit();
+
+    const out = try engine.render("page.html", .{ .year = @as(i64, 2026) });
+    defer allocator.free(out);
+    try std.testing.expectEqualStrings("<article><h2>Hi</h2><p>Body</p></article>\n<footer>2026</footer>", out);
 }
 
 test "template Engine filesystem loader rejects path traversal and integrates with ctx.render" {
@@ -174,7 +297,7 @@ test "template Engine filesystem loader rejects path traversal and integrates wi
 
     try std.Io.Dir.cwd().writeFile(io, .{
         .sub_path = dir ++ "/hello.html",
-        .data = "<h1>Hello {{ name }}</h1>",
+        .data = "<h1>Hello {name}</h1>",
     });
 
     var engine = tmpl.Engine.initDir(io, allocator, dir);
@@ -216,7 +339,7 @@ test "named routes populate url_for() in templates and ctx.urlFor() in handlers"
             .embedded = &.{
                 .{
                     .name = "nav.html",
-                    .source = "index={{ url_for('users.index') }}|show={{ url_for('users.show', user_id=7, tab='bio') }}|direct={{ direct }}|path={{ request.path }}",
+                    .source = "index={url_for('users.index')}|show={url_for('users.show', user_id=7, tab='bio')}|direct={direct}|path={request.path}",
                 },
             },
         }),
@@ -281,7 +404,7 @@ test "ctx.render automatically injects user (without hidden fields), is_authenti
     var engine = try tmpl.Engine.initEmbedded(alloc, &.{
         .{
             .name = "profile.html",
-            .source = "{% if is_authenticated %}hi {{ user.username }}|secret={{ user.password_hash }}{% else %}anon{% endif %}",
+            .source = "@if (is_authenticated) {hi {user.username}}\n@else {anon}",
         },
     });
     defer engine.deinit();
@@ -296,7 +419,7 @@ test "ctx.render automatically injects user (without hidden fields), is_authenti
         const res = try client.call(korent.Get("/profile", H.profile), .{});
         defer alloc.free(res.body);
         try std.testing.expectEqual(@as(u16, 200), res.status);
-        try std.testing.expectEqualStrings("hi ada|secret=", res.body);
+        try std.testing.expectEqualStrings("hi ada", res.body);
     }
 
     // 2. Unauthenticated request: is_authenticated is false
@@ -321,7 +444,7 @@ test "ctx.render automatically injects user (without hidden fields), is_authenti
         const res = try client.call(korent.Get("/override", H.overrideUser), .{});
         defer alloc.free(res.body);
         try std.testing.expectEqual(@as(u16, 200), res.status);
-        try std.testing.expectEqualStrings("hi guest|secret=", res.body);
+        try std.testing.expectEqualStrings("hi guest", res.body);
     }
 }
 
@@ -351,7 +474,7 @@ test "template context callback receives AppState and adds dynamic defaults" {
             .embedded = &.{
                 .{
                     .name = "page.html",
-                    .source = "{{ site_name }}|{{ debug_mode }}|{{ request.path }}",
+                    .source = "{site_name}|{debug_mode}|{request.path}",
                 },
             },
         }),
@@ -382,16 +505,17 @@ test "Kora supports directory-only config, multi-dir fallback, default globals, 
     const shared_dir = ".zig-cache/kora_shared_dir";
     try std.Io.Dir.cwd().createDirPath(io, app_dir);
     try std.Io.Dir.cwd().createDirPath(io, shared_dir);
+    try std.Io.Dir.cwd().createDirPath(io, shared_dir ++ "/components");
     defer std.Io.Dir.cwd().deleteTree(io, app_dir) catch {};
     defer std.Io.Dir.cwd().deleteTree(io, shared_dir) catch {};
 
     try std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = shared_dir ++ "/base.html",
-        .data = "[{{ site_name }}:{{ year }}]{% block body %}{% endblock %}",
+        .sub_path = shared_dir ++ "/components/Base.kora",
+        .data = "@props(site_name, year)\n[{site_name}:{year}]<slot></slot>",
     });
     try std.Io.Dir.cwd().writeFile(io, .{
         .sub_path = app_dir ++ "/price.html",
-        .data = "{% extends 'base.html' %}{% block body %}={{ money(cents) }}{% endblock %}",
+        .data = "<Base site_name={site_name} year={year}>={money(cents)}</Base>",
     });
 
     const Helpers = struct {

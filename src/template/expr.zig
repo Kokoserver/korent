@@ -33,6 +33,15 @@ pub const Error = error{
     MissingRouteParam,
     MaxTemplateDepthExceeded,
     TooManyTokens,
+    UndefinedVariable,
+    UndefinedProperty,
+    MissingTemplateProp,
+    ComponentNotFound,
+    InvalidTemplateSyntax,
+    UnclosedInterpolation,
+    UnclosedComment,
+    UnclosedComponent,
+    UnexpectedTemplateToken,
     OutOfMemory,
 };
 
@@ -46,8 +55,8 @@ pub const CallArgs = struct {
     kwargs: []const KwArg = &.{},
 };
 
-/// Callback hooks supplied by `Engine` so expressions can resolve lexical variables,
-/// invoke macros / imported namespace macros, `super()`, and `caller()`.
+/// Callback hooks supplied by `Engine` so expressions can resolve lexical variables
+/// and invoke built-in functions (e.g. `url_for`, `range`) or custom Zig helpers.
 pub const EvalEnv = struct {
     allocator: std.mem.Allocator,
     ctx_ptr: *anyopaque,
@@ -569,7 +578,7 @@ fn parseFilter(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
 }
 
 fn parsePostfix(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
-    // Handle direct function/macro calls `name(...)` and namespace calls `ns.name(...)`
+    // Handle direct calls `name(...)` and namespaced calls `ns.name(...)`
     if (index.* < tokens.len and tokens[index.*].kind == .ident) {
         const first_name = tokens[index.*].text;
         if (index.* + 1 < tokens.len and tokens[index.* + 1].kind == .lparen) {
@@ -602,22 +611,45 @@ fn continuePostfix(env: EvalEnv, tokens: []const Token, index: *usize, value: *V
             if (index.* >= tokens.len or tokens[index.*].kind != .ident) return error.InvalidExpression;
             const field_name = tokens[index.*].text;
             index.* += 1;
-            value.* = value.getField(field_name) orelse .null;
+            value.* = value.getField(field_name) orelse return error.UndefinedProperty;
         } else if (tokens[index.*].kind == .lbracket) {
             index.* += 1;
             const key = try parseTernary(env, tokens, index);
             if (index.* >= tokens.len or tokens[index.*].kind != .rbracket) return error.InvalidExpression;
             index.* += 1;
             value.* = switch (key) {
-                .integer => |idx| value.getIndex(idx) orelse .null,
-                .string, .safe_string => |s| value.getField(s) orelse .null,
-                else => .null,
+                .integer => |idx| value.getIndex(idx) orelse return error.UndefinedProperty,
+                .string, .safe_string => |s| value.getField(s) orelse return error.UndefinedProperty,
+                else => return error.UndefinedProperty,
             };
         } else {
             break;
         }
     }
     return value.*;
+}
+
+const DefinedTest = struct {
+    value: bool,
+    end_index: usize,
+};
+
+fn isDefinedTest(env: EvalEnv, tokens: []const Token, start: usize) ?DefinedTest {
+    if (start + 2 >= tokens.len or tokens[start + 1].kind != .kw_is) return null;
+    var test_index = start + 2;
+    var negate = false;
+    if (tokens[test_index].kind == .kw_not) {
+        negate = true;
+        test_index += 1;
+    }
+    if (test_index >= tokens.len or tokens[test_index].kind != .ident) return null;
+    const name = tokens[test_index].text;
+    const is_defined = std.mem.eql(u8, name, "defined");
+    const is_undefined = std.mem.eql(u8, name, "undefined");
+    if (!is_defined and !is_undefined) return null;
+    const present = env.resolve_var(env.ctx_ptr, tokens[start].text) != null;
+    const matched = if (is_defined) present else !present;
+    return .{ .value = if (negate) !matched else matched, .end_index = test_index + 1 };
 }
 
 fn parsePrimary(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
@@ -650,8 +682,12 @@ fn parsePrimary(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value 
             return .null;
         },
         .ident => {
+            if (isDefinedTest(env, tokens, index.*)) |test_value| {
+                index.* = test_value.end_index;
+                return .{ .boolean = test_value.value };
+            }
             index.* += 1;
-            return env.resolve_var(env.ctx_ptr, token.text) orelse .null;
+            return env.resolve_var(env.ctx_ptr, token.text) orelse return error.UndefinedVariable;
         },
         .lparen => {
             index.* += 1;
@@ -734,7 +770,7 @@ fn parseCallArgs(env: EvalEnv, tokens: []const Token, index: *usize) Error!CallA
 }
 
 // ============================================================================
-// Built-in Jinja2 Filters
+// Built-in Filters
 // ============================================================================
 
 fn applyFilter(allocator: std.mem.Allocator, name: []const u8, value: Value, args: CallArgs) Error!Value {
