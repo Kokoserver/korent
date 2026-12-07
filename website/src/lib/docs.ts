@@ -29,26 +29,6 @@ export const docs: DocPage[] = [
 		description: 'Install Korent in a Zig 0.16.0 project and launch your first API with automatic OpenAPI docs.',
 		sections: [
 			{
-				id: 'coming-from-fastapi',
-				heading: 'Coming from FastAPI?',
-				paragraphs: [
-					'If you have built an API with FastAPI, you already know most of Korent. You declare what a handler needs in its function parameters, return typed structs, and let the framework handle parsing, validation, and OpenAPI docs for you.',
-					'The main difference is that Korent does this at compile time in Zig and compiles everything into one fast binary.'
-				],
-				bullets: [
-					'FastAPI() -> korent.Korent(.{ ... })',
-					'APIRouter(prefix="/users", tags=["Users"]) -> korent.Include("/users", routes).tag("Users")',
-					'Pydantic request body -> korent.Body(CreateUser)',
-					'Query parameters -> korent.QueryParams(Filter)',
-					'Depends(get_current_user) -> korent.AuthUser or korent.CurrentUser(User)',
-					'HTTPException + typed return -> korent.Result(User)',
-					'lifespan + app.state -> app.beforeStartup / afterStartup / beforeShutdown + app.setState / ctx.appState',
-					'Jinja2Templates -> korent.Templates(.{ ... }) + ctx.render(...)',
-					'httpx -> ctx.http() or korent.http',
-					'fastapi.testclient.TestClient -> korent.TestClient'
-				]
-			},
-			{
 				id: 'install',
 				heading: 'Installation',
 				paragraphs: [
@@ -122,7 +102,7 @@ pub fn main(init: std.process.Init) !void {
 				heading: 'CLI Commands and App Lifecycle',
 				paragraphs: [
 					'Your compiled binary handles everything: running the HTTP server, applying database migrations, running background workers, generating TypeScript clients, and scaffolding new projects.',
-					'Just like FastAPI lifespan events, you can pass arrays of hooks to beforeStartup, afterStartup, and beforeShutdown (either on Config or as methods on app). Each hook receives *korent.AppState so you can connect databases yourself, attach shared services with app.setState, and read them in any handler with ctx.appState.'
+					'You can pass arrays of lifecycle hooks to beforeStartup, afterStartup, and beforeShutdown (either on Config or as methods on app). Each hook receives *korent.AppState so you can connect databases yourself, attach shared services with app.setState, and read them in any handler with ctx.appState.'
 				],
 				code: [
 					{
@@ -141,7 +121,7 @@ korent new my-service --simple             # Minimal single-file starter`
 					},
 					{
 						lang: 'zig',
-						title: 'Lifecycle hooks and shared app state (like FastAPI lifespan)',
+						title: 'Lifecycle hooks and shared app state',
 						code: `const Services = struct { mailer: Mailer };
 var services: Services = undefined;
 
@@ -190,7 +170,7 @@ fn sendInvite(ctx: *korent.Context) !void {
 				id: 'routes',
 				heading: 'Routes and Route Groups',
 				paragraphs: [
-					'Register endpoints with Get, Post, Put, Patch, and Delete. Group related routes under a shared path prefix with Include, just like APIRouter in FastAPI. Call .tag("Users") on an Include group or individual route to organize endpoints cleanly in Scalar /docs.',
+					'Register endpoints with Get, Post, Put, Patch, and Delete. Group related routes under a shared path prefix with Include. Call .tag("Users") on an Include group or individual route to organize endpoints cleanly in Scalar /docs.',
 					'Wrap route tuples with korent.Routes(.{ ... }) so you can split routes across files and import them cleanly.'
 				],
 				code: [
@@ -236,7 +216,7 @@ const posts = @import("routes/posts.zig");
 				id: 'extractors',
 				heading: 'Handler Parameters (Extractors)',
 				paragraphs: [
-					'Just like FastAPI, you declare what a handler needs in its function arguments. Korent reads those types at compile time, parses and validates incoming requests automatically, and documents every parameter in OpenAPI.'
+					'Declare what a handler needs right in its function arguments. Korent reads those types at compile time, parses and validates incoming requests automatically, and documents every parameter in OpenAPI.'
 				],
 				bullets: [
 					'*korent.Context: Gives you response helpers, the request arena, cookies, DB, Redis, cache, storage, templates, and ctx.http().',
@@ -271,7 +251,7 @@ fn searchPosts(ctx: *korent.Context, query: korent.QueryParams(SearchQuery)) !vo
 				heading: 'Typed Return Values and Result(T)',
 				paragraphs: [
 					'Instead of writing ctx.ok(...) manually, handlers can return Zig types directly: !User, ![]Post, !?User, !korent.Created(User), or !korent.NoContent. Korent serializes the response, strips hidden fields, and uses that exact type in OpenAPI and gen:ts.',
-					'When a handler needs early error returns (like raising HTTPException in FastAPI) while keeping a concrete response type for gen:ts, return !korent.Result(T). You can return .ok(val), .created(val), .notFound("..."), .forbidden("..."), .badRequest("..."), .unauthorized("..."), or .conflict("...").'
+					'When a handler needs early error returns while keeping a concrete response type for gen:ts, return !korent.Result(T). You can return .ok(val), .created(val), .notFound("..."), .forbidden("..."), .badRequest("..."), .unauthorized("..."), or .conflict("...").'
 				],
 				code: [
 					{
@@ -400,7 +380,7 @@ const app = korent.Korent(.{
 			},
 			{
 				id: 'http-client',
-				heading: 'Outbound HTTP Client (like httpx)',
+				heading: 'Outbound HTTP Client',
 				paragraphs: [
 					'Need to call Paystack, Stripe, Resend, OpenAI, or a webhook? Call ctx.http() inside any handler to get an arena-backed HTTP client with no std.http.Client boilerplate.',
 					'Chain .withBaseUrl(...), .withBearer(...), and .withHeaders(...) for clean API calls, or use one-shot korent.http.get / post / postJson / putJson / patchJson / delete in background workers.'
@@ -453,13 +433,13 @@ if (res.isOk()) {
 		slug: 'validation',
 		title: 'Request Validation',
 		group: 'Core',
-		description: 'Pydantic-style field validators in Zig with nested structs, array rules, cross-field checks, and automatic 422 errors.',
+		description: 'Declarative field validators in Zig with nested structs, array rules, cross-field checks, and automatic 422 errors.',
 		sections: [
 			{
 				id: 'field-types',
 				heading: 'Built-in Field Validators',
 				paragraphs: [
-					'Think of korent.validation as Pydantic fields for Zig. Every field type validates incoming JSON automatically and exports its rules to OpenAPI and Valibot.'
+					'Every field type in korent.validation validates incoming JSON automatically at compile time and exports its rules to OpenAPI and Valibot.'
 				],
 				bullets: [
 					'StringField(.{ .min_len, .max_len, .not_blank, .alphanumeric, .prefix, .suffix })',
@@ -539,7 +519,7 @@ const ChangePasswordReq = struct {
 				id: 'models',
 				heading: 'Models and Auto-Migrations',
 				paragraphs: [
-					'Define PostgreSQL tables as plain Zig structs using korent.models, similar to SQLModel or Django models. Optional ?T fields become nullable columns, ForeignKey creates foreign-key constraints, and pub const hidden keeps sensitive columns like password_hash out of JSON responses and default SELECT queries.',
+					'Define PostgreSQL tables as plain Zig structs using korent.models. Optional ?T fields become nullable columns, ForeignKey creates foreign-key constraints, and pub const hidden keeps sensitive columns like password_hash out of JSON responses and default SELECT queries.',
 					'Add .index = true on any column to create an index during autoMigration. Primary keys and unique columns are indexed automatically.'
 				],
 				code: [
@@ -1037,15 +1017,15 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 	},
 	{
 		slug: 'templates',
-		title: 'Jinja2 Templates & Components',
+		title: 'HTML Templates & Components',
 		group: 'Batteries',
-		description: 'Built-in Jinja2 template engine with layouts, partials, macros, slot components, loops, filters, and HTML auto-escaping.',
+		description: 'Built-in HTML template engine with layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping.',
 		sections: [
 			{
 				id: 'setup',
 				heading: 'Rendering HTML Pages and Emails',
 				paragraphs: [
-					'If you have used Jinja2Templates in FastAPI, Korent templates work the same way. You can embed templates into your binary with @embedFile (zero disk I/O in production), load them from a folder on disk during development, or combine both.',
+					'Korent includes a built-in template engine for server-rendered HTML pages and transactional emails. You can embed templates into your binary with @embedFile for zero disk I/O in production, load them from a folder on disk during development, or combine both.',
 					'Call ctx.render("pages/welcome.html", .{ ... }) to send an HTML response, or ctx.renderToString("emails/invite.html", .{ ... }) to build an HTML email body. Outside handlers, use korent.template.render(allocator, source, .{ ... }) or korent.TemplateEngine.'
 				],
 				code: [
@@ -1204,7 +1184,7 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
 				id: 'testing',
 				heading: 'In-Memory TestClient',
 				paragraphs: [
-					'Just like FastAPI TestClient, korent.TestClient runs requests directly against your route handlers and middleware in memory without opening a network socket. Pass JSON bodies, custom headers, Bearer tokens, cookies, path params, and query strings.'
+					'korent.TestClient runs requests directly against your route handlers and middleware in memory without opening a network socket. Pass JSON bodies, custom headers, Bearer tokens, cookies, path params, and query strings.'
 				],
 				code: [
 					{

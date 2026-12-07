@@ -36,7 +36,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 
 	const features = [
 		{
-			title: 'FastAPI-Style Routing & Extractors',
+			title: 'Comptime Routing & Extractors',
 			desc: 'Declare path params, Body(T), QueryParams(T), and auth guards right in your handler arguments. Parsed and validated at compile time.',
 			slug: 'routing'
 		},
@@ -56,7 +56,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 			slug: 'auth'
 		},
 		{
-			title: 'Jinja2 Templates & Components',
+			title: 'HTML Templates & Components',
 			desc: 'Render HTML pages and emails with layouts (extends/block/super), includes, macros, slot components (call/caller), and auto-escaping.',
 			slug: 'templates'
 		},
@@ -72,10 +72,10 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 	<section class="hero">
 		<div class="hero-copy">
 			<span class="eyebrow">Built for Zig 0.16.0</span>
-			<h1>FastAPI ergonomics, compiled to one Zig binary.</h1>
+			<h1>A complete web framework for Zig.</h1>
 			<p class="lead">
-				If you know FastAPI, you can pick up Korent in minutes. Routing, validation, Postgres models,
-				Jinja2 templates, caching, and background workers all ship in one fast static binary.
+				Routing, validation, Postgres models, HTML templates, caching, and background workers, all
+				compiled into one fast static binary.
 			</p>
 
 			<div class="cta-row">
