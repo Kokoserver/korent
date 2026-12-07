@@ -358,10 +358,9 @@ pub fn main(init: std.process.Init) !void {
             .dir = env.get("UPLOAD_DIR", "./uploads"),
         }),
         .templates = korent.Templates(.{
-            .embedded = &.{
-                .{ .name = "layouts/base.html", .source = @embedFile("templates/layouts/base.html") },
-                .{ .name = "components/ui.html", .source = @embedFile("templates/components/ui.html") },
-                .{ .name = "emails/welcome.html", .source = @embedFile("templates/emails/welcome.html") },
+            .dir = env.get("TEMPLATES_DIR", "templates"),
+            .globals = &.{
+                .{ .key = "site_name", .value = .{ .string = "Korent Blog" } },
             },
         }),
         .migrations = korent.Migrations(.{

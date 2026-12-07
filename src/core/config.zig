@@ -141,11 +141,19 @@ pub const LiveKitConfig = struct {
     api_secret: []const u8,
 };
 
-/// Kora HTML template engine configuration (embedded `@embedFile`, filesystem `dir`, or both).
+/// Kora HTML template engine configuration.
+/// Point `.dir` (or `.dirs`) at your template directory, and optionally attach default
+/// `.globals` and custom Zig `.helpers` available in every template.
 pub const TemplatesConfig = struct {
-    /// Optional filesystem directory root (e.g. `"templates"`).
+    /// Primary template directory (e.g. `"templates"`).
     dir: ?[]const u8 = null,
-    /// Optional compile-time embedded templates (checked before `dir`).
+    /// Additional template search directories checked in order after `dir`.
+    dirs: []const []const u8 = &.{},
+    /// Default global variables injected into every template (overridable per render).
+    globals: []const template_mod.Field = &.{},
+    /// Custom Zig helper functions callable from any template (e.g. `{{ money(price) }}`).
+    helpers: []const template_mod.Helper = &.{},
+    /// Optional compile-time embedded templates (checked before disk directories).
     embedded: []const template_mod.EmbeddedTemplate = &.{},
 };
 

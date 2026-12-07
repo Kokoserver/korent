@@ -324,3 +324,60 @@ test "ctx.render automatically injects user (without hidden fields), is_authenti
         try std.testing.expectEqualStrings("hi guest|secret=", res.body);
     }
 }
+
+test "Kora supports directory-only config, multi-dir fallback, default globals, and custom helpers" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const app_dir = ".zig-cache/kora_app_dir";
+    const shared_dir = ".zig-cache/kora_shared_dir";
+    try std.Io.Dir.cwd().createDirPath(io, app_dir);
+    try std.Io.Dir.cwd().createDirPath(io, shared_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, app_dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, shared_dir) catch {};
+
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = shared_dir ++ "/base.html",
+        .data = "[{{ site_name }}:{{ year }}]{% block body %}{% endblock %}",
+    });
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = app_dir ++ "/price.html",
+        .data = "{% extends 'base.html' %}{% block body %}={{ money(cents) }}{% endblock %}",
+    });
+
+    const Helpers = struct {
+        fn money(a: std.mem.Allocator, args: korent.kora.CallArgs) korent.kora.Error!korent.kora.Value {
+            const c = if (args.positional.len > 0 and args.positional[0] == .integer) args.positional[0].integer else 0;
+            const s = try std.fmt.allocPrint(a, "${d}.{d:0>2}", .{ @divTrunc(c, 100), @mod(@abs(c), 100) });
+            return .{ .string = s };
+        }
+    };
+
+    const cfg = korent.Config{
+        .templates = korent.Templates(.{
+            .dir = app_dir,
+            .dirs = &.{shared_dir},
+            .globals = &.{
+                .{ .key = "site_name", .value = .{ .string = "Korent" } },
+                .{ .key = "year", .value = .{ .integer = 2026 } },
+            },
+            .helpers = &.{
+                .{ .name = "money", .func = Helpers.money },
+            },
+        }),
+    };
+
+    var app = korent.AppState.init(io, alloc, &cfg);
+    defer app.deinit();
+    try app.initTemplates();
+
+    const eng = app.templates.?;
+    const out = try eng.render("price.html", .{ .cents = @as(i64, 1995) });
+    defer alloc.free(out);
+    try std.testing.expectEqualStrings("[Korent:2026]=$19.95", out);
+
+    // Explicit per-render field overrides global `site_name`
+    const overridden = try eng.render("price.html", .{ .site_name = "Custom", .cents = @as(i64, 500) });
+    defer alloc.free(overridden);
+    try std.testing.expectEqualStrings("[Custom:2026]=$5.00", overridden);
+}

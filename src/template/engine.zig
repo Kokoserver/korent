@@ -18,7 +18,16 @@ const expr_mod = @import("expr.zig");
 
 pub const Value = val_mod.Value;
 pub const Field = val_mod.Field;
+pub const CallArgs = expr_mod.CallArgs;
 pub const Error = expr_mod.Error;
+
+/// Custom Zig helper function callable from any Kora template (e.g. `{{ money(price) }}`, `{{ asset('app.css') }}`).
+pub const HelperFn = *const fn (allocator: std.mem.Allocator, args: CallArgs) Error!Value;
+
+pub const Helper = struct {
+    name: []const u8,
+    func: HelperFn,
+};
 
 pub const EmbeddedTemplate = struct {
     name: []const u8,
@@ -27,15 +36,20 @@ pub const EmbeddedTemplate = struct {
 
 pub const max_depth: usize = 32;
 
-/// Template registry supporting in-memory (`@embedFile`) templates, filesystem directories
-/// (with path-traversal protection), or both (embedded takes precedence over disk).
+/// Template registry supporting one or more filesystem directories (with path-traversal protection),
+/// optional in-memory (`@embedFile`) templates, app-wide `globals`, and custom Zig `helpers`.
 pub const Engine = struct {
     allocator: std.mem.Allocator,
     io: ?std.Io = null,
     dir: ?[]const u8 = null,
+    dirs: []const []const u8 = &.{},
     embedded: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// Named routes (`name -> path pattern`, e.g. `"users.show" -> "/users/:user_id"`) used by `url_for(...)`.
     routes: std.StringHashMapUnmanaged([]const u8) = .empty,
+    /// Default template globals automatically available in every template (overridable per render).
+    globals: std.StringHashMapUnmanaged(Value) = .empty,
+    /// Custom Zig helper functions callable from any template expression.
+    helpers: std.StringHashMapUnmanaged(HelperFn) = .empty,
     owned_route_bufs: std.ArrayList([]const u8) = .empty,
 
     /// Creates an in-memory template engine (ideal with `@embedFile`).
@@ -64,8 +78,20 @@ pub const Engine = struct {
     pub fn deinit(self: *Engine) void {
         self.embedded.deinit(self.allocator);
         self.routes.deinit(self.allocator);
+        self.globals.deinit(self.allocator);
+        self.helpers.deinit(self.allocator);
         for (self.owned_route_bufs.items) |buf| self.allocator.free(buf);
         self.owned_route_bufs.deinit(self.allocator);
+    }
+
+    /// Registers a default global variable available in every rendered template.
+    pub fn addGlobal(self: *Engine, key: []const u8, value: Value) std.mem.Allocator.Error!void {
+        try self.globals.put(self.allocator, key, value);
+    }
+
+    /// Registers a custom Zig helper function callable from any template (e.g. `{{ money(amount) }}`).
+    pub fn addHelper(self: *Engine, name: []const u8, func: HelperFn) std.mem.Allocator.Error!void {
+        try self.helpers.put(self.allocator, name, func);
     }
 
     /// Registers an in-memory template by logical name (e.g. `"emails/welcome.html"`).
@@ -158,12 +184,18 @@ pub const Engine = struct {
         try validateTemplateName(name);
         if (self.embedded.get(name)) |src| return src;
 
+        const io = self.io orelse return error.TemplateNotFound;
         if (self.dir) |root_dir| {
-            const io = self.io orelse return error.TemplateNotFound;
             const full_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, root_dir, "/\\"), name });
-            return std.Io.Dir.cwd().readFileAlloc(io, full_path, arena, .limited(4 * 1024 * 1024)) catch {
-                return error.TemplateNotFound;
-            };
+            if (std.Io.Dir.cwd().readFileAlloc(io, full_path, arena, .limited(4 * 1024 * 1024))) |data| {
+                return data;
+            } else |_| {}
+        }
+        for (self.dirs) |root_dir| {
+            const full_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, root_dir, "/\\"), name });
+            if (std.Io.Dir.cwd().readFileAlloc(io, full_path, arena, .limited(4 * 1024 * 1024))) |data| {
+                return data;
+            } else |_| {}
         }
         return error.TemplateNotFound;
     }
@@ -253,9 +285,16 @@ const RenderState = struct {
     fn init(arena: std.mem.Allocator, engine: *const Engine, defaults: []const Field, root_val: Value) Error!RenderState {
         var state = RenderState{ .arena = arena, .engine = engine };
         var root_scope = Scope{ .isolated = true };
+        // 1. App-wide globals from Engine/TemplatesConfig
+        var git = engine.globals.iterator();
+        while (git.next()) |kv| {
+            try root_scope.vars.put(arena, kv.key_ptr.*, kv.value_ptr.*);
+        }
+        // 2. Per-request defaults (user, is_authenticated, request)
         for (defaults) |f| {
             try root_scope.vars.put(arena, f.key, f.value);
         }
+        // 3. Explicit per-render context (highest precedence)
         switch (root_val) {
             .object => |fields| {
                 for (fields) |f| {
@@ -851,6 +890,9 @@ const RenderState = struct {
                 }
                 const resolved = try buildRouteUrl(self.arena, pattern, fields);
                 return .{ .string = resolved };
+            }
+            if (self.engine.helpers.get(name)) |helper_fn| {
+                return helper_fn(self.arena, args);
             }
         }
 
