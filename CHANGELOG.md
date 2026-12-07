@@ -21,6 +21,23 @@
 - Rate limiting now uses the socket peer address rather than untrusted `X-Forwarded-For`, with a per-client bucket.
 - Rejects JWT secrets shorter than 32 bytes at server startup and removes hard-coded example fallbacks.
 
+## v0.5.0 - 2026-12-07
+
+### Added
+- Jinja2-compatible templates with inheritance, includes, imports, and slot components.
+- FastAPI-style `AppState` lifecycle hooks and a dedicated `RedisCacheWith` cache.
+- Updated examples and documentation for the new template, lifecycle, cache, and HTTP client features.
+
+## v0.4.1 - 2026-12-04
+
+### Added
+- An ergonomic outbound HTTP client through `korent.http` and `ctx.http()`.
+
+## v0.4.0 - 2026-12-04
+
+### Added
+- Environment-file layering, URL parsing, runtime CSRF protection, security headers, partial `Model.create`, and cookie helpers.
+
 ## v0.3.0
 
 ### Added
