@@ -8,7 +8,7 @@ pub const std_options: std.Options = .{
 };
 
 // ============================================================================
-// Models (Django-style auto-DDL + Eloquent-style hidden fields)
+// Models (Django-style auto-DDL + partial/functional indexes + hidden fields)
 // ============================================================================
 
 const User = struct {
@@ -20,21 +20,62 @@ const User = struct {
     email: m.EmailField(.{ .unique = true }),
     password_hash: m.TextField(.{}),
     is_active: m.BoolField(.{ .default = true }),
+    created_at: m.TimestampField(.{ .auto_now_add = true }),
 };
 
 const Post = struct {
     pub const table_name = "posts";
+    pub const indexes = &[_]korent.Index{
+        .{ .columns = &.{ "user_id", "slug" }, .unique = true },
+    };
 
     id: m.UuidField(.{ .primary_key = true }),
-    user_id: m.ForeignKey(User, .{ .on_delete = .cascade }),
+    user_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
     title: m.CharField(.{ .min_len = 3, .max_len = 200 }),
     slug: m.CharField(.{ .min_len = 2, .max_len = 120, .unique = true }),
     body: m.TextField(.{}),
     published: m.BoolField(.{ .default = true }),
+    created_at: m.TimestampField(.{ .auto_now_add = true }),
 };
 
 // ============================================================================
-// Request Schemas
+// Shared Application State & FastAPI-style Lifecycle Hooks
+// ============================================================================
+
+const BlogServices = struct {
+    site_name: []const u8,
+    webhook_url: []const u8,
+};
+
+var blog_services = BlogServices{
+    .site_name = "Korent Blog",
+    .webhook_url = "",
+};
+
+fn setupInfra(app: *korent.AppState) !void {
+    // Runs BEFORE Korent auto-connects. You can also set `.auto_connect = false`
+    // and call `app.connectDb()`, `app.connectRedis()`, `app.connectCache()` yourself.
+    app.setState(BlogServices, &blog_services);
+}
+
+fn onReady(app: *korent.AppState) !void {
+    const svc = app.state(BlogServices).?;
+    std.log.info("{s} subsystems initialized (db={}, cache={}, jobs={})", .{
+        svc.site_name,
+        app.db != null,
+        app.cache != null,
+        app.jobs != null,
+    });
+}
+
+fn onShutdown(app: *korent.AppState) !void {
+    if (app.state(BlogServices)) |svc| {
+        std.log.info("Flushing telemetry and shutting down {s}", .{svc.site_name});
+    }
+}
+
+// ============================================================================
+// Request & Response Schemas
 // ============================================================================
 
 const RegisterReq = struct {
@@ -60,6 +101,11 @@ const UpdatePostReq = struct {
     body: v.StringField(.{ .min_len = 1, .max_len = 50_000 }),
 };
 
+const AuthResponse = struct {
+    access_token: []const u8,
+    token_type: []const u8,
+};
+
 const PostCreatedJob = struct {
     post_id: korent.Uuid,
     author_id: []const u8,
@@ -67,78 +113,90 @@ const PostCreatedJob = struct {
 };
 
 // ============================================================================
-// Auth Handlers
+// Auth Handlers (HttpOnly cookies + Bearer JWT + Jinja2 welcome email render)
 // ============================================================================
 
-fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !void {
+fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result(AuthResponse) {
     if (try korent.Model(User).findBy(ctx.db, .email, body.data.email.value)) |_| {
-        return ctx.status(409, .{ .detail = "Email already registered" });
+        return .conflict("Email already registered");
     }
 
     const hash = try korent.password.hash(ctx.arena, ctx.io, body.data.password.value);
     const id = korent.Uuid.v4(ctx.io);
 
+    // Omitted DB-defaulted fields (`is_active`, `created_at`) are filled automatically by Postgres.
     const user = try korent.Model(User).create(ctx.db, .{
         .id = id,
         .username = body.data.username.value,
         .email = body.data.email.value,
         .password_hash = hash,
-        .is_active = true,
     });
 
-    var id_buf: [36]u8 = undefined;
-    const token = try ctx.signToken(id.toString(&id_buf), "member");
-    try ctx.created(.{
-        .user = user,
-        .access_token = token,
-        .token_type = "bearer",
-    });
-}
-
-fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
-    const user = (try korent.Model(User).includeAll().findBy(ctx.db, .email, body.data.email.value)) orelse {
-        return ctx.status(401, .{ .detail = "Invalid credentials" });
-    };
-
-    if (!korent.password.verify(ctx.arena, ctx.io, user.password_hash.value, body.data.password.value)) {
-        return ctx.status(401, .{ .detail = "Invalid credentials" });
+    // Render Jinja2 welcome email HTML using inherited layout + slot component.
+    if (ctx.templates != null) {
+        const svc = ctx.appState(BlogServices);
+        const email_html = ctx.renderToString("emails/welcome.html", .{
+            .site_name = if (svc) |s| s.site_name else "Korent Blog",
+            .username = user.username.value,
+            .dashboard_url = "https://blog.example.com/dashboard",
+        }) catch "";
+        std.log.info("Prepared welcome email ({d} bytes) for {s}", .{ email_html.len, user.email.value });
     }
 
     var id_buf: [36]u8 = undefined;
-    const token = try ctx.signToken(user.id.value.toString(&id_buf), "member");
-    try ctx.ok(.{
-        .access_token = token,
+    const tokens = try ctx.setAuthCookies(id.toString(&id_buf), "member");
+    return .created(.{
+        .access_token = tokens.access_token,
         .token_type = "bearer",
     });
 }
 
-fn me(ctx: *korent.Context, user: korent.AuthUser) !void {
-    const uid = korent.Uuid.parse(user.sub) catch return ctx.status(401, .{ .detail = "Invalid token subject" });
-
-    const profile = (try korent.Model(User).findById(ctx.db, uid)) orelse {
-        return ctx.status(404, .{ .detail = "User not found" });
+fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !korent.Result(AuthResponse) {
+    const user = (try korent.Model(User).includeAll().findBy(ctx.db, .email, body.data.email.value)) orelse {
+        return .unauthorized("Invalid credentials");
     };
-    try ctx.ok(profile);
+
+    if (!korent.password.verify(ctx.arena, ctx.io, user.password_hash.value, body.data.password.value)) {
+        return .unauthorized("Invalid credentials");
+    }
+
+    var id_buf: [36]u8 = undefined;
+    const tokens = try ctx.setAuthCookies(user.id.value.toString(&id_buf), "member");
+    return .ok(.{
+        .access_token = tokens.access_token,
+        .token_type = "bearer",
+    });
+}
+
+fn logout(ctx: *korent.Context) !korent.NoContent {
+    try ctx.clearAuthCookies();
+    return .{};
+}
+
+fn me(ctx: *korent.Context, user: korent.AuthUser) !korent.Result(User) {
+    const uid = korent.Uuid.parse(user.sub) catch return .unauthorized("Invalid token subject");
+    const profile = (try korent.Model(User).includeAll().findById(ctx.db, uid)) orelse {
+        return .notFound("User not found");
+    };
+    return .ok(profile);
 }
 
 // ============================================================================
-// Blog Post CRUD + Relationships + Storage + Realtime + Jobs
+// Blog Post CRUD + Relationships + Dedicated Cache + Storage + Outbound HTTP
 // ============================================================================
 
-fn listPosts(ctx: *korent.Context) !void {
-    const query = try korent.Query(Post).fromDatabase(ctx.db);
-    const posts = try query
+fn listPosts(ctx: *korent.Context) ![]Post {
+    const query = try korent.Query(Post).includeAll().fromDatabase(ctx.db);
+    return try query
         .orderBy(.title, .asc)
         .limit(20)
         .offset(0)
         .fetch("published = $1", .{true});
-
-    try ctx.ok(posts);
 }
 
 fn getPost(ctx: *korent.Context, post_id: korent.Uuid) !void {
     const post = (try korent.Model(Post).findById(ctx.db, post_id)) orelse {
-        return ctx.status(404, .{ .detail = "Post not found" });
+        return ctx.notFound("Post not found");
     };
     const author = try korent.Model(Post).belongsTo(ctx.db, User, post.user_id);
 
@@ -148,8 +206,8 @@ fn getPost(ctx: *korent.Context, post_id: korent.Uuid) !void {
     });
 }
 
-fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(CreatePostReq)) !void {
-    const author_id = korent.Uuid.parse(user.sub) catch return ctx.status(401, .{ .detail = "Invalid token subject" });
+fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(CreatePostReq)) !korent.Result(Post) {
+    const author_id = korent.Uuid.parse(user.sub) catch return .unauthorized("Invalid token subject");
 
     const post = try korent.Model(Post).create(ctx.db, .{
         .id = korent.Uuid.v4(ctx.io),
@@ -176,27 +234,37 @@ fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(Cre
         if (msg.len > 0) hub.broadcast("posts", msg, null);
     }
 
-    try ctx.created(post);
+    // Optional outbound webhook via built-in `ctx.http()` client
+    if (ctx.appState(BlogServices)) |svc| {
+        if (svc.webhook_url.len > 0) {
+            _ = ctx.http().postJson(svc.webhook_url, .{
+                .event = "post.created",
+                .title = post.title.value,
+            }, .{}) catch {};
+        }
+    }
+
+    return .created(post);
 }
 
-fn updatePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid, body: korent.Body(UpdatePostReq)) !void {
+fn updatePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid, body: korent.Body(UpdatePostReq)) !korent.Result(Post) {
     const updated = (try korent.Model(Post).update(ctx.db, post_id, .{
         .title = body.data.title.value,
         .body = body.data.body.value,
-    })) orelse return ctx.status(404, .{ .detail = "Post not found" });
+    })) orelse return .notFound("Post not found");
 
-    try ctx.ok(updated);
+    return .ok(updated);
 }
 
-fn deletePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid) !void {
+fn deletePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid) !korent.Result(korent.NoContent) {
     const deleted = try korent.Model(Post).deleteById(ctx.db, post_id);
-    if (!deleted) return ctx.status(404, .{ .detail = "Post not found" });
-    try ctx.ok(.{ .deleted = true });
+    if (!deleted) return .notFound("Post not found");
+    return .ok(.{});
 }
 
 fn getAuthorPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
     const author = (try korent.Model(User).findById(ctx.db, user_id)) orelse {
-        return ctx.status(404, .{ .detail = "User not found" });
+        return ctx.notFound("User not found");
     };
     const Relations = korent.ModelRegistry(.{ User, Post });
     const author_with_posts = try Relations.Model(User).load(Post, ctx.db, author);
@@ -205,17 +273,26 @@ fn getAuthorPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
 }
 
 fn uploadAvatar(ctx: *korent.Context, user: korent.AuthUser) !void {
-    const store = ctx.storage orelse return ctx.status(500, .{ .detail = "Storage not configured" });
+    const store = ctx.storage orelse return ctx.serverError("Storage not configured");
 
-    const form = try ctx.req.multiFormData();
-    const file = form.get("file") orelse return ctx.status(400, .{ .detail = "Missing 'file' field" });
+    const form = try ctx.multipart();
+    const file = form.file("file") orelse return ctx.badRequest("Missing 'file' upload field");
 
     const key = try std.fmt.allocPrint(ctx.arena, "avatars/{s}/{s}", .{
         user.sub,
-        file.filename orelse "avatar.bin",
+        file.filename,
     });
-    try store.put(ctx.arena, key, file.value, "application/octet-stream");
-    try ctx.created(.{ .key = key, .size = file.value.len });
+    try store.put(ctx.arena, key, file.data, file.content_type);
+    try ctx.created(.{ .key = key, .size = file.data.len });
+}
+
+fn previewWelcomeEmail(ctx: *korent.Context) !void {
+    const svc = ctx.appState(BlogServices);
+    try ctx.render("emails/welcome.html", .{
+        .site_name = if (svc) |s| s.site_name else "Korent Blog",
+        .username = "ada lovelace",
+        .dashboard_url = "https://blog.example.com/dashboard",
+    });
 }
 
 // ============================================================================
@@ -238,35 +315,54 @@ fn processNotificationJob(allocator: std.mem.Allocator, queue: []const u8, paylo
 // ============================================================================
 
 pub fn main(init: std.process.Init) !void {
-    var env = try korent.Env.load(init, ".env");
+    var env = try korent.Env.loadFiles(init, &.{ "../../.env", ".env" });
     defer env.deinit();
+
+    blog_services.webhook_url = env.get("POST_WEBHOOK_URL", "");
+    const app_origin = env.get("APP_ORIGIN", "http://localhost:5173");
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
-        .debug = true,
-        .cors = korent.Cors(.{}),
+        .debug = env.getBool("DEBUG", true),
+        .cors = korent.Cors(.{
+            .allow_origins = &.{app_origin},
+            .allow_credentials = true,
+        }),
+        .csrf = korent.Csrf(.{
+            .exempt_prefixes = &.{"/webhooks/"},
+        }),
         .rate_limit = korent.RateLimit(.{ .max_requests = 120, .window_seconds = 60 }),
+        .middleware = &.{
+            korent.securityHeaders(.{}),
+        },
         .docs = korent.Docs(.{
             .title = "Korent Blog API",
-            .version = "0.1.0",
+            .version = "0.5.0",
         }),
         .auth = korent.Auth(.{
-            .jwt_secret = env.get("JWT_SECRET", ""),
+            .jwt_secret = env.get("JWT_SECRET", "dev-blog-secret-key-at-least-32-bytes-long!"),
             .token_ttl_seconds = 3600,
         }),
         .db = korent.Database(.{
-            .host = env.get("DB_HOST", "127.0.0.1"),
-            .port = env.getInt(u16, "DB_PORT", 5432),
-            .username = env.get("DB_USER", "korent"),
-            .password = env.get("DB_PASS", "korent"),
-            .database = env.get("DB_NAME", "korent_blog"),
+            .url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }, "postgres://korent:korent@127.0.0.1:5432/korent_blog"),
         }),
+        // Worker & rate-limit Redis (DB 0)
         .redis = korent.Redis(.{
-            .host = env.get("REDIS_HOST", "127.0.0.1"),
-            .port = env.getInt(u16, "REDIS_PORT", 6379),
+            .url = env.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
+        }),
+        // Dedicated Cache Redis (DB 1 — decoupled from worker Redis!)
+        .cache = korent.RedisCacheWith(.{
+            .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1"),
         }),
         .storage = korent.LocalStorage(.{
             .dir = env.get("UPLOAD_DIR", "./uploads"),
+        }),
+        .templates = korent.Templates(.{
+            .embedded = &.{
+                .{ .name = "layouts/base.html", .source = @embedFile("templates/layouts/base.html") },
+                .{ .name = "components/ui.html", .source = @embedFile("templates/components/ui.html") },
+                .{ .name = "emails/welcome.html", .source = @embedFile("templates/emails/welcome.html") },
+            },
         }),
         .migrations = korent.Migrations(.{
             korent.autoMigration(1, "init_blog_schema", .{ User, Post }),
@@ -278,23 +374,30 @@ pub fn main(init: std.process.Init) !void {
             korent.Include("/auth", korent.Routes(.{
                 korent.Post("/register", register),
                 korent.Post("/login", login),
+                korent.Post("/logout", logout),
                 korent.Get("/me", me),
-            })),
+            })).tag("Auth"),
             korent.Include("/posts", korent.Routes(.{
                 korent.Get("", listPosts),
                 korent.Post("", createPost),
                 korent.Get("/:post_id", getPost),
                 korent.Put("/:post_id", updatePost),
                 korent.Delete("/:post_id", deletePost),
-            })),
+            })).tag("Posts"),
             korent.Include("/users", korent.Routes(.{
                 korent.Get("/:user_id/posts", getAuthorPosts),
                 korent.Post("/avatar", uploadAvatar),
-            })),
+            })).tag("Users"),
+            korent.Get("/preview/welcome-email", previewWelcomeEmail).tag("Preview"),
             korent.Ws("/ws/:room", onFeedMessage),
         }),
     });
     defer app.deinit();
+
+    // FastAPI-style lifecycle hooks (each receives `*korent.AppState`)
+    _ = app.beforeStartup(&.{setupInfra})
+        .afterStartup(&.{onReady})
+        .beforeShutdown(&.{onShutdown});
 
     try app.run(init);
 }
