@@ -1019,13 +1019,13 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 		slug: 'templates',
 		title: 'Kora Templates & Components',
 		group: 'Batteries',
-		description: 'Kora is Korent\'s built-in HTML template engine with layouts, partials, macros, slot components, loops, filters, and automatic HTML escaping.',
+		description: 'Kora is Korent\'s built-in HTML template engine with strict variables, auto-escaped interpolation, brace-delimited control flow, and slot components.',
 		sections: [
 			{
 				id: 'setup',
 				heading: 'Rendering HTML Pages and Emails with Kora',
 				paragraphs: [
-					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. Point .dir (or .dirs for multiple folders) at your templates directory and Kora loads layouts, partials, and components automatically with built-in path-traversal protection.',
+					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. Point .dir (or .dirs for multiple folders) at your templates directory and Kora loads templates and components automatically with built-in path-traversal protection. Templates may be named .html, .kora, or .kora.html; an .html render/include path also resolves its .kora.html file, and an extensionless path tries .kora.html then .kora. Components are resolved from components/{Name}.kora or components/{Name}.kora.html.',
 					'Pass default .globals and custom Zig .helpers in Templates(.{ ... }) for static values and formatting functions. For values derived from live application state, set .context to a function taking *korent.AppState and *korent.TemplateContext; it runs for every request render, and ctx.set(...) adds defaults. Call ctx.render("pages/welcome.html", .{ ... }) to send HTML, or ctx.renderToString("emails/invite.html", .{ ... }) for email bodies.'
 				],
 				code: [
@@ -1066,72 +1066,73 @@ fn previewInvite(ctx: *korent.Context) !void {
         .invite_url = "https://tichly.app/join/abc",
     });
 }`
+					},
+					{
+						lang: 'bash',
+						title: 'Template file resolution',
+						code: `templates/
+├── pages/home.kora.html
+├── partials/footer.kora.html
+└── components/Card.kora.html
+
+ctx.render("pages/home.html")    -> pages/home.kora.html
+ctx.render("pages/home")         -> pages/home.kora.html, then pages/home.kora
+@include("partials/footer.html") -> partials/footer.kora.html
+<Card>                           -> components/Card.kora, then components/Card.kora.html`
 					}
 				]
 			},
 			{
-				id: 'inheritance-components',
-				heading: 'Layouts, Partials, Imports and Slot Components',
+				id: 'components-slots',
+				heading: 'Components and Slots',
 				paragraphs: [
-					'Share page and email shells with {% extends "emails/base.html" %}, {% block content %}...{% endblock %}, and {{ super() }}.',
-					'Build reusable UI components with {% macro %}, {% import "components/ui.html" as ui %}, {% from "..." import button as cta %}, and slot-based {% call ui.card("Title") %}...{% endcall %} using {{ caller() }}. Include partials with {% include "partials/footer.html" %}, optional ignore missing, scoped data with { label: "Pro" }, and isolated only scopes.'
+					'Kora uses components instead of template inheritance and macros. A component declares its required inputs with @props; its default content is rendered by <slot>, and named content is passed with <template slot="name"> and received by <slot name="name">. Place components in components/Card.kora or components/Card.kora.html.',
+					'Use @include("partials/footer.html") for a partial. Includes use the same filename resolution as ctx.render, so a .html path can resolve its .kora.html file. Components receive only declared attributes and built-in template defaults; their slots render in the caller’s lexical scope.'
 				],
 				code: [
 					{
 						lang: 'html',
-						title: 'components/ui.html',
-						code: `{% macro button(label, href="#", variant="primary") -%}
-<a href="{{ href }}" class="btn btn-{{ variant }}">{{ label }}</a>
-{%- endmacro %}
-
-{% macro card(title) -%}
+						title: 'components/Card.kora',
+						code: `@props(title)
 <section class="card">
-  <h2>{{ title }}</h2>
-  <div class="card-body">{{ caller() }}</div>
-</section>
-{%- endmacro %}`
+  <h2>{title}</h2>
+  <div class="card-body"><slot></slot></div>
+  <footer><slot name="actions">No actions</slot></footer>
+</section>`
 					},
 					{
 						lang: 'html',
 						title: 'emails/invite.html',
-						code: `{% extends "emails/base.html" %}
-{% import "components/ui.html" as ui %}
-{% from "components/ui.html" import button as cta %}
-
-{% block title %}Join {{ tenant_name }}{% endblock %}
-
-{% block content %}
-  {% call ui.card("You're invited to " ~ tenant_name) %}
-    <p>Hello, <strong>{{ (inviter_name or 'A team member') | title }}</strong> invited you.</p>
-    {{ cta("Accept Invitation", href=invite_url, variant="dark") }}
-    {% include "partials/footer.html" ignore missing %}
-  {% endcall %}
-{% endblock %}`
+						code: `<Card title={"Join " ~ tenant_name}>
+  <p>Hello, <strong>{(inviter_name or 'A team member') | title}</strong> invited you.</p>
+  <template slot="actions"><a href="{invite_url}">Accept Invitation</a></template>
+</Card>`
 					}
 				]
 			},
 			{
 				id: 'syntax-filters',
-				heading: 'Automatic User Context, Named Routes (url_for) and Filters',
+				heading: 'Syntax, Escaping, and Template Context',
 				paragraphs: [
 					'Every ctx.render and ctx.renderToString call automatically injects user (loaded via ctx.setUser, korent.loadUser, or CurrentUser, with pub const hidden fields like password_hash stripped), is_authenticated, and request (request.path and request.method). Any explicit field you pass in ctx.render overrides these defaults.',
-					'Give routes names with .name("users.show") or group names with Include("/users", ...).name("users"), then link to them inside templates with {{ url_for("users.show", user_id=user.id, tab="posts") }} or in Zig with try ctx.urlFor("users.show", .{ .user_id = id }).',
-					'Every {{ ... }} value is HTML-escaped automatically to prevent XSS. Use {{ html | safe }} when you intentionally want to output trusted HTML. Supported tags include {% for item in items %} (with loop.index, loop.index0, loop.first, loop.last, loop.length, and {% else %}), {% if %}, {% elif %}, {% else %}, {% set %}, {% with %}, {% raw %}, {# comments #}, and {{- / -}} whitespace trimming.',
-					'Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape (or e), safe, default (or d), length (or count), join, replace, truncate, first, last, reverse, abs, int, string, and json (or tojson).'
+					'Give routes names with .name("users.show") or group names with Include("/users", ...).name("users"), then link to them inside templates with {url_for("users.show", user_id=user.id, tab="posts")} or in Zig with try ctx.urlFor("users.show", .{ .user_id = id }).',
+					'Use {expression} for HTML-escaped output and {! expression !} only when raw output is intentional. Undefined variables fail with an error. @set updates the nearest existing lexical binding, including from inside a loop; new names stay local to the current scope.',
+					'Control flow uses @if (condition) { ... } @else { ... } and @for (item in items) { ... }; control-only lines automatically lose their indentation and trailing newline. Comments use @* ... *@. Write @@ for a literal @ and {{ or }} for literal braces, including braces in inline CSS and JavaScript. Use @raw { ... } for a larger block of literal CSS or JavaScript.',
+					'Templates may declare required top-level inputs with @props(user, items). Use @include("partials/footer.html") for partials. Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape (or e), safe, default (or d), length (or count), join, replace, truncate, first, last, reverse, abs, int, string, and json (or tojson). {...} escapes automatically; use {! ... !} or the safe filter only when raw output is intentional. The escape filter escapes explicitly without double-escaping.'
 				],
 				code: [
 					{
 						lang: 'html',
 						title: 'Using automatic user context and url_for in a navbar',
 						code: `<nav>
-  <a href="{{ url_for('users.index') }}" class="{% if request.path == url_for('users.index') %}active{% endif %}">
+  <a href="{url_for('users.index')}" class="@if (request.path == url_for('users.index')) {active}">
     Users
   </a>
-  {% if is_authenticated %}
-    <a href="{{ url_for('users.show', user_id=user.id) }}">Hi, {{ user.username }}</a>
-  {% else %}
-    <a href="{{ url_for('auth.login') }}">Sign in</a>
-  {% endif %}
+  @if (is_authenticated) {
+    <a href="{url_for('users.show', user_id=user.id)}">Hi, {user.username}</a>
+  } @else {
+    <a href="{url_for('auth.login')}">Sign in</a>
+  }
 </nav>`
 					}
 				]

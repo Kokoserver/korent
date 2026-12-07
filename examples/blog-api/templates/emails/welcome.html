@@ -1,12 +1,6 @@
-{% extends "layouts/base.html" %}
-{% import "components/ui.html" as ui %}
-{% from "components/ui.html" import button as cta %}
-
-{% block title %}Welcome to {{ site_name }}, {{ username | title }}{% endblock %}
-
-{% block content %}
-  {% call ui.card("Welcome to " ~ site_name) %}
-    <p>Hi <strong>{{ (username or 'friend') | title }}</strong>, your writer account is ready.</p>
-    <p style="margin-top: 20px;">{{ cta("Open Dashboard", href=dashboard_url, variant="primary") }}</p>
-  {% endcall %}
-{% endblock %}
+<EmailLayout title={"Welcome to " ~ site_name ~ ", " ~ (username | title)}>
+  <Card heading={"Welcome to " ~ site_name}>
+    <p>Hi <strong>{(username or 'friend') | title}</strong>, your writer account is ready.</p>
+    <Button label="Open Dashboard" href={dashboard_url} variant="primary" />
+  </Card>
+</EmailLayout>

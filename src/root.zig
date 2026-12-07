@@ -79,7 +79,7 @@ pub const jsonLogFn = @import("core/logger.zig").jsonLogFn;
 pub const logger = @import("core/logger.zig");
 pub const http = @import("core/http_client.zig");
 pub const HttpClient = http.Client;
-/// Kora: Korent's built-in HTML template engine (layouts, partials, macros, slot components, and `url_for`).
+/// Kora: Korent's built-in HTML template engine (strict variables, escaped interpolation, control flow, slot components, and `url_for`).
 pub const kora = @import("template/engine.zig");
 pub const Kora = kora.Engine;
 pub const KoraTemplate = kora.EmbeddedTemplate;
