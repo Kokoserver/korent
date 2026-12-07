@@ -60,7 +60,7 @@ export const docs: DocPage[] = [
 						title: 'Create a project and add Korent',
 						code: `mkdir my-api && cd my-api
 zig init
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.4.1"`
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.5.0"`
 					},
 					{
 						lang: 'zig',
