@@ -84,6 +84,8 @@
 				<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')}>Routing</a>
 				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')}>ORM</a>
 				<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
+				<a href={resolve('/releases')} class:active={page.url.pathname.startsWith('/releases')}>Releases</a>
+				<a href={resolve('/contributing')} class:active={page.url.pathname.startsWith('/contributing')}>Contribute</a>
 				<a href={resolve('/llms.txt')}>LLM index</a>
 			</nav>
 		</div>
@@ -109,6 +111,17 @@
 </header>
 
 {@render children()}
+
+<footer class="site-footer">
+	<div class="footer-inner">
+		<span>Korent · Zig web framework</span>
+		<nav aria-label="More">
+			<a href={resolve('/releases')}>Releases</a>
+			<a href={resolve('/contributing')}>Contributing</a>
+			<a href="https://github.com/Kokoserver/korent" target="_blank" rel="noreferrer">GitHub</a>
+		</nav>
+	</div>
+</footer>
 
 {#if searchOpen}
 	<div
@@ -334,6 +347,33 @@
 		color: var(--text-muted);
 		font-size: 0.9rem;
 		margin: 0;
+	}
+
+	.site-footer {
+		border-top: 1px solid var(--border);
+	}
+
+	.footer-inner {
+		max-width: 1360px;
+		margin: 0 auto;
+		padding: 1.25rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		color: var(--text-faint);
+		font-size: 0.82rem;
+	}
+
+	.footer-inner nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1rem;
+	}
+
+	.footer-inner a:hover {
+		color: var(--text);
 	}
 
 	@media (max-width: 760px) {
