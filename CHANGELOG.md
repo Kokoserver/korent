@@ -2,7 +2,16 @@
 
 ## Unreleased
 
+## v0.6.0 - 2026-12-07
+
+### Added
+- Kora template context builders that receive `*korent.AppState` and add dynamic defaults with `korent.TemplateContext`.
+- Named template routes with `url_for(...)` and `ctx.urlFor(...)`, plus automatic `user`, `is_authenticated`, and `request` template values.
+- Directory-first template loading, reusable Kora components, custom template helpers, and static template globals.
+- FastAPI-style `AppState` lifecycle hooks for connecting and managing application resources.
 - Added `Routes(.{ ... })` for simpler reusable route groups.
+
+### Security
 - Made JWT revocation checks and configured rate limiting fail closed when Redis is unavailable.
 - Rate limiting now uses the socket peer address rather than untrusted `X-Forwarded-For`, with a per-client bucket.
 - Rejects JWT secrets shorter than 32 bytes at server startup and removes hard-coded example fallbacks.
