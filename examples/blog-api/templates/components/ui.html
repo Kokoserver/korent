@@ -1,0 +1,10 @@
+{% macro button(label, href="#", variant="primary") -%}
+<a href="{{ href }}" style="display: inline-block; padding: 12px 22px; border-radius: 10px; text-decoration: none; font-weight: 600; background: {{ '#162720' if variant == 'primary' else '#c48a57' }}; color: #faf8f5;">{{ label }}</a>
+{%- endmacro %}
+
+{% macro card(heading) -%}
+<section>
+  <h1 style="margin: 0 0 12px; font-size: 22px;">{{ heading }}</h1>
+  <div style="font-size: 15px; line-height: 1.6; color: #57534e;">{{ caller() }}</div>
+</section>
+{%- endmacro %}
