@@ -409,10 +409,19 @@ pub const Context = struct {
     }
 
     /// Renders a named template configured via `Config.templates` into a `ctx.arena` string.
-    /// Automatically injects `user` (from `ctx.setUser` / `loadUser`, with `hidden` fields stripped),
-    /// `is_authenticated`, and `request` (`path`, `method`); explicit fields in `data` override them.
+    /// Runs the configured app-context builder, then injects `user`, `is_authenticated`, and `request`;
+    /// explicit fields in `data` override all defaults.
     pub fn renderToString(self: *Context, name: []const u8, data: anytype) ![]u8 {
         const eng = self.templates orelse return error.TemplatesNotConfigured;
+        var template_context = template_mod.TemplateContext.init(self.arena);
+        if (self.app) |app| {
+            if (app.cfg.templates) |templates_cfg| {
+                if (templates_cfg.context) |build_context| {
+                    try build_context(app, &template_context);
+                }
+            }
+        }
+
         const user_val: template_val.Value = if (active_request_user.ptr) |ptr|
             if (active_request_user.to_template_value) |conv|
                 try conv(self.arena, ptr)
@@ -430,7 +439,10 @@ pub const Context = struct {
             .{ .key = "is_authenticated", .value = .{ .boolean = user_val != .null } },
             .{ .key = "request", .value = .{ .object = &req_fields } },
         };
-        return eng.renderWithDefaults(self.arena, name, &defaults, data);
+        var all_defaults: std.ArrayList(template_val.Field) = .empty;
+        try all_defaults.appendSlice(self.arena, template_context.items());
+        try all_defaults.appendSlice(self.arena, &defaults);
+        return eng.renderWithDefaults(self.arena, name, all_defaults.items, data);
     }
 
     /// Renders a named Jinja2 template and sends it as a `200 OK` HTML response.

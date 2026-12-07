@@ -141,19 +141,25 @@ pub const LiveKitConfig = struct {
     api_secret: []const u8,
 };
 
+/// Builds additional default template values from live application state.
+pub const TemplateContextFn = *const fn (
+    app: *lifecycle.AppState,
+    context: *template_mod.TemplateContext,
+) anyerror!void;
+
 /// Kora HTML template engine configuration.
-/// Point `.dir` (or `.dirs`) at your template directory, and optionally attach default
-/// `.globals` and custom Zig `.helpers` available in every template.
 pub const TemplatesConfig = struct {
     /// Primary template directory (e.g. `"templates"`).
     dir: ?[]const u8 = null,
-    /// Additional template search directories checked in order after `dir`.
+    /// Additional directories searched in order after `dir`.
     dirs: []const []const u8 = &.{},
-    /// Default global variables injected into every template (overridable per render).
+    /// Static default variables available in every template.
     globals: []const template_mod.Field = &.{},
-    /// Custom Zig helper functions callable from any template (e.g. `{{ money(price) }}`).
+    /// Custom Zig functions callable from templates.
     helpers: []const template_mod.Helper = &.{},
-    /// Optional compile-time embedded templates (checked before disk directories).
+    /// Dynamic default values built for every render from the live `AppState`.
+    context: ?TemplateContextFn = null,
+    /// Optional compile-time embedded templates (checked before filesystem directories).
     embedded: []const template_mod.EmbeddedTemplate = &.{},
 };
 

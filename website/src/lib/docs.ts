@@ -1026,21 +1026,26 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 				heading: 'Rendering HTML Pages and Emails with Kora',
 				paragraphs: [
 					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. Point .dir (or .dirs for multiple folders) at your templates directory and Kora loads layouts, partials, and components automatically with built-in path-traversal protection.',
-					'Pass default .globals and custom Zig .helpers right in Templates(.{ ... }) so every template has access to shared values and formatting functions without passing them on every render. Call ctx.render("pages/welcome.html", .{ ... }) to send HTML, or ctx.renderToString("emails/invite.html", .{ ... }) for email bodies.'
+					'Pass default .globals and custom Zig .helpers in Templates(.{ ... }) for static values and formatting functions. For values derived from live application state, set .context to a function taking *korent.AppState and *korent.TemplateContext; it runs for every request render, and ctx.set(...) adds defaults. Call ctx.render("pages/welcome.html", .{ ... }) to send HTML, or ctx.renderToString("emails/invite.html", .{ ... }) for email bodies.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Point to your templates directory with default globals and helpers',
+						title: 'Configure template globals, helpers, and app context',
 						code: `fn formatMoney(alloc: std.mem.Allocator, args: korent.kora.CallArgs) korent.kora.Error!korent.kora.Value {
     const cents = if (args.positional.len > 0 and args.positional[0] == .integer) args.positional[0].integer else 0;
     const text = try std.fmt.allocPrint(alloc, "\${d}.{d:0>2}", .{ @divTrunc(cents, 100), @mod(@abs(cents), 100) });
     return .{ .string = text };
 }
 
+fn addTemplateContext(app: *korent.AppState, context: *korent.TemplateContext) !void {
+    try context.set("debug_mode", app.debug);
+}
+
 var app = korent.Korent(.{
     .templates = korent.Templates(.{
         .dir = "templates",
+        .context = addTemplateContext,
         .globals = &.{
             .{ .key = "site_name", .value = .{ .string = "My App" } },
             .{ .key = "year", .value = .{ .integer = 2026 } },

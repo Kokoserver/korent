@@ -29,6 +29,37 @@ pub const Helper = struct {
     func: HelperFn,
 };
 
+/// Arena-backed builder passed to `TemplatesConfig.context` functions so they can inject
+/// default template variables (strings, numbers, structs, slices, etc.) automatically on every render.
+pub const TemplateContext = struct {
+    allocator: std.mem.Allocator,
+    fields: std.ArrayList(Field) = .empty,
+
+    pub fn init(allocator: std.mem.Allocator) TemplateContext {
+        return .{ .allocator = allocator };
+    }
+
+    /// Attaches any Zig value under `key` (automatically strips `pub const hidden` fields on structs).
+    pub fn set(self: *TemplateContext, key: []const u8, value: anytype) std.mem.Allocator.Error!void {
+        try self.fields.append(self.allocator, .{
+            .key = key,
+            .value = try Value.fromPublic(self.allocator, value),
+        });
+    }
+
+    /// Attaches a pre-built `Value` directly under `key`.
+    pub fn setRaw(self: *TemplateContext, key: []const u8, value: Value) std.mem.Allocator.Error!void {
+        try self.fields.append(self.allocator, .{
+            .key = key,
+            .value = value,
+        });
+    }
+
+    pub fn items(self: *const TemplateContext) []const Field {
+        return self.fields.items;
+    }
+};
+
 pub const EmbeddedTemplate = struct {
     name: []const u8,
     source: []const u8,

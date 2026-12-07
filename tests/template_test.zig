@@ -325,6 +325,55 @@ test "ctx.render automatically injects user (without hidden fields), is_authenti
     }
 }
 
+test "template context callback receives AppState and adds dynamic defaults" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const SiteSettings = struct {
+        name: []const u8,
+    };
+    const Hooks = struct {
+        fn populate(app: *korent.AppState, context: *korent.TemplateContext) anyerror!void {
+            const settings = app.state(SiteSettings) orelse return error.SiteSettingsNotConfigured;
+            try context.set("site_name", settings.name);
+            try context.set("debug_mode", app.debug);
+        }
+
+        fn page(ctx: *korent.Context) !void {
+            try ctx.render("page.html", .{});
+        }
+    };
+
+    const cfg = korent.Config{
+        .debug = true,
+        .templates = korent.Templates(.{
+            .context = Hooks.populate,
+            .embedded = &.{
+                .{
+                    .name = "page.html",
+                    .source = "{{ site_name }}|{{ debug_mode }}|{{ request.path }}",
+                },
+            },
+        }),
+    };
+    var app = korent.AppState.init(io, alloc, &cfg);
+    defer app.deinit();
+    var settings = SiteSettings{ .name = "Korent" };
+    app.setState(SiteSettings, &settings);
+    try app.initTemplates();
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .templates = app.templates,
+        .app = &app,
+    });
+    const res = try client.call(korent.Get("/page", Hooks.page), .{});
+    defer alloc.free(res.body);
+
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expectEqualStrings("Korent|true|/", res.body);
+}
+
 test "Kora supports directory-only config, multi-dir fallback, default globals, and custom helpers" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;
