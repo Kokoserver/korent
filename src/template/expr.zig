@@ -29,6 +29,8 @@ pub const Error = error{
     UnclosedRaw,
     TemplateNotFound,
     InvalidTemplateName,
+    RouteNotFound,
+    MissingRouteParam,
     MaxTemplateDepthExceeded,
     TooManyTokens,
     OutOfMemory,

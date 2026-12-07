@@ -13,6 +13,7 @@ const cache_mod = @import("../cache/cache.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const template_mod = @import("../template/engine.zig");
+const router_mod = @import("router.zig");
 
 /// Lifecycle hook signature: receives the mutable application instance.
 pub const LifecycleFn = *const fn (app: *AppState) anyerror!void;
@@ -126,13 +127,31 @@ pub const AppState = struct {
         return self.storage.?;
     }
 
-    /// Initializes the template engine from `Config.templates` (no I/O; always safe to call).
+    /// Initializes the template engine from `Config.templates` and registers all named routes
+    /// from `Config.routes` for `url_for(...)` in templates and `ctx.urlFor(...)` in handlers.
     pub fn initTemplates(self: *AppState) !void {
         const t_cfg = self.cfg.templates orelse return;
         if (self.owned_templates) |*t| t.deinit();
         var eng = try template_mod.Engine.initEmbedded(self.allocator, t_cfg.embedded);
+        errdefer eng.deinit();
         eng.io = self.io;
         eng.dir = t_cfg.dir;
+        if (self.cfg.routes.len > 0) {
+            var collected: std.StringHashMapUnmanaged([]const u8) = .empty;
+            defer {
+                var it = collected.iterator();
+                while (it.next()) |kv| {
+                    self.allocator.free(kv.key_ptr.*);
+                    self.allocator.free(kv.value_ptr.*);
+                }
+                collected.deinit(self.allocator);
+            }
+            try router_mod.collectNamedRoutes(self.allocator, self.cfg.routes, "", null, &collected);
+            var it = collected.iterator();
+            while (it.next()) |kv| {
+                try eng.addRoute(kv.key_ptr.*, kv.value_ptr.*);
+            }
+        }
         self.owned_templates = eng;
         self.templates = &self.owned_templates.?;
     }

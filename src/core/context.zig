@@ -19,11 +19,13 @@ const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
 const http_client = @import("http_client.zig");
 const template_mod = @import("../template/engine.zig");
+const template_val = @import("../template/value.zig");
 const lifecycle = @import("lifecycle.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
     type_id: ?[]const u8 = null,
+    to_template_value: ?*const fn (std.mem.Allocator, *const anyopaque) std.mem.Allocator.Error!template_val.Value = null,
 };
 
 threadlocal var active_request_user: RequestUserSlot = .{};
@@ -85,13 +87,21 @@ pub const Context = struct {
     }
 
     /// Attaches a typed user struct (`context.user`) to the current request (allocated in `ctx.arena`).
-    /// Accessible in any downstream middleware or route handler via `ctx.user(T)`.
+    /// Accessible in any downstream middleware or route handler via `ctx.user(T)`, and automatically
+    /// exposed to templates as `{{ user }}` (with `pub const hidden` fields stripped).
     pub fn setUser(self: *Context, comptime T: type, value: T) !*T {
         const ptr = try self.arena.create(T);
         ptr.* = value;
+        const Serializer = struct {
+            fn convert(alloc: std.mem.Allocator, raw: *const anyopaque) std.mem.Allocator.Error!template_val.Value {
+                const typed: *const T = @ptrCast(@alignCast(raw));
+                return template_val.Value.fromPublic(alloc, typed.*);
+            }
+        };
         active_request_user = .{
             .ptr = @ptrCast(ptr),
             .type_id = @typeName(T),
+            .to_template_value = Serializer.convert,
         };
         return ptr;
     }
@@ -391,11 +401,36 @@ pub const Context = struct {
         self.res.body = body;
     }
 
-    /// Renders a named Jinja2 template configured via `Config.templates` into a `ctx.arena` string.
-    /// Useful for generating HTML emails or fragments inside handlers.
+    /// Resolves a named route (registered via `.name("users.show")`) to a concrete URL path.
+    /// Substitutes `:param` segments and appends any extra fields as query parameters.
+    pub fn urlFor(self: *Context, route_name: []const u8, params: anytype) ![]u8 {
+        const eng = self.templates orelse return error.TemplatesNotConfigured;
+        return eng.urlFor(self.arena, route_name, params);
+    }
+
+    /// Renders a named template configured via `Config.templates` into a `ctx.arena` string.
+    /// Automatically injects `user` (from `ctx.setUser` / `loadUser`, with `hidden` fields stripped),
+    /// `is_authenticated`, and `request` (`path`, `method`); explicit fields in `data` override them.
     pub fn renderToString(self: *Context, name: []const u8, data: anytype) ![]u8 {
         const eng = self.templates orelse return error.TemplatesNotConfigured;
-        return eng.renderWithAllocator(self.arena, name, data);
+        const user_val: template_val.Value = if (active_request_user.ptr) |ptr|
+            if (active_request_user.to_template_value) |conv|
+                try conv(self.arena, ptr)
+            else
+                .null
+        else
+            .null;
+
+        const req_fields = [_]template_val.Field{
+            .{ .key = "path", .value = .{ .string = self.req.url.path } },
+            .{ .key = "method", .value = .{ .string = @tagName(self.req.method) } },
+        };
+        const defaults = [_]template_val.Field{
+            .{ .key = "user", .value = user_val },
+            .{ .key = "is_authenticated", .value = .{ .boolean = user_val != .null } },
+            .{ .key = "request", .value = .{ .object = &req_fields } },
+        };
+        return eng.renderWithDefaults(self.arena, name, &defaults, data);
     }
 
     /// Renders a named Jinja2 template and sends it as a `200 OK` HTML response.

@@ -170,8 +170,8 @@ fn sendInvite(ctx: *korent.Context) !void {
 				id: 'routes',
 				heading: 'Routes and Route Groups',
 				paragraphs: [
-					'Register endpoints with Get, Post, Put, Patch, and Delete. Group related routes under a shared path prefix with Include. Call .tag("Users") on an Include group or individual route to organize endpoints cleanly in Scalar /docs.',
-					'Wrap route tuples with korent.Routes(.{ ... }) so you can split routes across files and import them cleanly.'
+					'Register endpoints with Get, Post, Put, Patch, and Delete. Group related routes under a shared path prefix with Include. Call .tag("Users") on an Include group or individual route to organize endpoints cleanly in Scalar /docs, and call .name("users.show") to generate URLs by name with url_for(...) in templates or ctx.urlFor(...) in handlers.',
+					'When you call .name("users") on an Include group, child route names automatically become users.index, users.show, and so on.'
 				],
 				code: [
 					{
@@ -1099,11 +1099,28 @@ fn previewInvite(ctx: *korent.Context) !void {
 			},
 			{
 				id: 'syntax-filters',
-				heading: 'Loops, Auto-Escaping and Built-in Filters',
+				heading: 'Automatic User Context, Named Routes (url_for) and Filters',
 				paragraphs: [
-					'Every {{ ... }} value is HTML-escaped automatically to prevent XSS. Use {{ html | safe }} when you intentionally want to output trusted HTML.',
-					'Supported tags include {% for item in items %} (with loop.index, loop.index0, loop.first, loop.last, loop.length, and {% else %}), {% if %}, {% elif %}, {% else %}, {% set %}, {% with %}, {% raw %}, {# comments #}, and {{- / -}} whitespace trimming.',
+					'Every ctx.render and ctx.renderToString call automatically injects user (loaded via ctx.setUser, korent.loadUser, or CurrentUser, with pub const hidden fields like password_hash stripped), is_authenticated, and request (request.path and request.method). Any explicit field you pass in ctx.render overrides these defaults.',
+					'Give routes names with .name("users.show") or group names with Include("/users", ...).name("users"), then link to them inside templates with {{ url_for("users.show", user_id=user.id, tab="posts") }} or in Zig with try ctx.urlFor("users.show", .{ .user_id = id }).',
+					'Every {{ ... }} value is HTML-escaped automatically to prevent XSS. Use {{ html | safe }} when you intentionally want to output trusted HTML. Supported tags include {% for item in items %} (with loop.index, loop.index0, loop.first, loop.last, loop.length, and {% else %}), {% if %}, {% elif %}, {% else %}, {% set %}, {% with %}, {% raw %}, {# comments #}, and {{- / -}} whitespace trimming.',
 					'Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape (or e), safe, default (or d), length (or count), join, replace, truncate, first, last, reverse, abs, int, string, and json (or tojson).'
+				],
+				code: [
+					{
+						lang: 'html',
+						title: 'Using automatic user context and url_for in a navbar',
+						code: `<nav>
+  <a href="{{ url_for('users.index') }}" class="{% if request.path == url_for('users.index') %}active{% endif %}">
+    Users
+  </a>
+  {% if is_authenticated %}
+    <a href="{{ url_for('users.show', user_id=user.id) }}">Hi, {{ user.username }}</a>
+  {% else %}
+    <a href="{{ url_for('auth.login') }}">Sign in</a>
+  {% endif %}
+</nav>`
+					}
 				]
 			}
 		]
