@@ -40,7 +40,7 @@ export const docs: DocPage[] = [
 						title: 'Create a project and add Korent',
 						code: `mkdir my-api && cd my-api
 zig init
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.5.0"`
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.7.0"`
 					},
 					{
 						lang: 'zig',
@@ -85,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
         .redis = korent.Redis(.{ .url = env.get("REDIS_URL", "") }),
         .cors = korent.Cors(.{ .allow_origins = &.{app_origin}, .allow_credentials = true }),
         .csrf = korent.Csrf(.{ .exempt_prefixes = &.{"/api/v1/webhooks/"} }),
-        .docs = korent.Docs(.{ .title = "My API", .version = "0.5.0" }),
+        .docs = korent.Docs(.{ .title = "My API", .version = "0.7.0" }),
         .routes = korent.Routes(.{
             korent.Get("/", hello),
         }),

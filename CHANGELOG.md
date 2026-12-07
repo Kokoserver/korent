@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 - 2026-12-07
 
 ### Added
 - `.kora.html` template files: `.html` render/include names resolve their `.kora.html` file, extensionless names try `.kora.html` then `.kora`, and components support both `components/{Name}.kora` and `components/{Name}.kora.html`.
 - Kora directives and interpolation: `@if`, `@for`, `@else`, `@set`, `@with`, `@include`, `@props`, `@raw`, `@* comments *@`, `{expression}` escaping, and `{! expression !}` raw output.
+- Releases and Contributing pages on the documentation website.
 
 ### Changed
 - Replaced the Jinja2-style template syntax with Kora's directive/brace syntax, strict variable checking, lexical assignment, and component/slot composition instead of `extends`, `block`, and macros.
