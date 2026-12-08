@@ -1026,6 +1026,7 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 				heading: 'Rendering HTML Pages and Emails with Kora',
 				paragraphs: [
 					'Kora is Korent\'s built-in template engine for server-rendered HTML pages and transactional emails. Point .dir (or .dirs for multiple folders) at your templates directory and Kora loads templates and components automatically with built-in path-traversal protection. Templates may be named .html, .kora, or .kora.html; an .html render/include path also resolves its .kora.html file, and an extensionless path tries .kora.html then .kora. Components are resolved from components/{Name}.kora or components/{Name}.kora.html.',
+					'You do not need .embedded if your templates directory is shipped alongside your binary (for example, COPY templates ./templates in your Dockerfile). Only add .embedded when you want a single-file binary with no templates folder on disk. If you embed templates for production, set .embedded = if (debug) &.{} else embedded_templates so development reads live edits from .dir without recompiling.',
 					'Pass default .globals and custom Zig .helpers in Templates(.{ ... }) for static values and formatting functions. For values derived from live application state, set .context to a function taking *korent.AppState and *korent.TemplateContext; it runs for every request render, and context.set(...) adds defaults. Call ctx.render("pages/welcome.html", .{ ... }) to send HTML, or ctx.renderToString("emails/invite.html", .{ ... }) for email bodies.'
 				],
 				code: [
