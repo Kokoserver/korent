@@ -16,15 +16,12 @@ export interface DocSection {
 export interface DocPage {
 	slug: string;
 	title: string;
-	group: 'Getting Started' | 'HTTP & Core' | 'Data & Auth' | 'Batteries' | 'Operations';
+	group: 'Getting Started' | 'Core' | 'Batteries' | 'Operations';
 	description: string;
 	sections: DocSection[];
 }
 
 export const docs: DocPage[] = [
-	// =========================================================================
-	// Getting Started
-	// =========================================================================
 	{
 		slug: 'quickstart',
 		title: 'Quickstart',
@@ -61,7 +58,8 @@ exe.root_module.addImport("korent", korent_dep.module("korent"));`
 				id: 'hello-world',
 				heading: 'Your First API',
 				paragraphs: [
-					'Put your app settings inside korent.Korent(.{ ... }). Each handler receives a *korent.Context with a per-request memory arena (freed automatically when the request ends), JSON and HTML response helpers, and live OpenAPI 3.1 docs at /docs.'
+					'Put your app settings inside korent.Korent(.{ ... }). Each handler receives a *korent.Context with a per-request memory arena (freed automatically when the request ends), JSON response helpers, and live OpenAPI 3.1 docs at /docs.',
+					'Use korent.Env.loadFiles to layer .env files in a monorepo (later files override earlier ones, and OS environment variables always win). Both Database and Redis accept standard connection URLs.'
 				],
 				code: [
 					{
@@ -75,12 +73,18 @@ fn hello(ctx: *korent.Context) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    var env = try korent.Env.loadFiles(init, &.{".env"});
+    var env = try korent.Env.loadFiles(init, &.{ "../../.env", ".env" });
     defer env.deinit();
+
+    const app_origin = env.get("APP_ORIGIN", "http://localhost:5173");
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
         .debug = env.getBool("DEBUG", true),
+        .db = korent.Database(.{ .url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }, "") }),
+        .redis = korent.Redis(.{ .url = env.get("REDIS_URL", "") }),
+        .cors = korent.Cors(.{ .allow_origins = &.{app_origin}, .allow_credentials = true }),
+        .csrf = korent.Csrf(.{ .exempt_prefixes = &.{"/api/v1/webhooks/"} }),
         .docs = korent.Docs(.{ .title = "My API", .version = "0.7.0" }),
         .routes = korent.Routes(.{
             korent.Get("/", hello),
@@ -95,14 +99,15 @@ pub fn main(init: std.process.Init) !void {
 			},
 			{
 				id: 'cli-commands',
-				heading: 'Built-in CLI Commands',
+				heading: 'CLI Commands and App Lifecycle',
 				paragraphs: [
-					'Your compiled binary handles running the HTTP server, applying database migrations, running background workers, generating TypeScript clients, and scaffolding new projects.'
+					'Your compiled binary handles everything: running the HTTP server, applying database migrations, running background workers, generating TypeScript clients, and scaffolding new projects.',
+					'You can pass arrays of lifecycle hooks to beforeStartup, afterStartup, and beforeShutdown (either on Config or as methods on app). Each hook receives *korent.AppState so you can connect databases yourself, attach shared services with app.setState, and read them in any handler with ctx.appState.'
 				],
 				code: [
 					{
 						lang: 'bash',
-						title: 'CLI subcommands',
+						title: 'Built-in CLI commands',
 						code: `zig build run -- serve                     # Start HTTP server (default)
 zig build run -- routes                    # Print all mounted routes
 zig build run -- migrate                   # Apply pending SQL migrations
@@ -113,78 +118,31 @@ zig build run -- gen:valibot src/lib/v.ts  # Generate Valibot v1 schemas
 korent dev --ts api.ts --valibot v.ts      # Auto-reload and sync frontend types
 korent new my-service                      # Full folder layout (models/, routes/, services/)
 korent new my-service --simple             # Minimal single-file starter`
-					}
-				],
-				note: 'Once running, open http://127.0.0.1:8080/docs for interactive Scalar API docs, /health for liveness, and /ready for database and Redis readiness.'
-			}
-		]
-	},
-	{
-		slug: 'configuration',
-		title: 'Configuration & Lifecycle',
-		group: 'Getting Started',
-		description: 'Layered .env loading, connection URLs, AppState lifecycle hooks, and shared application state.',
-		sections: [
-			{
-				id: 'env-loading',
-				heading: 'Environment Files and Connection URLs',
-				paragraphs: [
-					'Use korent.Env.load(init, ".env") for a single file or korent.Env.loadFiles(init, &.{ "../../.env", ".env" }) for monorepos. Later files override earlier ones, and OS environment variables always take precedence.',
-					'Helper methods include env.get(key, default), env.require(key), env.getInt(T, key, default), env.getBool(key, default), env.getAny(keys, default), and env.getAnyInt(T, keys, default). Both korent.Database and korent.Redis parse standard postgres:// and redis:// connection URLs.'
-				],
-				code: [
+					},
 					{
 						lang: 'zig',
-						title: 'Layered .env and URL-based config',
-						code: `var env = try korent.Env.loadFiles(init, &.{ "../../.env", ".env" });
-defer env.deinit();
-
-var app = korent.Korent(.{
-    .port = env.getInt(u16, "PORT", 8080),
-    .debug = env.getBool("DEBUG", false),
-    .db = korent.Database(.{
-        .url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }, ""),
-    }),
-    .redis = korent.Redis(.{
-        .url = env.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
-    }),
-    .cache = korent.RedisCacheWith(.{
-        .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1"),
-    }),
-});`
-					}
-				]
-			},
-			{
-				id: 'lifecycle',
-				heading: 'Lifecycle Hooks and Shared AppState',
-				paragraphs: [
-					'Pass arrays of lifecycle hooks to beforeStartup, afterStartup, and beforeShutdown (either on Config or as chainable methods on app). Each hook receives *korent.AppState.',
-					'Set .auto_connect = false if you want to disable automatic DB, Redis, cache, and storage connections and manage them manually with app.connectDb(), app.connectDbWith(cfg), app.setDb(db), app.connectRedis(), app.connectCache(), and app.connectStorage(). Even with auto_connect = true, any subsystem you set in before_startup is kept as-is.',
-					'Attach shared services with app.setState(T, ptr) and read them inside any route handler with ctx.appState(T). Shutdown hooks run in reverse registration order before Korent closes its own pools.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'beforeStartup, afterStartup, beforeShutdown and ctx.appState',
+						title: 'Lifecycle hooks and shared app state',
 						code: `const Services = struct { mailer: Mailer };
 var services: Services = undefined;
 
+// 1. Runs BEFORE Korent connects anything. Connect or swap databases yourself.
 fn connectInfra(app: *korent.AppState) !void {
     _ = try app.connectDbWith(.{ .url = try fetchSecret(app.allocator, "DATABASE_URL") });
 }
 
+// 2. Runs AFTER subsystems connect and before the server starts listening.
 fn initServices(app: *korent.AppState) !void {
     services = .{ .mailer = try Mailer.init(app.allocator) };
     app.setState(Services, &services);
 }
 
+// 3. Runs in REVERSE order on shutdown, before Korent closes its own pools.
 fn closeServices(app: *korent.AppState) !void {
     app.state(Services).?.mailer.deinit();
 }
 
 var app = korent.Korent(.{
-    .auto_connect = false,
+    .auto_connect = false, // Optional: turn off automatic DB/Redis connections
     .routes = &.{ ... },
 });
 _ = app.beforeStartup(&.{connectInfra})
@@ -197,84 +155,125 @@ fn sendInvite(ctx: *korent.Context) !void {
     try svc.mailer.send(...);
 }`
 					}
-				]
+				],
+				note: 'Once your server is running, open http://127.0.0.1:8080/docs for interactive Scalar API docs, /health for liveness, and /ready for database and Redis readiness.'
 			}
 		]
 	},
-
-	// =========================================================================
-	// HTTP & Core
-	// =========================================================================
 	{
 		slug: 'routing',
-		title: 'Routing',
-		group: 'HTTP & Core',
-		description: 'HTTP route builders, nested Include groups, OpenAPI tags, named routes with url_for, and multi-tenant prefixes.',
+		title: 'Routing, Extractors & Middleware',
+		group: 'Core',
+		description: 'Route groups, typed handler parameters, typed responses, cookies, middleware, and the built-in HTTP client.',
 		sections: [
 			{
-				id: 'route-builders',
-				heading: 'Route Builders and Groups',
+				id: 'routes',
+				heading: 'Routes and Route Groups',
 				paragraphs: [
-					'Register HTTP routes with Get, Post, Put, Patch, and Delete. Group related endpoints under a shared path prefix using Include, serve static folders with Static, and mount WebSockets with Ws.',
-					'Wrap route tuples with korent.Routes(.{ ... }) so you can organize route groups in separate Zig files and import them into main.zig.'
+					'Register endpoints with Get, Post, Put, Patch, and Delete. Group related routes under a shared path prefix with Include. Call .tag("Users") on an Include group or individual route to organize endpoints cleanly in Scalar /docs, and call .name("users.show") to generate URLs by name with url_for(...) in templates or ctx.urlFor(...) in handlers.',
+					'When you call .name("users") on an Include group, child route names automatically become users.index, users.show, and so on.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Route tree with Include and OpenAPI tags',
+						title: 'Group routes with prefixes and OpenAPI tags',
 						code: `.routes = korent.Routes(.{
-    korent.Get("/", homePage).name("home"),
+    korent.Get("/", welcome),
     korent.Include("/api/v1/users", korent.Routes(.{
-        korent.Get("", listUsers).name("index"),
-        korent.Post("", createUser).name("create"),
-        korent.Get("/:user_id", getUser).name("show"),
-        korent.Patch("/:user_id", updateUser).name("update"),
-        korent.Delete("/:user_id", deleteUser).name("delete"),
-    })).tag("Users").name("users"),
+        korent.Get("", listUsers),
+        korent.Post("", createUser),
+        korent.Get("/:user_id", getUser),
+        korent.Patch("/:user_id", updateUser),
+        korent.Delete("/:user_id", deleteUser),
+    })).tag("Users"),
     korent.Static("/static", "./public"),
     korent.Ws("/ws/:room", onChatMessage),
 }),`
 					},
 					{
 						lang: 'zig',
-						title: 'Export routes from a module file',
+						title: 'Split routes into separate files',
 						code: `// src/routes/posts.zig
 const korent = @import("korent");
 const handlers = @import("../handlers/posts.zig");
 
 pub const routes = korent.Routes(.{
-    korent.Get("", handlers.list).name("index"),
-    korent.Post("", handlers.create).name("create"),
-    korent.Get("/:post_id", handlers.get).name("show"),
+    korent.Get("", handlers.list),
+    korent.Post("", handlers.create),
+    korent.Get("/:post_id", handlers.get),
 });
 
 // src/main.zig
 const posts = @import("routes/posts.zig");
 
 .routes = korent.Routes(.{
-    korent.Include("/posts", posts.routes).tag("Posts").name("posts"),
+    korent.Include("/posts", posts.routes).tag("Posts"),
 }),`
 					}
 				]
 			},
 			{
-				id: 'named-routes-and-tags',
-				heading: 'Named Routes (url_for) and OpenAPI Tags',
+				id: 'extractors',
+				heading: 'Handler Parameters (Extractors)',
 				paragraphs: [
-					'Call .name("users.show") on a route or .name("users") on an Include group (which automatically prefixes child names as users.index, users.show, and so on). Resolve named routes inside templates with {url_for("users.show", user_id=user.id, tab="posts")} or in Zig handlers with try ctx.urlFor("users.show", .{ .user_id = id }).',
-					'Call .tag("Users") or .tags(&.{ "Users", "Admin" }) on any route or Include group to organize endpoints in Scalar /docs.'
-				]
-			},
-			{
-				id: 'multi-tenant',
-				heading: 'Inherited Prefix Parameters and Group Guards',
-				paragraphs: [
-					'Path parameters declared on an Include prefix (such as /api/v1/tenants/:tenant_slug) are available to every child route via korent.Param("tenant_slug", []const u8) and to group guards via ctx.param("tenant_slug").'
+					'Declare what a handler needs right in its function arguments. Korent reads those types at compile time, parses and validates incoming requests automatically, and documents every parameter in OpenAPI.'
+				],
+				bullets: [
+					'*korent.Context: Gives you response helpers, the request arena, cookies, DB, Redis, cache, storage, templates, and ctx.http().',
+					'Path parameters: Add u64, i64, bool, []const u8, or korent.Uuid arguments to match :param segments in order. Invalid values return 400 automatically.',
+					'korent.Param("tenant_slug", []const u8): Reads a named path param even if it came from a parent Include prefix.',
+					'korent.Body(T): Parses and validates a JSON request body (returns 400 on bad JSON, 422 with field errors on validation failure).',
+					'korent.QueryParams(T): Parses URL query parameters with defaults and optional ?T fields.',
+					'korent.AuthUser, korent.RequireRole("admin"), korent.RequirePermission("posts:write"), and korent.CurrentUser(User): Verify JWTs from Bearer headers or HttpOnly cookies and return 401/403 automatically.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Multi-tenant Include group with a shared Guard',
+						title: 'Typed query parameters',
+						code: `const SearchQuery = struct {
+    page: usize = 1,
+    per_page: usize = 20,
+    q: ?[]const u8 = null,
+};
+
+fn searchPosts(ctx: *korent.Context, query: korent.QueryParams(SearchQuery)) !void {
+    try ctx.ok(.{
+        .page = query.data.page,
+        .per_page = query.data.per_page,
+        .q = query.data.q,
+    });
+}`
+					}
+				]
+			},
+			{
+				id: 'typed-returns',
+				heading: 'Typed Return Values and Result(T)',
+				paragraphs: [
+					'Instead of writing ctx.ok(...) manually, handlers can return Zig types directly: !User, ![]Post, !?User, !korent.Created(User), or !korent.NoContent. Korent serializes the response, strips hidden fields, and uses that exact type in OpenAPI and gen:ts.',
+					'When a handler needs early error returns while keeping a concrete response type for gen:ts, return !korent.Result(T). You can return .ok(val), .created(val), .notFound("..."), .forbidden("..."), .badRequest("..."), .unauthorized("..."), or .conflict("...").'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Return typed structs directly',
+						code: `fn getMe(current: korent.CurrentUser(User)) !User {
+    return current.data; // 200 OK JSON (hidden fields stripped automatically)
+}
+
+fn createPost(ctx: *korent.Context, body: korent.Body(CreatePost)) !korent.Created(Post) {
+    const post = try savePost(ctx, body.data);
+    return .{ .data = post }; // 201 Created JSON
+}
+
+fn logout(ctx: *korent.Context) !korent.NoContent {
+    try ctx.clearAuthCookies();
+    return .{}; // 204 No Content
+}`
+					},
+					{
+						lang: 'zig',
+						title: 'Early error returns with Result(T) and multi-tenant guards',
 						code: `fn getProject(
     ctx: *korent.Context,
     tenant_slug: korent.Param("tenant_slug", []const u8),
@@ -283,262 +282,62 @@ const posts = @import("routes/posts.zig");
     const project = (try findProject(ctx.db, tenant_slug.value, project_id)) orelse {
         return .notFound("Project not found");
     };
+    if (!canView(ctx, project)) return .forbidden("Access denied");
     return .ok(project);
 }
 
+// Protect an entire multi-tenant route group with one Guard:
 korent.Guard(requireTenantMember, korent.Include("/api/v1/tenants/:tenant_slug", korent.Routes(.{
     korent.Get("/projects/:project_id", getProject),
 }))).tag("Projects")`
 					}
 				]
-			}
-		]
-	},
-	{
-		slug: 'requests',
-		title: 'Requests',
-		group: 'HTTP & Core',
-		description: 'Reading path params, query strings, JSON bodies, HTTP headers, multipart file uploads, and raw request data.',
-		sections: [
-			{
-				id: 'extractors',
-				heading: 'Typed Request Extractors',
-				paragraphs: [
-					'Declare the inputs a handler needs directly in its parameter list. Korent inspects those types at compile time, parses and validates incoming data before calling your handler, and documents them in OpenAPI.'
-				],
-				bullets: [
-					'*korent.Context: Per-request context containing the request arena, req/res handles, DB, cache, storage, Redis, templates, and ctx.http().',
-					'Positional path params: u64, i64, bool, []const u8, or korent.Uuid matched in order against :param segments. Bad formats return 400 automatically.',
-					'korent.Param("name", T): Named path parameter extractor, including parameters inherited from a parent Include prefix.',
-					'korent.QueryParams(T): Typed URL query string parser supporting defaults and optional ?T fields.',
-					'korent.Body(T): Parses JSON and runs recursive validation (returns 400 on malformed JSON, 422 with field errors on validation failure).'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Path params, query params, and JSON body together',
-						code: `const ListFilter = struct {
-    page: usize = 1,
-    per_page: usize = 20,
-    q: ?[]const u8 = null,
-};
-
-fn searchTenantPosts(
-    ctx: *korent.Context,
-    tenant_slug: korent.Param("tenant_slug", []const u8),
-    query: korent.QueryParams(ListFilter),
-) !void {
-    try ctx.ok(.{
-        .tenant = tenant_slug.value,
-        .page = query.data.page,
-        .q = query.data.q,
-    });
-}`
-					}
-				]
 			},
 			{
-				id: 'headers-raw-body',
-				heading: 'Headers, Raw Body and Request Metadata',
+				id: 'errors-cookies',
+				heading: 'Errors, Status Codes and Cookies',
 				paragraphs: [
-					'Read request headers with lowercase names via ctx.header("x-api-key") or ctx.header("user-agent"). Access the raw request body bytes with ctx.req.body() (useful for webhook HMAC signature verification), the HTTP method with ctx.req.method, and the path with ctx.req.url.path.',
-					'Allocate temporary request-scoped data from ctx.arena. Korent frees the entire arena automatically after the response is written.'
+					'When writing !void handlers, use ctx.ok, ctx.created, ctx.noContent, or error helpers like ctx.badRequest, ctx.unauthorized, ctx.forbidden, ctx.notFound, and ctx.conflict. All error helpers send a consistent { "detail": "..." } JSON payload.',
+					'Cookie helpers default to HttpOnly, Secure (in production), and SameSite=Lax. Use ctx.setAuthCookies(sub, role) to set both access and refresh cookies in one call, ctx.clearAuthCookies() on logout, and ctx.clearCookieOpts(name, opts) to expire custom cookies with matching paths.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Inspecting headers and raw webhook body',
-						code: `fn billingWebhook(ctx: *korent.Context) !void {
-    const signature = ctx.header("x-webhook-signature") orelse {
-        return ctx.unauthorized("Missing signature");
-    };
-    const raw_body = ctx.req.body() orelse return ctx.badRequest("Empty body");
-    if (!verifyHmac(raw_body, signature)) return ctx.forbidden("Invalid signature");
-    try ctx.ok(.{ .received = true });
-}`
-					}
-				]
-			},
-			{
-				id: 'multipart',
-				heading: 'Multipart Form Uploads',
-				paragraphs: [
-					'Parse browser FormData (multipart/form-data) uploads with ctx.multipart() (default 10 MB per-file limit) or ctx.multipartWithLimit(max_bytes). Read text fields with form.field("title") and uploaded files with form.file("avatar").'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Handling multipart/form-data uploads',
-						code: `fn uploadAvatar(ctx: *korent.Context, user: korent.AuthUser) !void {
-    const form = try ctx.multipart();
-    const file = form.file("avatar") orelse return ctx.badRequest("Missing 'avatar' file");
-    const caption = form.field("caption") orelse "";
-
-    const store = ctx.storage orelse return ctx.serverError("Storage not configured");
-    const key = try std.fmt.allocPrint(ctx.arena, "avatars/{s}/{s}", .{ user.sub, file.filename });
-    try store.put(ctx.arena, key, file.data, file.content_type);
-
-    try ctx.created(.{ .key = key, .size = file.data.len, .caption = caption });
-}`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'responses',
-		title: 'Responses',
-		group: 'HTTP & Core',
-		description: 'Typed handler returns, Result(T) for early errors, JSON/HTML helpers, status constants, dynamic dicts, and hidden fields.',
-		sections: [
-			{
-				id: 'typed-returns',
-				heading: 'Typed Return Values and Result(T)',
-				paragraphs: [
-					'Handlers can return Zig types directly: !User, ![]Post, !?User, !korent.Created(User), !korent.NoContent, or !korent.StatusResponse(202, T). Korent serializes the response as JSON, strips any pub const hidden fields, and uses the return type in OpenAPI and gen:ts.',
-					'When a handler needs early error returns with custom messages while keeping a concrete response type for gen:ts, return !korent.Result(T). Available constructors include .ok(val), .created(val), .badRequest(msg), .unauthorized(msg), .forbidden(msg), .notFound(msg), .conflict(msg), and .fail(code, msg).'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Typed returns and Result(T)',
-						code: `fn getMe(current: korent.CurrentUser(User)) !User {
-    return current.data; // 200 OK JSON (hidden fields stripped)
-}
-
-fn createPost(ctx: *korent.Context, body: korent.Body(CreatePost)) !korent.Created(Post) {
-    const post = try savePost(ctx, body.data);
-    return .{ .data = post }; // 201 Created JSON
-}
-
-fn getPost(ctx: *korent.Context, post_id: korent.Uuid) !korent.Result(Post) {
-    const post = (try korent.Model(Post).findById(ctx.db, post_id)) orelse {
-        return .notFound("Post not found");
-    };
-    return .ok(post);
-}
-
-fn deletePost(ctx: *korent.Context, post_id: korent.Uuid) !korent.NoContent {
-    _ = try korent.Model(Post).deleteById(ctx.db, post_id);
-    return .{}; // 204 No Content
-}`
-					}
-				]
-			},
-			{
-				id: 'context-helpers',
-				heading: 'JSON, HTML, Error Helpers and Status Constants',
-				paragraphs: [
-					'In !void handlers, write responses using ctx.ok(val), ctx.created(val), ctx.status(code, val), ctx.noContent(), ctx.html(body), ctx.htmlStatus(code, body), or ctx.render(template, data).',
-					'Error helpers send a uniform { "detail": "..." } JSON payload: ctx.badRequest, ctx.unauthorized, ctx.forbidden, ctx.notFound, ctx.conflict, ctx.serverError, and ctx.err(code, msg). Pass null to fall back to the standard HTTP reason phrase.',
-					'Set custom response headers via ctx.res.header("Cache-Control", "public, max-age=60"), and build dynamic JSON maps at runtime using ctx.dict().'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Status constants, errors, HTML and ctx.dict()',
+						title: 'Error helpers, cookies and dynamic JSON objects',
 						code: `const s = korent.status;
 
-fn healthSummary(ctx: *korent.Context) !void {
-    ctx.res.header("Cache-Control", "no-store");
+fn updatePrefs(ctx: *korent.Context) !void {
+    const sid = ctx.cookie("session_id") orelse return ctx.unauthorized(null);
+    if (sid.len == 0) return ctx.err(s.HTTP_400_BAD_REQUEST, "Empty session");
 
+    try ctx.setCookie("theme", "dark", .{ .max_age = 86400 });
+    try ctx.clearCookieOpts("oauth_state", .{ .path = "/api/v1/auth" });
+    _ = try ctx.setAuthCookies("user-id", "member");
+    try ctx.ok(.{ .updated = true });
+}
+
+// Build a dynamic JSON object at runtime with ctx.dict():
+fn dynamicMeta(ctx: *korent.Context) !void {
     var d = ctx.dict();
     try d.put("service", "korent");
     try d.put("healthy", true);
-    try ctx.status(s.HTTP_200_OK, d);
-}
-
-fn plainHtml(ctx: *korent.Context) !void {
-    ctx.html("<h1>Hello from Korent</h1>");
-}`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'cookies',
-		title: 'Cookies',
-		group: 'HTTP & Core',
-		description: 'Reading, setting, and expiring secure HttpOnly cookies and managing browser session cookies.',
-		sections: [
-			{
-				id: 'reading-setting',
-				heading: 'Reading, Setting and Clearing Cookies',
-				paragraphs: [
-					'Read an incoming cookie by name with ctx.cookie("theme"). Set response cookies with ctx.setCookie(name, value, opts), which defaults to HttpOnly = true, Secure = true, SameSite = .lax, and Path = "/".',
-					'Expire cookies with ctx.clearCookie("name") (uses default attributes) or ctx.clearCookieOpts("name", .{ .path = "/api/v1/auth", .same_site = .lax }) when you need to match a custom path or SameSite policy.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Read, set, and clear cookies',
-						code: `fn updateTheme(ctx: *korent.Context) !void {
-    const current = ctx.cookie("theme") orelse "light";
-
-    try ctx.setCookie("theme", "dark", .{
-        .path = "/",
-        .max_age = 60 * 60 * 24 * 30,
-        .http_only = false,
-        .secure = !ctx.debug,
-        .same_site = .lax,
-    });
-
-    try ctx.clearCookieOpts("oauth_state", .{ .path = "/api/v1/auth" });
-    try ctx.ok(.{ .previous = current, .theme = "dark" });
+    try ctx.ok(d);
 }`
 					}
 				]
 			},
 			{
-				id: 'auth-cookies',
-				heading: 'HttpOnly Session and Refresh Cookies',
+				id: 'middleware',
+				heading: 'Middleware, CORS, CSRF and Security Headers',
 				paragraphs: [
-					'When Config.auth is enabled, Korent provides one-call auth cookie helpers that automatically respect AuthConfig.cookie_name (default korent_session), refresh_cookie_name (default korent_refresh), cookie_path, cookie_same_site, and auto-resolved cookie_secure (true in production, false in debug mode).',
-					'Use ctx.setAuthCookies(sub, role) (or setAuthCookiesWithPermissions) on login, ctx.verifyRefreshCookie() on token refresh, and ctx.clearAuthCookies() on logout.'
+					'Every response automatically gets a safe X-Request-ID and baseline security headers (X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin, plus Strict-Transport-Security when debug is false). Add korent.securityHeaders(.{ ... }) in Config.middleware if you want to customize headers or add a Content-Security-Policy.',
+					'For browser apps using cookies, enable runtime CSRF protection with Config.csrf = korent.Csrf(.{ ... }). It inherits CorsConfig.allow_origins automatically, allows same-host requests so Scalar /docs Try It works out of the box, and lets you exempt webhook paths with exempt_prefixes.',
+					'Redis rate limiting counts requests per client IP in a fixed window. If Redis is down or missing when rate limiting is enabled, Korent returns 503 instead of silently letting traffic through.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Cookie-based login, refresh and logout',
-						code: `fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !User {
-    const user = try verifyCredentials(ctx, body.data);
-    _ = try ctx.setAuthCookies(user.id_str, user.role);
-    return user;
-}
-
-fn refresh(ctx: *korent.Context) !struct { ok: bool } {
-    const claims = ctx.verifyRefreshCookie() catch return error.Unauthorized;
-    _ = try ctx.setAuthCookie(claims.sub, claims.role);
-    return .{ .ok = true };
-}
-
-fn logout(ctx: *korent.Context) !korent.NoContent {
-    try ctx.clearAuthCookies();
-    return .{};
-}`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'middleware',
-		title: 'Middleware & Security',
-		group: 'HTTP & Core',
-		description: 'Global middleware, per-route and group Guards, CORS, runtime CSRF protection, security headers, and rate limiting.',
-		sections: [
-			{
-				id: 'custom-middleware',
-				heading: 'Global Middleware and Route Guards',
-				paragraphs: [
-					'A middleware function has the signature fn (ctx: *korent.Context) anyerror!bool. Return true to continue to the next middleware or handler, or write a response and return false to stop the request.',
-					'Register global middleware in Config.middleware, or wrap individual routes and entire Include groups with korent.Guard(mw, route).'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Per-route and group Guard middleware',
+						title: 'Per-route Guard middleware',
 						code: `fn requireApiKey(ctx: *korent.Context) !bool {
     const key = ctx.header("x-api-key") orelse {
         try ctx.forbidden("Missing X-API-Key header");
@@ -552,21 +351,10 @@ fn logout(ctx: *korent.Context) !korent.NoContent {
 }
 
 korent.Guard(requireApiKey, korent.Get("/metrics", metricsHandler))`
-					}
-				]
-			},
-			{
-				id: 'cors-csrf-headers',
-				heading: 'CORS, Runtime CSRF, Security Headers and Rate Limiting',
-				paragraphs: [
-					'Every response automatically receives a sanitized X-Request-ID and baseline security headers (X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin, plus Strict-Transport-Security when debug is false). Add korent.securityHeaders(.{ ... }) in Config.middleware to customize headers or set a Content-Security-Policy.',
-					'Enable runtime CSRF protection with Config.csrf = korent.Csrf(.{ ... }). It inherits CorsConfig.allow_origins when allowed_origins is empty, allows same-host requests by default so Scalar /docs Try It works, and lets you skip webhook paths via exempt_prefixes.',
-					'Redis rate limiting counts requests per TCP peer IP in a fixed window and fails closed with 503 if Redis is unavailable.'
-				],
-				code: [
+					},
 					{
 						lang: 'zig',
-						title: 'CORS, CSRF, securityHeaders and rate limiting',
+						title: 'CORS, runtime CSRF, security headers and rate limiting',
 						code: `const app_origin = env.get("APP_ORIGIN", "https://app.example.com");
 
 const app = korent.Korent(.{
@@ -589,13 +377,62 @@ const app = korent.Korent(.{
 					}
 				],
 				note: 'Behind a reverse proxy, all users may share the proxy IP bucket. Korent ignores X-Forwarded-For by default because clients can spoof it.'
+			},
+			{
+				id: 'http-client',
+				heading: 'Outbound HTTP Client',
+				paragraphs: [
+					'Need to call Paystack, Stripe, Resend, OpenAI, or a webhook? Call ctx.http() inside any handler to get an arena-backed HTTP client with no std.http.Client boilerplate.',
+					'Chain .withBaseUrl(...), .withBearer(...), and .withHeaders(...) for clean API calls, or use one-shot korent.http.get / post / postJson / putJson / patchJson / delete in background workers.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Call a third-party JSON API inside a handler',
+						code: `const PaystackRes = struct {
+    status: bool,
+    message: []const u8,
+};
+
+fn initCheckout(ctx: *korent.Context) !korent.Result(PaystackRes) {
+    const res = try ctx.http()
+        .withBaseUrl("https://api.paystack.co")
+        .withBearer(paystack_secret)
+        .postJson("/transaction/initialize", .{
+            .email = "ada@example.com",
+            .amount = 500000,
+        }, .{
+            .query = &.{.{ .name = "currency", .value = "NGN" }},
+        });
+
+    if (!res.isOk()) return .badRequest("Payment provider rejected request");
+    return .ok(try res.json(PaystackRes, ctx.arena));
+}`
+					},
+					{
+						lang: 'zig',
+						title: 'One-shot requests with form data in workers or scripts',
+						code: `var res = try korent.http.post(io, allocator, "https://api.example.com/oauth/token", .{
+    .basic_auth = .{ .username = client_id, .password = client_secret },
+    .form = &.{
+        .{ .name = "grant_type", .value = "client_credentials" },
+    },
+});
+defer res.deinit();
+
+if (res.isOk()) {
+    const parsed = try res.jsonManaged(TokenPayload, allocator);
+    defer parsed.deinit();
+}`
+					}
+				]
 			}
 		]
 	},
 	{
 		slug: 'validation',
-		title: 'Validation',
-		group: 'HTTP & Core',
+		title: 'Request Validation',
+		group: 'Core',
 		description: 'Declarative field validators in Zig with nested structs, array rules, cross-field checks, and automatic 422 errors.',
 		sections: [
 			{
@@ -673,78 +510,9 @@ const ChangePasswordReq = struct {
 		]
 	},
 	{
-		slug: 'http-client',
-		title: 'HTTP Client',
-		group: 'HTTP & Core',
-		description: 'Call external REST APIs, webhooks, and OAuth endpoints with ctx.http() and korent.http.',
-		sections: [
-			{
-				id: 'ctx-http',
-				heading: 'Outbound Requests Inside Handlers',
-				paragraphs: [
-					'Call ctx.http() inside any handler to get an arena-backed HTTP client with no std.http.Client boilerplate. Chain .withBaseUrl(...), .withBearer(...), and .withHeaders(...) to call payment gateways, email providers, AI APIs, or webhooks.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Calling a third-party JSON API',
-						code: `const PaystackRes = struct {
-    status: bool,
-    message: []const u8,
-};
-
-fn initCheckout(ctx: *korent.Context) !korent.Result(PaystackRes) {
-    const res = try ctx.http()
-        .withBaseUrl("https://api.paystack.co")
-        .withBearer(paystack_secret)
-        .postJson("/transaction/initialize", .{
-            .email = "ada@example.com",
-            .amount = 500000,
-        }, .{
-            .query = &.{.{ .name = "currency", .value = "NGN" }},
-        });
-
-    if (!res.isOk()) return .badRequest("Payment provider rejected request");
-    return .ok(try res.json(PaystackRes, ctx.arena));
-}`
-					}
-				]
-			},
-			{
-				id: 'one-shot',
-				heading: 'One-Shot Requests and Form Data',
-				paragraphs: [
-					'Outside handlers (in background workers or CLI scripts), use korent.http.get, post, put, patch, delete, postJson, putJson, and patchJson. Pass .form for application/x-www-form-urlencoded bodies and .basic_auth for Basic authentication.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'One-shot form POST with Basic Auth',
-						code: `var res = try korent.http.post(io, allocator, "https://api.example.com/oauth/token", .{
-    .basic_auth = .{ .username = client_id, .password = client_secret },
-    .form = &.{
-        .{ .name = "grant_type", .value = "client_credentials" },
-    },
-});
-defer res.deinit();
-
-if (res.isOk()) {
-    const parsed = try res.jsonManaged(TokenPayload, allocator);
-    defer parsed.deinit();
-}`
-					}
-				]
-			}
-		]
-	},
-
-	// =========================================================================
-	// Data & Auth
-	// =========================================================================
-	{
 		slug: 'orm',
-		title: 'Models, ORM & Migrations',
-		group: 'Data & Auth',
+		title: 'ORM, Query Builder & Migrations',
+		group: 'Batteries',
 		description: 'Define PostgreSQL tables as Zig structs, run auto-migrations, query relations without N+1 issues, and use transactions.',
 		sections: [
 			{
@@ -874,25 +642,51 @@ try ctx.ok(users_with_posts);`
 				code: [
 					{
 						lang: 'zig',
-						title: 'Paginated query, bulk helpers, upsert and transactions',
+						title: 'Paginated query',
+						code: `const page = try korent.Query(User)
+    .init(ctx.db.?.database, ctx.arena)
+    .orderBy(.username, .asc)
+    .paginate("is_active = $1", .{true}, 1, 20);
+
+try ctx.ok(page);`
+					},
+					{
+						lang: 'zig',
+						title: 'Bulk count, updateWhere, deleteWhere and upsert',
 						code: `const q = try korent.Query(Notification).fromDatabase(ctx.db);
-const page = try q.orderBy(.created_at, .desc).paginate("tenant_id = $1", .{tenant_id}, 1, 20);
 
 const unread = try q.count("tenant_id = $1 AND is_read = $2", .{ tenant_id, false });
 const marked = try q.updateWhere(.{ .is_read = true }, "tenant_id = $1 AND is_read = $2", .{ tenant_id, false });
 const removed = try q.deleteWhere("tenant_id = $1 AND is_read = $2", .{ tenant_id, true });
 
-// Atomic UPSERT:
-const saved = try korent.Model(Setting).upsert(ctx.db, setting, &.{ .tenant_id, .key });
-
-// Atomic transaction:
-const TransferCtx = struct { from_id: korent.Uuid, to_id: korent.Uuid, amount: i64 };
+// INSERT ... ON CONFLICT (tenant_id, key) DO UPDATE SET ... RETURNING:
+const saved = try korent.Model(Setting).upsert(ctx.db, setting, &.{ .tenant_id, .key });`
+					},
+					{
+						lang: 'zig',
+						title: 'Atomic transactions and manual Blueprint migrations',
+						code: `const TransferCtx = struct { from_id: korent.Uuid, to_id: korent.Uuid, amount: i64 };
 try korent.transaction(ctx.db.?.database, TransferCtx{ .from_id = a, .to_id = b, .amount = 100 }, struct {
     fn run(tx: korent.Db, t: TransferCtx) !void {
         _ = try tx.exec("UPDATE accounts SET balance = balance - $1 WHERE id = $2", &.{ korent.DbValue.from(t.amount), korent.DbValue.from(t.from_id) });
         _ = try tx.exec("UPDATE accounts SET balance = balance + $1 WHERE id = $2", &.{ korent.DbValue.from(t.amount), korent.DbValue.from(t.to_id) });
     }
-}.run);`
+}.run);
+
+// Manual migration using Blueprint:
+fn addPhoneUp(s: *korent.Schema) !void {
+    try s.alter("users", struct {
+        fn cols(bp: *korent.Blueprint) !void {
+            _ = (try bp.string("phone", 32)).nullable();
+        }
+    }.cols);
+    try s.createIndex("users", "idx_users_phone", &.{"phone"}, false);
+}
+
+fn addPhoneDown(s: *korent.Schema) !void {
+    try s.dropIndex("idx_users_phone");
+    try s.dropColumn("users", "phone");
+}`
 					}
 				]
 			}
@@ -900,15 +694,15 @@ try korent.transaction(ctx.db.?.database, TransferCtx{ .from_id = a, .to_id = b,
 	},
 	{
 		slug: 'auth',
-		title: 'Authentication',
-		group: 'Data & Auth',
-		description: 'Argon2id passwords, HS256 JWTs, role and permission guards, CurrentUser(User), Redis revocation, and OAuth2 PKCE.',
+		title: 'Authentication & Security',
+		group: 'Batteries',
+		description: 'Argon2id passwords, HS256 JWTs, HttpOnly cookies, role and permission guards, Redis revocation, CSRF, and OAuth2 PKCE.',
 		sections: [
 			{
 				id: 'passwords-jwt',
 				heading: 'Passwords and JWT Tokens',
 				paragraphs: [
-					'Korent hashes passwords with Argon2id and signs HS256 JWTs using constant-time verification. At startup, Korent rejects JWT secrets shorter than 32 bytes so weak keys never reach production.'
+					'Korent hashes passwords with Argon2id and signs HS256 JWTs using constant-time verification. At startup, Korent checks that your JWT secret is at least 32 bytes long so weak secrets never reach production.'
 				],
 				code: [
 					{
@@ -929,16 +723,17 @@ const refresh = try ctx.signRefreshToken(user_id_str, "member", 7 * 86400);`
 			},
 			{
 				id: 'guards-revocation',
-				heading: 'Auth Extractors, Roles, Permissions and Revocation',
+				heading: 'Auth Guards and Token Revocation',
 				paragraphs: [
-					'Add AuthUser, RequireRole("admin"), RequirePermission("posts:write"), or CurrentUser(User) to any handler. All extractors accept either Authorization: Bearer <jwt> or the HttpOnly session cookie.',
-					'Install korent.loadUser(User) in global middleware to hydrate ctx.user(User) once per request (public routes receive null, and Kora templates automatically receive user and is_authenticated). When Redis is configured, call ctx.revokeToken(jti, ttl) on logout; revocation checks fail closed with 503 if Redis is unreachable.'
+					'Add AuthUser, RequireRole("admin"), RequirePermission("posts:write"), or CurrentUser(User) to any handler signature. Korent checks the token before your handler runs.',
+					'When Redis is configured, call ctx.revokeToken(jti, ttl) on logout to block a token across all server instances. If Redis is unreachable while checking revocation, Korent fails closed with 503.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Role/permission guards, CurrentUser and revocation',
+						title: 'Role guards, permissions and logout revocation',
 						code: `_ = try ctx.setAuthCookieWithPermissions(user_id, "editor", &.{ "posts:write", "posts:publish" });
+const access = try ctx.signTokenWithPermissions(user_id, "editor", &.{"posts:write"});
 
 fn adminStats(ctx: *korent.Context, admin: korent.RequireRole("admin")) !void {
     try ctx.ok(.{ .admin_id = admin.sub });
@@ -948,15 +743,73 @@ fn publishPost(ctx: *korent.Context, editor: korent.RequirePermission("posts:pub
     try ctx.ok(.{ .publisher = editor.sub });
 }
 
-fn dashboard(current: korent.CurrentUser(User)) !User {
-    return current.data;
+fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
+    if (user.jti) |jti| try ctx.revokeToken(jti, 3600);
+    ctx.noContent();
+}`
+					}
+				]
+			},
+			{
+				id: 'cookie-auth-and-current-user',
+				heading: 'HttpOnly Cookie Auth and CurrentUser(User)',
+				paragraphs: [
+					'All auth extractors accept either Authorization: Bearer <jwt> or the HttpOnly session cookie (korent_session by default). Use ctx.setAuthCookies, ctx.verifyRefreshCookie, and ctx.clearAuthCookies for browser apps.',
+					'Add korent.loadUser(User) to global middleware to load the current user once per request into ctx.user(User) (returning null on public routes), or inject korent.CurrentUser(User) directly into protected handlers without duplicate database queries.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Login, refresh, logout and ctx.user(User)',
+						code: `fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !User {
+    const user = try verifyCredentials(ctx, body.data);
+    _ = try ctx.setAuthCookies(user.id_str, user.role); // Sets access + refresh HttpOnly cookies
+    return user;
+}
+
+fn refresh(ctx: *korent.Context) !struct { ok: bool } {
+    const claims = ctx.verifyRefreshCookie() catch return error.Unauthorized;
+    _ = try ctx.setAuthCookie(claims.sub, claims.role);
+    return .{ .ok = true };
 }
 
 fn logout(ctx: *korent.Context, user: korent.AuthUser) !korent.NoContent {
-    if (user.jti) |jti| try ctx.revokeToken(jti, 3600);
+    if (user.jti) |jti| ctx.revokeToken(jti, 3600) catch {};
     try ctx.clearAuthCookies();
     return .{};
+}
+
+// With .middleware = &.{ korent.loadUser(User) }:
+fn dashboard(ctx: *korent.Context) !User {
+    const u = ctx.user(User) orelse return error.Unauthorized;
+    return u.*;
 }`
+					}
+				]
+			},
+			{
+				id: 'cookies-csrf',
+				heading: 'Cookie Security and CSRF Protection',
+				paragraphs: [
+					'Auth cookies default to HttpOnly, SameSite=Lax, and Secure (automatically enabled when debug is false). For cookie-authenticated browser apps, enable Config.csrf = korent.Csrf(.{}) alongside an explicit Cors allow_origins list.',
+					'Safe GET, HEAD, and OPTIONS requests always pass, and same-host requests pass by default so Scalar /docs works smoothly.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Allow your frontend origin and protect cookie writes',
+						code: `const app_origin = env.get("APP_ORIGIN", "https://app.example.com");
+
+const app = korent.Korent(.{
+    .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "") }),
+    .cors = korent.Cors(.{
+        .allow_origins = &.{app_origin},
+        .allow_credentials = true,
+    }),
+    .csrf = korent.Csrf(.{
+        .exempt_prefixes = &.{"/api/v1/webhooks/"},
+    }),
+});`
 					}
 				],
 				note: 'A valid JWT proves who the user is, not what they own. Always check object ownership or tenant membership inside your handlers.'
@@ -965,13 +818,14 @@ fn logout(ctx: *korent.Context, user: korent.AuthUser) !korent.NoContent {
 				id: 'oauth2-pkce',
 				heading: 'OAuth2 / OIDC PKCE (Google, GitHub and Custom)',
 				paragraphs: [
-					'korent.oauth2 includes S256 PKCE helpers and presets for Google and GitHub (plus any custom OIDC Provider) so you do not have to hand-roll OAuth flows.'
+					'korent.oauth2 includes built-in S256 PKCE helpers and presets for Google and GitHub (plus any custom OIDC provider) so you do not have to hand-roll OAuth flows.'
 				],
 				code: [
 					{
 						lang: 'zig',
 						title: 'Start Google login and exchange the callback code',
-						code: `const pkce = korent.oauth2.generatePkce(ctx.io);
+						code: `// 1. Start login (store pkce.verifier and state in an HttpOnly cookie):
+const pkce = korent.oauth2.generatePkce(ctx.io);
 const state = korent.oauth2.generateState(ctx.io);
 const redirect_url = try korent.oauth2.authorizationUrl(ctx.arena, korent.oauth2.google, .{
     .client_id = google_client_id,
@@ -980,6 +834,7 @@ const redirect_url = try korent.oauth2.authorizationUrl(ctx.arena, korent.oauth2
     .code_challenge = &pkce.challenge,
 });
 
+// 2. Callback handler: verify state, then exchange code + verifier:
 const tokens = try korent.oauth2.exchangeCode(ctx.arena, ctx.io, korent.oauth2.google, .{
     .client_id = google_client_id,
     .client_secret = google_client_secret,
@@ -992,10 +847,174 @@ const tokens = try korent.oauth2.exchangeCode(ctx.arena, ctx.io, korent.oauth2.g
 			}
 		]
 	},
+	{
+		slug: 'storage-jobs-realtime',
+		title: 'Storage, Cache, Jobs & Realtime',
+		group: 'Batteries',
+		description: 'Local disk and S3 storage, in-memory or dedicated Redis caching, background workers, WebSockets, SSE, and LiveKit calls.',
+		sections: [
+			{
+				id: 'storage',
+				heading: 'Local Disk and S3 Storage',
+				paragraphs: [
+					'Use local disk during development and swap to AWS S3, Cloudflare R2, MinIO, or Contabo in production with one config change. LocalStorage blocks path traversal (.., leading slashes, and control bytes) automatically.',
+					'For large browser uploads, generate SigV4 presigned PUT and GET URLs so clients upload directly to S3 or R2 without streaming files through your API server.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Upload, multipart FormData and S3 presigned URLs',
+						code: `const store = ctx.storage orelse return ctx.serverError("Storage not configured");
+try store.put(ctx.arena, "avatars/u1.png", bytes, "image/png");
+const downloaded = try store.get(ctx.arena, "avatars/u1.png");
 
-	// =========================================================================
-	// Batteries
-	// =========================================================================
+// Parse browser multipart/form-data uploads (10 MB default cap):
+const form = try ctx.multipart();
+if (form.file("avatar")) |f| {
+    try store.put(ctx.arena, f.filename, f.data, f.content_type);
+}
+
+// Presigned PUT/GET URLs for direct browser-to-S3/R2 uploads:
+const upload_url = try store.presignPut(ctx.arena, "uploads/u1/video.mp4", 300);
+const strict_put = try store.presignPutWithContentType(ctx.arena, "uploads/u1/pic.webp", "image/webp", 300);
+const download_url = try store.presignGet(ctx.arena, "uploads/u1/video.mp4", 300);
+const cdn_url = try store.publicUrl(ctx.arena, "uploads/u1/pic.webp");`
+					}
+				]
+			},
+			{
+				id: 'caching',
+				heading: 'Caching (In-Memory or Dedicated Redis)',
+				paragraphs: [
+					'Pick korent.MemoryCache(.{ .max_entries = 4096 }) for single-node apps, korent.RedisCache() to reuse your main Redis connection, or korent.RedisCacheWith(.{ .url = "redis://cache-host:6379/1" }) to give your cache its own Redis server or database number separate from background workers.',
+					'Use cache.getOrSet(T, ...) for one-line typed JSON cache-aside loading.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Configure a cache backend and use getOrSet',
+						code: `// In Korent(.{ ... }):
+.cache = korent.MemoryCache(.{ .max_entries = 4096 }),
+// Reuse worker Redis:        .cache = korent.RedisCache(),
+// Dedicated cache Redis/DB:  .cache = korent.RedisCacheWith(.{ .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1") }),
+
+// Inside a handler:
+const cache = ctx.cache orelse return ctx.serverError(null);
+const stats = try cache.getOrSet(Stats, ctx.arena, "dashboard:stats", 60, ctx, loadStats);`
+					}
+				]
+			},
+			{
+				id: 'jobs',
+				heading: 'Background Job Workers',
+				paragraphs: [
+					'Push any Zig struct to a Redis queue from a route handler. Register one or more queue handlers with korent.Workers and run your binary with -- worker to process jobs in the background.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Enqueue and process background jobs',
+						code: `const EmailJob = struct { to: []const u8, subject: []const u8 };
+const NotificationJob = struct { user_id: u64, message: []const u8 };
+
+// Inside a route handler:
+if (ctx.jobs) |jobs| {
+    try jobs.enqueue(ctx.arena, "emails", EmailJob{
+        .to = "ada@example.com",
+        .subject = "Welcome to Korent",
+    });
+}
+
+fn processEmail(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
+    const job = try std.json.parseFromSliceLeaky(EmailJob, allocator, payload, .{});
+    std.log.info("[{s}] Sending '{s}' to {s}", .{ queue, job.subject, job.to });
+}
+
+fn processNotification(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
+    const job = try std.json.parseFromSliceLeaky(NotificationJob, allocator, payload, .{});
+    std.log.info("[{s}] Notify user {d}: {s}", .{ queue, job.user_id, job.message });
+}
+
+// In Korent(.{ ... }):
+.workers = korent.Workers(.{
+    korent.Worker("emails", processEmail),
+    korent.Worker("notifications", processNotification),
+}),`
+					}
+				]
+			},
+			{
+				id: 'realtime',
+				heading: 'WebSockets and Server-Sent Events (SSE)',
+				paragraphs: [
+					'Mount room-based WebSockets with korent.Ws("/ws/:room", onMessage), or stream live updates over HTTP with ctx.sseStream() and ctx.sendSse(&stream).'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'WebSocket rooms and SSE streams',
+						code: `fn onChatMessage(hub: *korent.WsHub, room: []const u8, conn: *korent.WsConn, data: []const u8) !void {
+    hub.broadcast(room, data, conn);
+}
+
+fn streamTokens(ctx: *korent.Context) !void {
+    var stream = ctx.sseStream();
+    try stream.send(.{ .id = "1", .event = "token", .data = "Hello" });
+    try stream.send(.{ .id = "2", .event = "token", .data = "world!" });
+    ctx.sendSse(&stream);
+}`
+					}
+				]
+			},
+			{
+				id: 'livekit-calls',
+				heading: 'Audio, Video Calls and Recording (LiveKit)',
+				paragraphs: [
+					'Add korent.LiveKit(.{ .url, .api_key, .api_secret }) to issue room tokens, verify LiveKit webhooks, and start or stop cloud recordings without extra dependencies.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Join calls, record rooms and verify webhooks',
+						code: `fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(User)) !struct { token: []const u8, url: []const u8 } {
+    const token = try ctx.livekitToken(.{
+        .identity = user.sub,
+        .name = user.data.username.value,
+        .room = room,
+        .can_publish = true,
+        .can_subscribe = true,
+        .can_screen_share = true,
+        .ttl_seconds = 600,
+    });
+    return .{ .token = token, .url = ctx.livekit.?.url };
+}
+
+fn startRecording(ctx: *korent.Context, room: []const u8, _: korent.AuthUser) !korent.livekit.EgressInfo {
+    const lk = ctx.livekit orelse return error.InternalServerError;
+    return try korent.livekit.startRoomRecording(ctx.arena, ctx.io, lk, .{
+        .room_name = room,
+        .layout = "grid",
+        .filepath = "recordings/{room_name}-{time}.mp4",
+    });
+}
+
+fn stopRecording(ctx: *korent.Context, egress_id: []const u8, _: korent.AuthUser) !korent.livekit.EgressInfo {
+    const lk = ctx.livekit orelse return error.InternalServerError;
+    return try korent.livekit.stopRecording(ctx.arena, ctx.io, lk, egress_id);
+}
+
+fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
+    const ev = ctx.verifyLivekitWebhook() catch return error.Unauthorized;
+    if (std.mem.eql(u8, ev.event, "egress_ended")) {
+        // Save recording URLs from ev.egressInfo.?.fileResults
+    }
+    return .{ .received = ev.event };
+}`
+					}
+				]
+			}
+		]
+	},
 	{
 		slug: 'templates',
 		title: 'Kora Templates & Components',
@@ -1069,7 +1088,7 @@ ctx.render("pages/home")         -> pages/home.kora.html, then pages/home.kora
 				heading: 'Components and Slots',
 				paragraphs: [
 					'Kora uses components instead of template inheritance and macros. A component declares its required inputs with @props; its default content is rendered by <slot>, and named content is passed with <template slot="name"> and received by <slot name="name">. Place components in components/Card.kora or components/Card.kora.html.',
-					'Use @include("partials/footer.html") for a partial. Includes use the same filename resolution as ctx.render, so a .html path can resolve its .kora.html file. Components receive only declared attributes and built-in template defaults; their slots render in the caller\'s lexical scope.'
+					'Use @include("partials/footer.html") for a partial. Includes use the same filename resolution as ctx.render, so a .html path can resolve its .kora.html file. Components receive only declared attributes and built-in template defaults; their slots render in the caller’s lexical scope.'
 				],
 				code: [
 					{
@@ -1094,20 +1113,20 @@ ctx.render("pages/home")         -> pages/home.kora.html, then pages/home.kora
 			},
 			{
 				id: 'syntax-filters',
-				heading: 'Syntax, Escaping, and Automatic Context',
+				heading: 'Syntax, Escaping, and Template Context',
 				paragraphs: [
 					'Every ctx.render and ctx.renderToString call automatically injects user (loaded via ctx.setUser, korent.loadUser, or CurrentUser, with pub const hidden fields like password_hash stripped), is_authenticated, and request (request.path and request.method). Any explicit field you pass in ctx.render overrides these defaults.',
 					'Give routes names with .name("users.show") or group names with Include("/users", ...).name("users"), then link to them inside templates with {url_for("users.show", user_id=user.id, tab="posts")} or in Zig with try ctx.urlFor("users.show", .{ .user_id = id }).',
 					'Use {expression} for HTML-escaped output and {! expression !} only when raw output is intentional. Undefined variables fail with an error. @set updates the nearest existing lexical binding, including from inside a loop; new names stay local to the current scope.',
 					'Control flow uses @if (condition) { ... } @else { ... } and @for (item in items) { ... }; control-only lines automatically lose their indentation and trailing newline. Comments use @* ... *@. Write @@ for a literal @ and {{ or }} for literal braces, including braces in inline CSS and JavaScript. Use @raw { ... } for a larger block of literal CSS or JavaScript.',
-					'Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape (or e), safe, default (or d), length (or count), join, replace, truncate, first, last, reverse, abs, int, string, and json (or tojson).'
+					'Templates may declare required top-level inputs with @props(user, items). Use @include("partials/footer.html") for partials. Built-in filters: title, capitalize, lower, upper, trim, urlencode, escape (or e), safe, default (or d), length (or count), join, replace, truncate, first, last, reverse, abs, int, string, and json (or tojson). {...} escapes automatically; use {! ... !} or the safe filter only when raw output is intentional. The escape filter escapes explicitly without double-escaping.'
 				],
 				code: [
 					{
 						lang: 'html',
-						title: 'Using automatic user context, control flow, and url_for in a navbar',
+						title: 'Using automatic user context and url_for in a navbar',
 						code: `<nav>
-  <a href="{url_for('users.index')}" class="@if (request.path == url_for('users.index')) { active }">
+  <a href="{url_for('users.index')}" class="@if (request.path == url_for('users.index')) {active}">
     Users
   </a>
   @if (is_authenticated) {
@@ -1122,187 +1141,8 @@ ctx.render("pages/home")         -> pages/home.kora.html, then pages/home.kora
 		]
 	},
 	{
-		slug: 'storage',
-		title: 'File Storage',
-		group: 'Batteries',
-		description: 'Local disk storage with path-traversal protection and pure-Zig SigV4 S3 / R2 / MinIO object storage with presigned URLs.',
-		sections: [
-			{
-				id: 'local-and-s3',
-				heading: 'Local Disk and S3-Compatible Storage',
-				paragraphs: [
-					'Use korent.LocalStorage(.{ .dir = "./uploads" }) during development and swap to korent.S3(.{ ... }) for AWS S3, Cloudflare R2, MinIO, or Contabo in production with one config line.',
-					'LocalStorage automatically blocks path traversal (.., leading slashes, backslashes, and control bytes) with error.InvalidStorageKey.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Direct put/get and S3 presigned URLs for browser uploads',
-						code: `const store = ctx.storage orelse return ctx.serverError("Storage not configured");
-try store.put(ctx.arena, "avatars/u1.png", bytes, "image/png");
-const downloaded = try store.get(ctx.arena, "avatars/u1.png");
-try store.delete(ctx.arena, "avatars/u1.png");
-
-// Presigned PUT/GET URLs for direct browser-to-S3/R2 uploads (up to 7 days):
-const upload_url = try store.presignPut(ctx.arena, "uploads/u1/video.mp4", 300);
-const strict_put = try store.presignPutWithContentType(ctx.arena, "uploads/u1/pic.webp", "image/webp", 300);
-const download_url = try store.presignGet(ctx.arena, "uploads/u1/video.mp4", 300);
-const cdn_url = try store.publicUrl(ctx.arena, "uploads/u1/pic.webp");`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'caching',
-		title: 'Caching',
-		group: 'Batteries',
-		description: 'Unified ctx.cache API backed by an in-memory TTL store, shared Redis, or a dedicated cache Redis instance.',
-		sections: [
-			{
-				id: 'cache-backends',
-				heading: 'In-Memory TTL and Dedicated Redis Cache',
-				paragraphs: [
-					'Pick korent.MemoryCache(.{ .max_entries = 4096 }) for single-node apps, korent.RedisCache() to reuse Config.redis, or korent.RedisCacheWith(.{ .url = "redis://cache-host:6379/1" }) to give your cache its own Redis server or database index separate from background workers.',
-					'Use cache.get, cache.set, cache.delete, or cache.getOrSet(T, ...) for one-line typed JSON cache-aside loading.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Configure Cache and use getOrSet(T)',
-						code: `// In Korent(.{ ... }):
-.cache = korent.MemoryCache(.{ .max_entries = 4096 }),
-// Reuse worker Redis:        .cache = korent.RedisCache(),
-// Dedicated cache Redis/DB:  .cache = korent.RedisCacheWith(.{ .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1") }),
-
-// Inside a handler:
-const cache = ctx.cache orelse return ctx.serverError(null);
-const stats = try cache.getOrSet(Stats, ctx.arena, "dashboard:stats", 60, ctx, loadStats);`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'jobs',
-		title: 'Background Jobs & Workers',
-		group: 'Batteries',
-		description: 'Redis-backed multi-queue background job processing inside the same compiled binary.',
-		sections: [
-			{
-				id: 'workers',
-				heading: 'Enqueuing and Processing Jobs',
-				paragraphs: [
-					'Push any Zig struct as JSON to a Redis queue from a route handler via ctx.jobs. Register one or more queue handlers with korent.Workers and run your binary with -- worker to process jobs in the background.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Multiple queues and worker handlers',
-						code: `const EmailJob = struct { to: []const u8, subject: []const u8 };
-const NotificationJob = struct { user_id: u64, message: []const u8 };
-
-// Inside a route handler:
-if (ctx.jobs) |jobs| {
-    try jobs.enqueue(ctx.arena, "emails", EmailJob{
-        .to = "ada@example.com",
-        .subject = "Welcome to Korent",
-    });
-}
-
-fn processEmail(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
-    const job = try std.json.parseFromSliceLeaky(EmailJob, allocator, payload, .{});
-    std.log.info("[{s}] Sending '{s}' to {s}", .{ queue, job.subject, job.to });
-}
-
-fn processNotification(allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
-    const job = try std.json.parseFromSliceLeaky(NotificationJob, allocator, payload, .{});
-    std.log.info("[{s}] Notify user {d}: {s}", .{ queue, job.user_id, job.message });
-}
-
-// In Korent(.{ ... }):
-.workers = korent.Workers(.{
-    korent.Worker("emails", processEmail),
-    korent.Worker("notifications", processNotification),
-}),`
-					}
-				]
-			}
-		]
-	},
-	{
-		slug: 'realtime',
-		title: 'Realtime (WebSockets, SSE & Calls)',
-		group: 'Batteries',
-		description: 'Room-based WebSockets, Server-Sent Events streams, and LiveKit audio/video calls with recording.',
-		sections: [
-			{
-				id: 'ws-sse',
-				heading: 'WebSocket Rooms and Server-Sent Events',
-				paragraphs: [
-					'Mount room-based WebSockets with korent.Ws("/ws/:room", onMessage), or stream live updates over HTTP with ctx.sseStream() and ctx.sendSse(&stream).'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'WebSockets and SSE',
-						code: `fn onChatMessage(hub: *korent.WsHub, room: []const u8, conn: *korent.WsConn, data: []const u8) !void {
-    hub.broadcast(room, data, conn);
-}
-
-fn streamTokens(ctx: *korent.Context) !void {
-    var stream = ctx.sseStream();
-    try stream.send(.{ .id = "1", .event = "token", .data = "Hello" });
-    try stream.send(.{ .id = "2", .event = "token", .data = "world!" });
-    ctx.sendSse(&stream);
-}`
-					}
-				]
-			},
-			{
-				id: 'livekit-calls',
-				heading: 'Audio, Video Calls and Recording (LiveKit)',
-				paragraphs: [
-					'Add korent.LiveKit(.{ .url, .api_key, .api_secret }) to issue room tokens, verify LiveKit webhooks, and start or stop cloud recordings without extra dependencies.'
-				],
-				code: [
-					{
-						lang: 'zig',
-						title: 'Join calls, record rooms and verify webhooks',
-						code: `fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(User)) !struct { token: []const u8, url: []const u8 } {
-    const token = try ctx.livekitToken(.{
-        .identity = user.sub,
-        .name = user.data.username.value,
-        .room = room,
-        .can_publish = true,
-        .can_subscribe = true,
-        .can_screen_share = true,
-        .ttl_seconds = 600,
-    });
-    return .{ .token = token, .url = ctx.livekit.?.url };
-}
-
-fn startRecording(ctx: *korent.Context, room: []const u8, _: korent.AuthUser) !korent.livekit.EgressInfo {
-    const lk = ctx.livekit orelse return error.InternalServerError;
-    return try korent.livekit.startRoomRecording(ctx.arena, ctx.io, lk, .{
-        .room_name = room,
-        .layout = "grid",
-        .filepath = "recordings/{room_name}-{time}.mp4",
-    });
-}
-
-fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
-    const ev = ctx.verifyLivekitWebhook() catch return error.Unauthorized;
-    return .{ .received = ev.event };
-}`
-					}
-				]
-			}
-		]
-	},
-	{
 		slug: 'frontend',
-		title: 'TypeScript, Valibot & SPA',
+		title: 'Frontend, TypeScript & SvelteKit',
 		group: 'Batteries',
 		description: 'Generate TypeScript API clients and Valibot schemas straight from your Zig routes, plus single-binary SPA hosting.',
 		sections: [
@@ -1310,7 +1150,7 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 				id: 'ts-and-valibot',
 				heading: 'TypeScript Client and Valibot Schemas',
 				paragraphs: [
-					'Run gen:ts and gen:valibot to generate a zero-dependency TypeScript API client and Valibot v1 schemas straight from your Zig routes, validation fields, and handler return types.',
+					'Instead of keeping frontend types in sync by hand, run gen:ts and gen:valibot. Korent reads your Zig routes, validation fields, and handler return types to output a zero-dependency TypeScript client and Valibot v1 schemas.',
 					'During development, run korent dev --ts ... --valibot ... to rebuild your backend on save and keep your frontend files updated automatically.'
 				],
 				code: [
@@ -1320,18 +1160,20 @@ fn livekitWebhook(ctx: *korent.Context) !struct { received: []const u8 } {
 						code: `zig build run -- gen:ts frontend/src/lib/api.ts
 zig build run -- gen:valibot frontend/src/lib/schemas.ts
 
+# Auto-reload backend and keep TS client + Valibot schemas in sync:
 korent dev --ts frontend/src/lib/api.ts --valibot frontend/src/lib/schemas.ts`
 					},
 					{
 						lang: 'typescript',
-						title: 'Using the generated client with silent cookie refresh',
-						code: `import { form } from '$app/server';
+						title: 'Use with SvelteKit Remote Functions and silent cookie refresh',
+						code: `// src/routes/users/data.remote.ts
+import { form } from '$app/server';
 import { PostUsersBodySchema } from '$lib/schemas';
 import { createApiClient, toFieldErrors } from '$lib/api';
 
 const api = createApiClient({
   baseUrl: '/api',
-  refreshPath: '/auth/refresh',
+  refreshPath: '/auth/refresh', // opt-in single-flight 401 refresh
   onAuthFailure: () => { window.location.href = '/login'; },
 });
 
@@ -1346,7 +1188,7 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
 				]
 			},
 			{
-				id: 'spa-hosting',
+				id: 'spa-and-proxy',
 				heading: 'Single-Binary SPA Hosting',
 				paragraphs: [
 					'Mount korent.StaticSpa("./frontend/build") after your /api routes to serve a SvelteKit, Vite, or React build from the same binary. Static assets are served directly, and unknown paths fall back to index.html for client-side routing.'
@@ -1364,26 +1206,22 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
 			}
 		]
 	},
-
-	// =========================================================================
-	// Operations
-	// =========================================================================
 	{
-		slug: 'testing',
-		title: 'Testing',
+		slug: 'deployment',
+		title: 'Testing & Production Deployment',
 		group: 'Operations',
-		description: 'Fast in-memory integration testing with korent.TestClient across routes, middleware, auth, cookies, and templates.',
+		description: 'Fast in-memory TestClient, static Linux binaries, Docker scratch images, JSON logs, and graceful shutdown.',
 		sections: [
 			{
-				id: 'test-client',
+				id: 'testing',
 				heading: 'In-Memory TestClient',
 				paragraphs: [
-					'korent.TestClient dispatches requests directly against your route handlers, extractors, and middleware in memory without opening a TCP socket. Pass JSON bodies, arbitrary headers, Bearer tokens, cookies, path params, and query strings.'
+					'korent.TestClient runs requests directly against your route handlers and middleware in memory without opening a network socket. Pass JSON bodies, custom headers, Bearer tokens, cookies, path params, and query strings.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Testing a route with headers, params, and auth',
+						title: 'Test a route handler in memory',
 						code: `test "GET /users/:user_id rejects invalid UUID" {
     const allocator = std.testing.allocator;
     var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
@@ -1398,20 +1236,12 @@ export const createUser = form(PostUsersBodySchema, async (data) => {
 }`
 					}
 				]
-			}
-		]
-	},
-	{
-		slug: 'deployment',
-		title: 'Deployment & Observability',
-		group: 'Operations',
-		description: 'Static Linux binaries, Docker scratch images, JSON logs, health probes, and graceful shutdown.',
-		sections: [
+			},
 			{
 				id: 'production-build',
 				heading: 'Single-Binary Release and Docker',
 				paragraphs: [
-					'Cross-compile a static Linux binary from macOS, Windows, or Linux and deploy it inside a 10 to 15 MB FROM scratch Docker container.'
+					'Cross-compile a static Linux binary from macOS, Windows, or Linux and deploy it inside a tiny 10 to 15 MB FROM scratch Docker container.'
 				],
 				code: [
 					{
@@ -1434,7 +1264,7 @@ docker run -p 8080:8080 --env-file .env my-korent-app`
 	}
 ];
 
-export const navGroups = ['Getting Started', 'HTTP & Core', 'Data & Auth', 'Batteries', 'Operations'] as const;
+export const navGroups = ['Getting Started', 'Core', 'Batteries', 'Operations'] as const;
 
 export function getDocBySlug(slug: string): DocPage | undefined {
 	return docs.find((d) => d.slug === slug);
