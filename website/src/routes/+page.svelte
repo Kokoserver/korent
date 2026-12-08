@@ -63,7 +63,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		{
 			title: 'Storage, Cache, Jobs & Realtime',
 			desc: 'Local disk and SigV4 S3 presigned uploads, in-memory or dedicated Redis cache, background workers, WebSockets, SSE, and ctx.http().',
-			slug: 'storage-jobs-realtime'
+			slug: 'storage'
 		}
 	];
 </script>
