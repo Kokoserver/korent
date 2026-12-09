@@ -1,6 +1,21 @@
 //! Transactional database-agnostic migration runner (with PostgreSQL advisory locking).
 //! Tracks applied versions in `_korent_migrations` and supports both
 //! Django-style `autoMigration` and manual `Schema` / `Blueprint` migrations.
+//!
+//! Zig 0.16.0 learning references:
+//! - Compile-time `inline while` / `inline for`:
+//!   https://ziglang.org/documentation/0.16.0/#inline-for
+//! - `errdefer` rollback on transaction errors:
+//!   https://ziglang.org/documentation/0.16.0/#errdefer
+//!
+//! Assumptions & invariants:
+//! - **Advisory lock**: `runUp` and `rollbackLast` acquire PostgreSQL session advisory
+//!   lock `advisory_lock_id` (`73918201`) over a pinned connection (`db.acquire()`).
+//!   SQLite/MySQL drivers do not run `pg_advisory_lock`.
+//! - **Transactional DDL**: Each migration runs inside `conn.begin()` / `tx.commit()` with
+//!   `errdefer tx.rollback()`; note that MySQL implicitly commits DDL statements.
+//! - **Migration ordering**: `Migrations` assumes unique, ascending `version` numbers
+//!   (`rollbackLast` selects `ORDER BY version DESC LIMIT 1`).
 
 const std = @import("std");
 const db_iface = @import("database.zig");
@@ -53,12 +68,10 @@ pub fn autoMigration(
 
     const down_fn = struct {
         fn run(s: *Schema) anyerror!void {
-            var i: usize = Models.len;
-            while (i > 0) {
+            comptime var i: usize = Models.len;
+            inline while (i > 0) {
                 i -= 1;
-                inline for (Models, 0..) |ModelT, idx| {
-                    if (idx == i) try s.dropIfExists(ModelT.table_name);
-                }
+                try s.dropIfExists(Models[i].table_name);
             }
         }
     }.run;
@@ -69,19 +82,6 @@ pub fn autoMigration(
         .up = up_fn,
         .down = down_fn,
     };
-}
-
-fn testMigration(_: *Schema) anyerror!void {}
-
-test "Migrations converts a tuple to a slice" {
-    const migrations = Migrations(.{
-        Migration{ .version = 1, .name = "users", .up = testMigration },
-        Migration{ .version = 2, .name = "posts", .up = testMigration },
-    });
-
-    try std.testing.expectEqual(@as(usize, 2), migrations.len);
-    try std.testing.expectEqual(@as(i64, 1), migrations[0].version);
-    try std.testing.expectEqualStrings("posts", migrations[1].name);
 }
 
 fn createTableSqlFor(dialect: db_iface.Dialect) []const u8 {
@@ -129,11 +129,12 @@ pub fn runUp(db: Database, allocator: std.mem.Allocator, migrations: []const Mig
     const check_sql = db_iface.sqlForDialect("SELECT 1 FROM _korent_migrations WHERE version = $1 LIMIT 1", conn.dialect);
     const insert_sql = db_iface.sqlForDialect("INSERT INTO _korent_migrations (version, name) VALUES ($1, $2)", conn.dialect);
 
-    for (migrations) |m| {
-        var check_arena = std.heap.ArenaAllocator.init(allocator);
-        defer check_arena.deinit();
+    var scratch_arena = std.heap.ArenaAllocator.init(allocator);
+    defer scratch_arena.deinit();
 
-        if (try conn.queryOne(check_arena.allocator(), check_sql, &.{Value.from(m.version)})) |_| {
+    for (migrations) |m| {
+        _ = scratch_arena.reset(.retain_capacity);
+        if (try conn.queryOne(scratch_arena.allocator(), check_sql, &.{Value.from(m.version)})) |_| {
             continue;
         }
 
@@ -143,10 +144,8 @@ pub fn runUp(db: Database, allocator: std.mem.Allocator, migrations: []const Mig
         defer tx.release();
         errdefer tx.rollback() catch {};
 
-        var mig_arena = std.heap.ArenaAllocator.init(allocator);
-        defer mig_arena.deinit();
-
-        var schema = Schema{ .db = tx, .allocator = mig_arena.allocator() };
+        _ = scratch_arena.reset(.retain_capacity);
+        var schema = Schema{ .db = tx, .allocator = scratch_arena.allocator() };
         try m.up(&schema);
 
         _ = try tx.exec(insert_sql, &.{ Value.from(m.version), Value.from(m.name) });
@@ -212,4 +211,17 @@ pub fn rollbackLast(db: Database, allocator: std.mem.Allocator, migrations: []co
 
     std.log.err("Migration version {d} not found in registered migrations", .{version});
     return error.MigrationNotFound;
+}
+
+fn testMigration(_: *Schema) anyerror!void {}
+
+test "Migrations converts a tuple to a slice" {
+    const migrations = Migrations(.{
+        Migration{ .version = 1, .name = "users", .up = testMigration },
+        Migration{ .version = 2, .name = "posts", .up = testMigration },
+    });
+
+    try std.testing.expectEqual(@as(usize, 2), migrations.len);
+    try std.testing.expectEqual(@as(i64, 1), migrations[0].version);
+    try std.testing.expectEqualStrings("posts", migrations[1].name);
 }

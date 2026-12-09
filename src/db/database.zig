@@ -1,5 +1,21 @@
 //! Database-agnostic runtime driver interface (`Database`), typed `Value` / `Row`
 //! abstractions, and SQL `Dialect` helpers (PostgreSQL, SQLite, MySQL, or mock drivers).
+//!
+//! Zig 0.16.0 learning references:
+//! - Type-erased vtables via `*anyopaque` + function pointers:
+//!   https://ziglang.org/documentation/0.16.0/#Pointers
+//! - Tagged unions (`Value`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//! - Compile-time SQL rewriting (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//!
+//! Assumptions & invariants:
+//! - **Arena lifetime for query results**: `Row` and `[]Row` returned by `queryOne` / `queryAll`
+//!   have no `deinit()` method; callers are expected to pass a request-scoped arena (`req.arena`
+//!   via `RequestDatabase`) or an explicit `ArenaAllocator`.
+//! - **Placeholder rewriting**: `sqlForDialect` and `formatSql` assume PostgreSQL `$1, $2, ...`
+//!   placeholders appear once each in ascending positional order when targeting SQLite/MySQL (`?`),
+//!   and only track standard single-quoted `'...'` SQL string literals.
+//! - **Integer range**: `Value.from` maps signed/unsigned Zig ints to `i64`; values exceeding
+//!   `std.math.maxInt(i64)` will trap in safe modes.
 
 const std = @import("std");
 const Uuid = @import("../types/uuid.zig").Uuid;
@@ -242,61 +258,77 @@ pub const RequestDatabase = struct {
 };
 
 /// Comptime placeholder converter: returns `pg_sql` for PostgreSQL or `?`-style SQL for SQLite/MySQL with zero allocations.
+/// Uses an O(N) comptime byte buffer instead of O(N^2) string concatenation.
 pub fn sqlForDialect(comptime pg_sql: []const u8, dialect: Dialect) []const u8 {
     return switch (dialect) {
         .postgres => pg_sql,
         .sqlite, .mysql => comptime blk: {
-            var out: []const u8 = "";
+            var buf: [pg_sql.len]u8 = undefined;
+            var out_len: usize = 0;
             var in_quote = false;
             var i: usize = 0;
             while (i < pg_sql.len) {
                 const c = pg_sql[i];
                 if (c == '\'') {
                     in_quote = !in_quote;
-                    out = out ++ &[_]u8{c};
+                    buf[out_len] = c;
+                    out_len += 1;
                     i += 1;
                     continue;
                 }
                 if (!in_quote and c == '$' and i + 1 < pg_sql.len and std.ascii.isDigit(pg_sql[i + 1])) {
-                    out = out ++ "?";
+                    buf[out_len] = '?';
+                    out_len += 1;
                     i += 1;
                     while (i < pg_sql.len and std.ascii.isDigit(pg_sql[i])) : (i += 1) {}
                     continue;
                 }
-                out = out ++ &[_]u8{c};
+                buf[out_len] = c;
+                out_len += 1;
                 i += 1;
             }
-            break :blk out;
+            const final = buf[0..out_len].*;
+            break :blk &final;
         },
     };
 }
 
 /// Rewrites PostgreSQL `$1, $2, ...` placeholders to `?` for SQLite/MySQL dialects.
-/// Returns `sql` unchanged without allocating when `dialect == .postgres`.
+/// Fast-paths when `dialect == .postgres` or when no `'$'` byte appears in `sql` (0 allocations),
+/// and copies non-placeholder spans in bulk via `appendSlice`.
 pub fn formatSql(allocator: std.mem.Allocator, dialect: Dialect, sql: []const u8) !struct { sql: []const u8, owned: bool } {
-    if (dialect == .postgres) return .{ .sql = sql, .owned = false };
+    if (dialect == .postgres or std.mem.indexOfScalar(u8, sql, '$') == null) {
+        return .{ .sql = sql, .owned = false };
+    }
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, sql.len);
 
     var in_quote = false;
+    var chunk_start: usize = 0;
     var i: usize = 0;
     while (i < sql.len) {
         const c = sql[i];
         if (c == '\'') {
             in_quote = !in_quote;
-            try out.append(allocator, c);
             i += 1;
             continue;
         }
         if (!in_quote and c == '$' and i + 1 < sql.len and std.ascii.isDigit(sql[i + 1])) {
-            try out.append(allocator, '?');
+            if (i > chunk_start) {
+                out.appendSliceAssumeCapacity(sql[chunk_start..i]);
+            }
+            out.appendAssumeCapacity('?');
             i += 1;
             while (i < sql.len and std.ascii.isDigit(sql[i])) : (i += 1) {}
+            chunk_start = i;
             continue;
         }
-        try out.append(allocator, c);
         i += 1;
+    }
+    if (chunk_start < sql.len) {
+        out.appendSliceAssumeCapacity(sql[chunk_start..]);
     }
     return .{ .sql = try out.toOwnedSlice(allocator), .owned = true };
 }

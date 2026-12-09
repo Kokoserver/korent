@@ -1,5 +1,23 @@
 //! PostgreSQL driver (`PgDriver`) implementing the database-agnostic `Database` interface
 //! on top of `pg.zig`.
+//!
+//! Zig 0.16.0 learning references:
+//! - Type-erased vtables via `*anyopaque`, `@ptrCast`, and `@alignCast`:
+//!   https://ziglang.org/documentation/0.16.0/#Type-Coercion
+//! - `errdefer` cleanup on statement/connection errors:
+//!   https://ziglang.org/documentation/0.16.0/#errdefer
+//!
+//! Assumptions & invariants:
+//! - **Thread safety**: `fromPool` (`pool_vtable`) is thread-safe because each operation
+//!   acquires and releases a `*pg.Conn` from `pg.Pool`. Transaction/pinned handles
+//!   (`tx_vtable`, `pinned_conn_vtable`, `borrowed_tx_vtable`) wrap a single `*pg.Conn`
+//!   and must only be used by one task/thread at a time.
+//! - **Parameter binding**: `bindParam` relies on `pg.Stmt.bind` copying stack slices
+//!   (such as `&u` for `[16]u8` UUIDs) synchronously during the bind call.
+//! - **Row materialization**: `materializeRow` maps common PostgreSQL binary OIDs (`BOOL`,
+//!   `INT2`, `INT4`, `INT8`, `FLOAT4`, `FLOAT8`, `TIMESTAMP*`, `UUID`, `BYTEA`) to typed
+//!   `Value`s and duplicates unrecognized/text OIDs into `allocator` (expected to be an arena).
+//! - **Auth timeout**: Pool connection authentication uses a 10s (`10_000` ms) timeout.
 
 const std = @import("std");
 const pg = @import("pg");
@@ -11,6 +29,20 @@ pub const Dialect = db_iface.Dialect;
 pub const Value = db_iface.Value;
 pub const Row = db_iface.Row;
 pub const Pool = pg.Pool;
+
+/// PostgreSQL wire-protocol type OIDs used in parameter binding and row decoding.
+const PgOid = struct {
+    const boolean: u32 = 16;
+    const bytea: u32 = 17;
+    const int8: u32 = 20;
+    const int2: u32 = 21;
+    const int4: u32 = 23;
+    const float4: u32 = 700;
+    const float8: u32 = 701;
+    const timestamp: u32 = 1114;
+    const timestamptz: u32 = 1184;
+    const uuid: u32 = 2950;
+};
 
 /// Connects a PostgreSQL pool and returns it as a `Database` interface handle.
 pub fn connect(io: std.Io, allocator: std.mem.Allocator, cfg: DatabaseConfig) !Database {
@@ -207,17 +239,18 @@ fn txRelease(ptr: *anyopaque) void {
 // ============================================================================
 
 fn bindParam(stmt: *pg.Stmt, val: Value) !void {
+    if (stmt.param_index >= stmt.param_oids.len) return error.TooManyQueryParameters;
     const oid = stmt.param_oids[stmt.param_index];
     switch (val) {
         .null => try stmt.bind(@as(?[]const u8, null)),
         .bool => |b| try stmt.bind(b),
         .int => |n| switch (oid) {
-            21 => try stmt.bind(@as(i16, @intCast(n))), // INT2 / SMALLINT
-            23 => try stmt.bind(@as(i32, @intCast(n))), // INT4 / INTEGER
+            PgOid.int2 => try stmt.bind(std.math.cast(i16, n) orelse return error.IntegerOutOfRange),
+            PgOid.int4 => try stmt.bind(std.math.cast(i32, n) orelse return error.IntegerOutOfRange),
             else => try stmt.bind(n), // INT8 / BIGINT / TIMESTAMP
         },
         .float => |f| switch (oid) {
-            700 => try stmt.bind(@as(f32, @floatCast(f))), // FLOAT4
+            PgOid.float4 => try stmt.bind(@as(f32, @floatCast(f))),
             else => try stmt.bind(f), // FLOAT8
         },
         .text => |s| try stmt.bind(s),
@@ -303,19 +336,19 @@ fn materializeRow(pg_row: pg.Row, allocator: std.mem.Allocator) !Row {
         }
         const oid = pg_row.oids[i];
         vals[i] = switch (oid) {
-            16 => .{ .bool = try pg_row.get(bool, i) }, // BOOL
-            21 => .{ .int = try pg_row.get(i16, i) }, // INT2
-            23 => .{ .int = try pg_row.get(i32, i) }, // INT4
-            20, 1114, 1184 => .{ .int = try pg_row.get(i64, i) }, // INT8 / TIMESTAMP / TIMESTAMPTZ
-            700 => .{ .float = try pg_row.get(f32, i) }, // FLOAT4
-            701 => .{ .float = try pg_row.get(f64, i) }, // FLOAT8
-            2950 => blk: { // UUID
+            PgOid.boolean => .{ .bool = try pg_row.get(bool, i) },
+            PgOid.int2 => .{ .int = try pg_row.get(i16, i) },
+            PgOid.int4 => .{ .int = try pg_row.get(i32, i) },
+            PgOid.int8, PgOid.timestamp, PgOid.timestamptz => .{ .int = try pg_row.get(i64, i) },
+            PgOid.float4 => .{ .float = try pg_row.get(f32, i) },
+            PgOid.float8 => .{ .float = try pg_row.get(f64, i) },
+            PgOid.uuid => blk: {
                 const raw = try pg_row.get([]const u8, i);
                 if (raw.len != 16) return error.InvalidUuid;
                 break :blk .{ .uuid = raw[0..16].* };
             },
-            17 => .{ .blob = try allocator.dupe(u8, try pg_row.get([]const u8, i)) }, // BYTEA
-            else => .{ .text = try allocator.dupe(u8, try pg_row.get([]const u8, i)) }, // TEXT / VARCHAR / etc.
+            PgOid.bytea => .{ .blob = try allocator.dupe(u8, try pg_row.get([]const u8, i)) },
+            else => .{ .text = try allocator.dupe(u8, try pg_row.get([]const u8, i)) },
         };
     }
     return .{ .values = vals };

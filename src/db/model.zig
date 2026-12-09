@@ -1,154 +1,44 @@
 //! Comptime ORM (`Model(T)`) generating SQL queries directly from Zig structs.
 //! Database-agnostic: works with any `Database` driver (PostgreSQL, SQLite, MySQL, or mock).
 //! Supports full CRUD (`create`, `update`, `findById`, `findBy`, `all`, `deleteById`, `count`),
-//! comptime projections (`exclude`, `select`, `Omit`, `Pick`), and relationships (`hasMany`, `hasOne`, `belongsTo`).
+//! comptime projections (`exclude`, `select`, `Omit`, `Pick` from `projection.zig`),
+//! and relationships (`hasMany`, `hasOne`, `belongsTo`, `ModelRegistry`).
+//!
+//! Zig 0.16.0 learning references:
+//! - Compile-time SQL generation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//! - `inline for` & `@typeInfo`: https://ziglang.org/documentation/0.16.0/#inline-for
+//! - Pointer/alignment casts (`@ptrCast`, `@alignCast`): https://ziglang.org/documentation/0.16.0/#Type-Coercion
+//!
+//! Assumptions & invariants:
+//! - **Primary key**: `findById`, `update`, `deleteById`, and `ModelRegistry` relations
+//!   assume the model struct has a primary key column named `id`.
+//! - **Hidden-field contract**: Read queries (`findById`, `findBy`, `all`, `hasMany`, `hasOne`,
+//!   `belongsTo`) return `OmitHidden(T)` by default; mutating queries (`create`, `update`,
+//!   `upsert`) return full `T` (which `ctx.ok`/`ctx.created` wrap in `PublicView` before JSON output).
+//! - **Arena allocator assumption**: `WithAllocator` methods allocate hydrated slices/strings
+//!   from `allocator` (typically `req.arena` via `RequestDatabase`) and do not expose `deinit`.
+//! - **PostgreSQL clauses**: `insertSqlFor`, `updateSql`, and `upsertSql` emit `RETURNING` /
+//!   `ON CONFLICT` syntax (valid on PostgreSQL and modern SQLite; MySQL drivers would need custom overrides).
 
 const std = @import("std");
 const db_iface = @import("database.zig");
+const projection = @import("projection.zig");
+const encoding = @import("../core/encoding.zig");
 const Value = db_iface.Value;
 const Row = db_iface.Row;
 const BaseModel = Model;
 
-/// Creates a projected struct type containing all fields of `T` EXCEPT those listed in `excluded`.
-pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
-    @setEvalBranchQuota(500_000);
-    const all_fields = @typeInfo(T).@"struct".fields;
-    const keep_count = comptime blk: {
-        var n: usize = 0;
-        for (all_fields) |f| {
-            var skip = false;
-            for (excluded) |ex| {
-                if (std.mem.eql(u8, f.name, @tagName(ex))) {
-                    skip = true;
-                    break;
-                }
-            }
-            if (!skip) n += 1;
-        }
-        break :blk n;
-    };
-    if (keep_count == 0) @compileError("Omit() cannot exclude all fields of " ++ @typeName(T));
-
-    comptime var names: [keep_count][]const u8 = undefined;
-    comptime var idx: usize = 0;
-    inline for (all_fields) |f| {
-        comptime var skip = false;
-        inline for (excluded) |ex| {
-            if (comptime std.mem.eql(u8, f.name, @tagName(ex))) skip = true;
-        }
-        if (!skip) {
-            names[idx] = f.name;
-            idx += 1;
-        }
-    }
-    return projectStruct(T, &names);
-}
-
-fn hiddenFieldEnums(comptime T: type) []const std.meta.FieldEnum(T) {
-    if (!@hasDecl(T, "hidden")) return &.{};
-
-    comptime var fields: [T.hidden.len]std.meta.FieldEnum(T) = undefined;
-    inline for (T.hidden, 0..) |hidden_name, i| {
-        var found = false;
-        inline for (@typeInfo(T).@"struct".fields) |field| {
-            if (std.mem.eql(u8, hidden_name, field.name)) {
-                fields[i] = @field(std.meta.FieldEnum(T), field.name);
-                found = true;
-            }
-        }
-        if (!found) @compileError("Unknown hidden field '" ++ hidden_name ++ "' on " ++ @typeName(T));
-    }
-    return &fields;
-}
-
-/// Creates a projected type containing all fields except those declared in `T.hidden`.
-pub fn OmitHidden(comptime T: type) type {
-    return Omit(T, hiddenFieldEnums(T));
-}
-
-/// Creates a hidden-field projection with additional explicitly excluded fields.
-pub fn OmitHiddenAnd(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
-    const hidden = hiddenFieldEnums(T);
-    comptime var combined: [hidden.len + excluded.len]std.meta.FieldEnum(T) = undefined;
-    comptime var i: usize = 0;
-    inline for (hidden) |field| {
-        combined[i] = field;
-        i += 1;
-    }
-    inline for (excluded) |field| {
-        combined[i] = field;
-        i += 1;
-    }
-    return Omit(T, &combined);
-}
-
-/// Creates a hidden-field projection while retaining one field needed internally for a relation.
-pub fn OmitHiddenExcept(comptime T: type, comptime keep: std.meta.FieldEnum(T)) type {
-    const hidden = hiddenFieldEnums(T);
-    comptime var kept: [hidden.len]std.meta.FieldEnum(T) = undefined;
-    comptime var count: usize = 0;
-    inline for (hidden) |field| {
-        if (field != keep) {
-            kept[count] = field;
-            count += 1;
-        }
-    }
-    return Omit(T, kept[0..count]);
-}
-
-pub fn includesAllHiddenFields(comptime T: type, comptime OutT: type) bool {
-    if (!@hasDecl(T, "hidden")) return true;
-    inline for (T.hidden) |hidden_name| {
-        if (!@hasField(OutT, hidden_name)) return false;
-    }
-    return true;
-}
-
-/// Creates a projected struct type containing ONLY the fields of `T` listed in `included`.
-pub fn Pick(comptime T: type, comptime included: []const std.meta.FieldEnum(T)) type {
-    if (included.len == 0) @compileError("Pick() must select at least one field of " ++ @typeName(T));
-    const all_fields = @typeInfo(T).@"struct".fields;
-
-    comptime var names: [included.len][]const u8 = undefined;
-    _ = all_fields;
-    inline for (included, 0..) |inc, idx| {
-        names[idx] = @tagName(inc);
-    }
-    return projectStruct(T, &names);
-}
-
-fn projectStruct(comptime T: type, comptime names: []const []const u8) type {
-    const all_fields = @typeInfo(T).@"struct".fields;
-    comptime var types: [names.len]type = undefined;
-    comptime var attrs: [names.len]std.builtin.Type.StructField.Attributes = undefined;
-
-    inline for (names, 0..) |name, idx| {
-        var found = false;
-        inline for (all_fields) |f| {
-            if (comptime std.mem.eql(u8, f.name, name)) {
-                types[idx] = f.type;
-                attrs[idx] = .{
-                    .@"comptime" = f.is_comptime,
-                    .@"align" = f.alignment,
-                    .default_value_ptr = f.default_value_ptr,
-                };
-                found = true;
-            }
-        }
-        if (!found) @compileError("Unknown field '" ++ name ++ "' in projection of " ++ @typeName(T));
-    }
-    return @Struct(.auto, null, names, &types, &attrs);
-}
+pub const Omit = projection.Omit;
+pub const Pick = projection.Pick;
+pub const OmitHidden = projection.OmitHidden;
+pub const OmitHiddenAnd = projection.OmitHiddenAnd;
+pub const OmitHiddenExcept = projection.OmitHiddenExcept;
+pub const includesAllHiddenFields = projection.includesAllHiddenFields;
+pub const hidden_fields_marker = projection.hidden_fields_marker;
 
 /// Read-only ORM projection for `Model(T).exclude()` and `Model(T).select(...)`.
 pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
-    const out_fields = @typeInfo(OutT).@"struct".fields;
-    comptime var cols: []const u8 = "";
-    inline for (out_fields, 0..) |f, i| {
-        if (i > 0) cols = cols ++ ", ";
-        cols = cols ++ f.name;
-    }
-
+    const cols = projection.columnList(OutT);
     const select_all_sql = "SELECT " ++ cols ++ " FROM " ++ BaseT.table_name;
     const select_by_id_sql = select_all_sql ++ " WHERE id = $1 LIMIT 1";
 
@@ -241,14 +131,6 @@ pub fn hydrateStruct(comptime OutT: type, row: Row, allocator: std.mem.Allocator
     return item;
 }
 
-fn projectValue(comptime OutT: type, value: anytype) OutT {
-    var output: OutT = undefined;
-    inline for (@typeInfo(OutT).@"struct".fields) |field| {
-        @field(output, field.name) = @field(value, field.name);
-    }
-    return output;
-}
-
 pub const LoadOptions = struct {
     limit: ?usize = null,
     offset: ?usize = null,
@@ -262,12 +144,12 @@ fn foreignKeyModel(comptime FieldT: type) type {
     return void;
 }
 
-fn belongsToFieldForModel(comptime ParentT: type, comptime RelatedT: type) ?[]const u8 {
+fn findForeignKeyField(comptime SourceT: type, comptime TargetT: type) ?[]const u8 {
     comptime var name: ?[]const u8 = null;
-    inline for (@typeInfo(ParentT).@"struct".fields) |field| {
-        if (foreignKeyModel(field.type) == RelatedT) {
+    inline for (@typeInfo(SourceT).@"struct".fields) |field| {
+        if (foreignKeyModel(field.type) == TargetT) {
             if (name != null) {
-                @compileError("Multiple foreign keys from " ++ @typeName(ParentT) ++ " to " ++ @typeName(RelatedT) ++ "; specify a foreign-key field");
+                @compileError("Multiple foreign keys from " ++ @typeName(SourceT) ++ " to " ++ @typeName(TargetT) ++ "; specify a foreign-key field");
             }
             name = field.name;
         }
@@ -278,63 +160,6 @@ fn belongsToFieldForModel(comptime ParentT: type, comptime RelatedT: type) ?[]co
 fn fieldValue(value: anytype) if (@typeInfo(@TypeOf(value)) == .@"struct" and @hasField(@TypeOf(value), "value")) @TypeOf(value.value) else @TypeOf(value) {
     if (@typeInfo(@TypeOf(value)) == .@"struct" and @hasField(@TypeOf(value), "value")) return value.value;
     return value;
-}
-
-const hidden_fields_marker = "__korent_hidden_fields";
-
-fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime FieldT: type) type {
-    const fields = @typeInfo(T).@"struct".fields;
-    inline for (fields) |field| {
-        if (std.mem.eql(u8, field.name, field_name)) {
-            @compileError("Cannot load relation '" ++ field_name ++ "' because " ++ @typeName(T) ++ " already has that field");
-        }
-    }
-    const has_hidden_marker = @hasField(T, hidden_fields_marker);
-    const extra_fields: usize = if (has_hidden_marker) 1 else 2;
-
-    comptime var names: [fields.len + extra_fields][]const u8 = undefined;
-    comptime var types: [fields.len + extra_fields]type = undefined;
-    comptime var attrs: [fields.len + extra_fields]std.builtin.Type.StructField.Attributes = undefined;
-    inline for (fields, 0..) |field, i| {
-        names[i] = field.name;
-        types[i] = field.type;
-        attrs[i] = .{
-            .@"comptime" = field.is_comptime,
-            .@"align" = field.alignment,
-            .default_value_ptr = field.default_value_ptr,
-        };
-    }
-    if (!has_hidden_marker) {
-        names[fields.len] = hidden_fields_marker;
-        types[fields.len] = []const []const u8;
-        attrs[fields.len] = .{ .@"comptime" = false, .@"align" = @alignOf([]const []const u8), .default_value_ptr = null };
-    }
-    const relation_index = fields.len + @intFromBool(!has_hidden_marker);
-    names[relation_index] = field_name;
-    types[relation_index] = FieldT;
-    attrs[relation_index] = .{ .@"comptime" = false, .@"align" = @alignOf(FieldT), .default_value_ptr = null };
-    return @Struct(.auto, null, &names, &types, &attrs);
-}
-
-fn modelHiddenFields(comptime ModelT: type) []const []const u8 {
-    if (@hasDecl(ModelT, "hidden")) return ModelT.hidden;
-    return &.{};
-}
-
-fn withFieldValue(
-    comptime OutT: type,
-    parent: anytype,
-    comptime field_name: []const u8,
-    field_value: anytype,
-    hidden_fields: []const []const u8,
-) OutT {
-    var output: OutT = undefined;
-    inline for (@typeInfo(@TypeOf(parent)).@"struct".fields) |field| {
-        @field(output, field.name) = @field(parent, field.name);
-    }
-    @field(output, hidden_fields_marker) = hidden_fields;
-    @field(output, field_name) = field_value;
-    return output;
 }
 
 fn sliceElementType(comptime SliceT: type) type {
@@ -367,46 +192,32 @@ fn valuesEqual(left: Value, right: Value) bool {
 fn fetchByValues(comptime T: type, comptime OutT: type, db: db_iface.Database, allocator: std.mem.Allocator, comptime column: []const u8, values: []const Value) ![]OutT {
     if (values.len == 0) return try allocator.alloc(OutT, 0);
 
-    comptime var columns: []const u8 = "";
-    inline for (@typeInfo(OutT).@"struct".fields, 0..) |field, i| {
-        if (i > 0) columns = columns ++ ", ";
-        columns = columns ++ field.name;
-    }
+    const columns = projection.columnList(OutT);
+    const prefix = "SELECT " ++ columns ++ " FROM " ++ T.table_name ++ " WHERE " ++ column ++ " IN (";
 
     var sql: std.ArrayList(u8) = .empty;
     defer sql.deinit(allocator);
-    try sql.appendSlice(allocator, "SELECT " ++ columns ++ " FROM " ++ T.table_name ++ " WHERE " ++ column ++ " IN (");
+    try sql.ensureTotalCapacity(allocator, prefix.len + values.len * 6 + 1);
+    sql.appendSliceAssumeCapacity(prefix);
     for (values, 0..) |_, i| {
         if (i > 0) try sql.appendSlice(allocator, ", ");
-        var placeholder: [32]u8 = undefined;
-        try sql.appendSlice(allocator, try std.fmt.bufPrint(&placeholder, "${d}", .{i + 1}));
+        if (db.dialect == .postgres) {
+            var num_buf: [20]u8 = undefined;
+            const num_str = encoding.formatUintBuf(&num_buf, @intCast(i + 1));
+            try sql.append(allocator, '$');
+            try sql.appendSlice(allocator, num_str);
+        } else {
+            try sql.append(allocator, '?');
+        }
     }
     try sql.append(allocator, ')');
 
-    const raw_sql = try sql.toOwnedSlice(allocator);
-    defer allocator.free(raw_sql);
-    const formatted = try db_iface.formatSql(allocator, db.dialect, raw_sql);
-    defer if (formatted.owned) allocator.free(formatted.sql);
-
-    const rows = try db.queryAll(allocator, formatted.sql, values);
+    const rows = try db.queryAll(allocator, sql.items, values);
     const items = try allocator.alloc(OutT, rows.len);
     for (rows, 0..) |row, i| {
         items[i] = try hydrateStruct(OutT, row, allocator);
     }
     return items;
-}
-
-fn hasManyForeignKeyForModel(comptime ParentT: type, comptime ChildT: type) ?[]const u8 {
-    comptime var name: ?[]const u8 = null;
-    inline for (@typeInfo(ChildT).@"struct".fields) |field| {
-        if (foreignKeyModel(field.type) == ParentT) {
-            if (name != null) {
-                @compileError("Multiple foreign keys from " ++ @typeName(ChildT) ++ " to " ++ @typeName(ParentT) ++ "; specify a foreign-key field");
-            }
-            name = field.name;
-        }
-    }
-    return name;
 }
 
 fn isRegisteredModel(comptime Models: anytype, comptime TargetT: type) bool {
@@ -420,8 +231,8 @@ fn relationValueType(comptime ParentT: type, comptime RelatedT: type, comptime M
     if (!isRegisteredModel(Models, RelatedT)) {
         @compileError(@typeName(RelatedT) ++ " is not registered in ModelRegistry");
     }
-    const belongs_to = belongsToFieldForModel(ParentT, RelatedT) != null;
-    const has_many = hasManyForeignKeyForModel(ParentT, RelatedT) != null;
+    const belongs_to = findForeignKeyField(ParentT, RelatedT) != null;
+    const has_many = findForeignKeyField(RelatedT, ParentT) != null;
     if (belongs_to and has_many) {
         @compileError("Cannot infer relation direction because both model types reference each other");
     }
@@ -431,7 +242,7 @@ fn relationValueType(comptime ParentT: type, comptime RelatedT: type, comptime M
 }
 
 fn relationFieldName(comptime ParentT: type, comptime RelatedT: type) []const u8 {
-    if (belongsToFieldForModel(ParentT, RelatedT)) |field_name| {
+    if (findForeignKeyField(ParentT, RelatedT)) |field_name| {
         return if (std.mem.endsWith(u8, field_name, "_id"))
             field_name[0 .. field_name.len - "_id".len]
         else
@@ -442,7 +253,7 @@ fn relationFieldName(comptime ParentT: type, comptime RelatedT: type) []const u8
 
 fn nestedResultType(comptime ParentOutT: type, comptime ParentT: type, comptime RelatedT: type, comptime Models: anytype) type {
     const value_type = relationValueType(ParentT, RelatedT, Models);
-    return withFieldType(ParentOutT, relationFieldName(ParentT, RelatedT), value_type);
+    return projection.withFieldType(ParentOutT, relationFieldName(ParentT, RelatedT), value_type);
 }
 
 /// Compile-time registry for type-safe relation loading.
@@ -458,17 +269,17 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                 ) !nestedResultType(@TypeOf(parent), ParentT, RelatedT, Models) {
                     const OutT = nestedResultType(@TypeOf(parent), ParentT, RelatedT, Models);
                     const relation_name = comptime relationFieldName(ParentT, RelatedT);
-                    const belongs_to_field = comptime belongsToFieldForModel(ParentT, RelatedT);
+                    const belongs_to_field = comptime findForeignKeyField(ParentT, RelatedT);
                     if (comptime belongs_to_field != null) {
                         const fk_name = belongs_to_field.?;
                         const related = try BaseModel(RelatedT).findById(source, fieldValue(@field(parent, fk_name)));
-                        return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
+                        return projection.withFieldValue(OutT, parent, relation_name, related, projection.modelHiddenFields(ParentT));
                     }
 
-                    const fk_name = comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
+                    const fk_name = comptime findForeignKeyField(RelatedT, ParentT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(RelatedT), fk_name);
                     const related = try BaseModel(ParentT).hasMany(source, RelatedT, fk_col, fieldValue(parent.id));
-                    return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
+                    return projection.withFieldValue(OutT, parent, relation_name, related, projection.modelHiddenFields(ParentT));
                 }
 
                 /// Loads a has-many relation with optional pagination.
@@ -478,18 +289,19 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                     parent: anytype,
                     options: LoadOptions,
                 ) !nestedResultType(@TypeOf(parent), ParentT, ChildT, Models) {
-                    if (comptime belongsToFieldForModel(ParentT, ChildT) != null) {
+                    if (comptime findForeignKeyField(ParentT, ChildT) != null) {
                         @compileError("loadWithOptions only supports has-many relations; use load for belongs-to");
                     }
                     const OutT = nestedResultType(@TypeOf(parent), ParentT, ChildT, Models);
                     const relation_name = comptime relationFieldName(ParentT, ChildT);
-                    const fk_name = comptime hasManyForeignKeyForModel(ParentT, ChildT) orelse unreachable;
+                    const fk_name = comptime findForeignKeyField(ChildT, ParentT) orelse unreachable;
                     const fk_col = @field(std.meta.FieldEnum(ChildT), fk_name);
                     const related = try BaseModel(ParentT).hasManyPaginated(source, ChildT, fk_col, fieldValue(parent.id), options);
-                    return withFieldValue(OutT, parent, relation_name, related, modelHiddenFields(ParentT));
+                    return projection.withFieldValue(OutT, parent, relation_name, related, projection.modelHiddenFields(ParentT));
                 }
 
                 /// Batch-loads one relation for a slice of parents with one related-row query.
+                /// Deduplicates non-null lookup IDs to minimize `IN ($1..$N)` parameter counts.
                 pub fn loadMany(
                     comptime RelatedT: type,
                     source: anytype,
@@ -502,24 +314,39 @@ pub fn ModelRegistry(comptime Models: anytype) type {
 
                     if (parents.len == 0) return try request_db.allocator.alloc(OutT, 0);
 
-                    const belongs_to_field = comptime belongsToFieldForModel(ParentT, RelatedT);
+                    const belongs_to_field = comptime findForeignKeyField(ParentT, RelatedT);
                     const fk_name = if (comptime belongs_to_field != null)
                         belongs_to_field.?
                     else
-                        comptime hasManyForeignKeyForModel(ParentT, RelatedT) orelse unreachable;
+                        comptime findForeignKeyField(RelatedT, ParentT) orelse unreachable;
                     const column = if (comptime belongs_to_field != null) "id" else fk_name;
                     const PublicRelatedT = OmitHidden(RelatedT);
                     const InternalRelatedT = if (comptime belongs_to_field != null)
                         OmitHiddenExcept(RelatedT, .id)
                     else
                         OmitHiddenExcept(RelatedT, @field(std.meta.FieldEnum(RelatedT), fk_name));
+
                     const ids = try request_db.allocator.alloc(Value, parents.len);
+                    var unique_ids: std.ArrayList(Value) = .empty;
+                    try unique_ids.ensureTotalCapacity(request_db.allocator, parents.len);
+
                     for (parents, 0..) |parent, i| {
                         const raw_id = if (comptime belongs_to_field != null)
                             @field(parent, fk_name)
                         else
                             parent.id;
-                        ids[i] = Value.from(fieldValue(raw_id));
+                        const val = Value.from(fieldValue(raw_id));
+                        ids[i] = val;
+                        if (val != .null) {
+                            var seen = false;
+                            for (unique_ids.items) |prev| {
+                                if (valuesEqual(prev, val)) {
+                                    seen = true;
+                                    break;
+                                }
+                            }
+                            if (!seen) unique_ids.appendAssumeCapacity(val);
+                        }
                     }
 
                     const related_items = try fetchByValues(
@@ -528,7 +355,7 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                         request_db.database,
                         request_db.allocator,
                         column,
-                        ids,
+                        unique_ids.items,
                     );
                     const output = try request_db.allocator.alloc(OutT, parents.len);
                     for (parents, 0..) |parent, parent_index| {
@@ -536,31 +363,31 @@ pub fn ModelRegistry(comptime Models: anytype) type {
                             var related: ?PublicRelatedT = null;
                             for (related_items) |candidate| {
                                 if (valuesEqual(ids[parent_index], Value.from(fieldValue(candidate.id)))) {
-                                    related = projectValue(PublicRelatedT, candidate);
+                                    related = projection.projectValue(PublicRelatedT, candidate);
                                     break;
                                 }
                             }
-                            output[parent_index] = withFieldValue(
+                            output[parent_index] = projection.withFieldValue(
                                 OutT,
                                 parent,
                                 relation_name,
                                 related,
-                                modelHiddenFields(ParentT),
+                                projection.modelHiddenFields(ParentT),
                             );
                         } else {
                             var related: std.ArrayList(PublicRelatedT) = .empty;
                             for (related_items) |candidate| {
                                 const foreign_id = @field(candidate, fk_name);
                                 if (valuesEqual(ids[parent_index], Value.from(fieldValue(foreign_id)))) {
-                                    try related.append(request_db.allocator, projectValue(PublicRelatedT, candidate));
+                                    try related.append(request_db.allocator, projection.projectValue(PublicRelatedT, candidate));
                                 }
                             }
-                            output[parent_index] = withFieldValue(
+                            output[parent_index] = projection.withFieldValue(
                                 OutT,
                                 parent,
                                 relation_name,
                                 try related.toOwnedSlice(request_db.allocator),
-                                modelHiddenFields(ParentT),
+                                projection.modelHiddenFields(ParentT),
                             );
                         }
                     }
@@ -575,23 +402,14 @@ pub fn Model(comptime T: type) type {
     @setEvalBranchQuota(500_000);
     const fields = @typeInfo(T).@"struct".fields;
     const DefaultOutT = OmitHidden(T);
-    const default_fields = @typeInfo(DefaultOutT).@"struct".fields;
 
     // Build full write columns and safe default read columns at comptime.
-    comptime var cols: []const u8 = "";
-    comptime var default_cols: []const u8 = "";
+    const cols = projection.columnList(T);
+    const default_cols = projection.columnList(DefaultOutT);
     comptime var placeholders: []const u8 = "";
-    inline for (fields, 0..) |f, i| {
-        if (i > 0) {
-            cols = cols ++ ", ";
-            placeholders = placeholders ++ ", ";
-        }
-        cols = cols ++ f.name;
+    inline for (fields, 0..) |_, i| {
+        if (i > 0) placeholders = placeholders ++ ", ";
         placeholders = placeholders ++ std.fmt.comptimePrint("${d}", .{i + 1});
-    }
-    inline for (default_fields, 0..) |f, i| {
-        if (i > 0) default_cols = default_cols ++ ", ";
-        default_cols = default_cols ++ f.name;
     }
 
     const select_all_sql = "SELECT " ++ default_cols ++ " FROM " ++ T.table_name;
@@ -857,7 +675,7 @@ pub fn Model(comptime T: type) type {
         /// COUNT(*) rows in table.
         pub fn count(source: anytype) !i64 {
             const db = try db_iface.resolveDatabase(source);
-            var buf: [128]u8 = undefined;
+            var buf: [1024]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             const row = (try db.queryOne(fba.allocator(), count_sql, &.{})) orelse return 0;
             return try row.get(i64, 0, fba.allocator());
@@ -905,35 +723,35 @@ pub fn Model(comptime T: type) type {
             options: LoadOptions,
         ) ![]OmitHidden(Child) {
             const db = try db_iface.resolveDatabase(source);
-            const InternalChild = OmitHiddenExcept(Child, fk_col);
-            const child_fields = @typeInfo(InternalChild).@"struct".fields;
-            comptime var child_cols: []const u8 = "";
-            inline for (child_fields, 0..) |f, i| {
-                if (i > 0) child_cols = child_cols ++ ", ";
-                child_cols = child_cols ++ f.name;
-            }
-            var sql_buf: std.ArrayList(u8) = .empty;
-            defer sql_buf.deinit(allocator);
-            try sql_buf.appendSlice(allocator, "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1");
-            if (options.limit) |limit| {
-                var buf: [32]u8 = undefined;
-                try sql_buf.appendSlice(allocator, try std.fmt.bufPrint(&buf, " LIMIT {d}", .{limit}));
-            }
-            if (options.offset) |offset| {
-                var buf: [32]u8 = undefined;
-                try sql_buf.appendSlice(allocator, try std.fmt.bufPrint(&buf, " OFFSET {d}", .{offset}));
-            }
-            const pg_sql = try sql_buf.toOwnedSlice(allocator);
-            defer allocator.free(pg_sql);
-            const formatted = try db_iface.formatSql(allocator, db.dialect, pg_sql);
-            defer if (formatted.owned) allocator.free(formatted.sql);
+            const PublicChild = OmitHidden(Child);
+            const child_cols = comptime projection.columnList(PublicChild);
+            const base_pg_sql = "SELECT " ++ child_cols ++ " FROM " ++ Child.table_name ++ " WHERE " ++ @tagName(fk_col) ++ " = $1";
 
-            const rows = try db.queryAll(allocator, formatted.sql, &.{Value.from(parent_id)});
-            const items = try allocator.alloc(InternalChild, rows.len);
-            const output = try allocator.alloc(OmitHidden(Child), rows.len);
+            const rows = if (options.limit == null and options.offset == null) blk: {
+                const q = db_iface.sqlForDialect(base_pg_sql, db.dialect);
+                break :blk try db.queryAll(allocator, q, &.{Value.from(parent_id)});
+            } else blk: {
+                const base_sql = db_iface.sqlForDialect(base_pg_sql, db.dialect);
+                var sql_buf: std.ArrayList(u8) = .empty;
+                defer sql_buf.deinit(allocator);
+                try sql_buf.ensureTotalCapacity(allocator, base_sql.len + 64);
+                sql_buf.appendSliceAssumeCapacity(base_sql);
+                if (options.limit) |limit| {
+                    var num_buf: [20]u8 = undefined;
+                    try sql_buf.appendSlice(allocator, " LIMIT ");
+                    try sql_buf.appendSlice(allocator, encoding.formatUintBuf(&num_buf, @intCast(limit)));
+                }
+                if (options.offset) |offset| {
+                    var num_buf: [20]u8 = undefined;
+                    try sql_buf.appendSlice(allocator, " OFFSET ");
+                    try sql_buf.appendSlice(allocator, encoding.formatUintBuf(&num_buf, @intCast(offset)));
+                }
+                break :blk try db.queryAll(allocator, sql_buf.items, &.{Value.from(parent_id)});
+            };
+
+            const output = try allocator.alloc(PublicChild, rows.len);
             for (rows, 0..) |row, i| {
-                items[i] = try hydrateStruct(InternalChild, row, allocator);
-                output[i] = projectValue(OmitHidden(Child), items[i]);
+                output[i] = try hydrateStruct(PublicChild, row, allocator);
             }
             return output;
         }

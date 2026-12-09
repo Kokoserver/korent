@@ -1,5 +1,18 @@
 //! Declarative Django-style model fields + comptime `CREATE TABLE` DDL generator,
 //! alongside an Eloquent-style imperative `Blueprint` and `Schema` runner.
+//!
+//! Zig 0.16.0 references:
+//! - Comptime type reflection (`@typeInfo`, `@TypeOf`): https://ziglang.org/documentation/0.16.0/#comptime
+//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
+//! - `std.Io.Writer.Allocating`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.Allocating
+//!
+//! Assumptions & Invariants:
+//! - Identifier validation (`validateIdentifier`) restricts table and column names to
+//!   ASCII alphanumeric and underscores (`[A-Za-z0-9_]`), rejecting SQL injection via DDL names.
+//! - Declarative model DDL (`createTableSql` / `dropTableSql`) executes at comptime into
+//!   fixed string literals, so dialect quoting must be chosen at comptime.
+//! - Imperative `Blueprint` methods append column/constraint specs into caller-provided
+//!   allocators; callers own returned SQL slices from `toCreateSql`/`toAlterAddSql`.
 
 const std = @import("std");
 const Uuid = @import("../types/uuid.zig").Uuid;
@@ -562,6 +575,7 @@ pub const Blueprint = struct {
         try validateIdentifier(self.table_name);
         var buf: std.ArrayList(u8) = .empty;
         const a = self.allocator;
+        errdefer buf.deinit(a);
 
         try buf.appendSlice(a, "CREATE TABLE ");
         try buf.appendSlice(a, self.table_name);
@@ -602,6 +616,7 @@ pub const Blueprint = struct {
         try validateIdentifier(self.table_name);
         var buf: std.ArrayList(u8) = .empty;
         const a = self.allocator;
+        errdefer buf.deinit(a);
 
         for (self.columns.items, 0..) |col, i| {
             try validateIdentifier(col.name);
