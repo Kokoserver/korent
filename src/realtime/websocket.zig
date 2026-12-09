@@ -1,5 +1,20 @@
 //! Realtime WebSocket room `Hub` and `http.zig` `WebsocketHandler` (`Client`).
 //! Tracks room membership behind `std.Io.Mutex` and broadcasts messages to room subscribers.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Mutex
+//! - `std.StringHashMap`: https://ziglang.org/documentation/0.16.0/std/#std.hash_map.StringHashMap
+//!
+//! Assumptions & invariants (Lock Ordering & Connection Lifetime):
+//! - Lock order is strictly `Hub.mutex` (map + reference count) OR `Room.mutex` (connection list),
+//!   never acquiring `Hub.mutex` while holding `Room.mutex`.
+//! - `Room.refs` counts 1 for the `rooms` map entry plus 1 per active caller; `releaseRoom`
+//!   reclaims an empty room once `refs == 1`.
+//! - `broadcast` keeps `Room.mutex` locked while calling `conn.write(message)` because `leave`
+//!   (and subsequently `Client.close` destroying `*ws.Conn`) blocks on `Room.mutex`, ensuring no
+//!   `*ws.Conn` is closed or freed concurrently with an in-flight write.
+//! - `join` deduplicates `*ws.Conn` pointers so repeated joins cannot cause a double entry or
+//!   use-after-free when a single `leave` runs on disconnect.
 
 const std = @import("std");
 const httpz = @import("httpz");
@@ -54,15 +69,13 @@ pub const Hub = struct {
         defer self.mutex.unlock(self.io);
 
         r.refs -= 1;
-        // When only the map holds a reference and the room is empty, reclaim it.
+        // When only the map holds a reference and the room is empty, reclaim it in a single lookup.
+        // Because we held a reference until the decrement above, `r` cannot have been replaced.
         if (r.refs == 1 and r.conns.items.len == 0) {
-            if (self.rooms.get(room_name)) |mapped| {
-                if (mapped == r) {
-                    if (self.rooms.fetchRemove(room_name)) |removed| {
-                        self.allocator.free(removed.key);
-                        r.refs = 0;
-                    }
-                }
+            if (self.rooms.fetchRemove(room_name)) |removed| {
+                std.debug.assert(removed.value == r);
+                self.allocator.free(removed.key);
+                r.refs = 0;
             }
         }
         if (r.refs == 0) {
@@ -93,6 +106,9 @@ pub const Hub = struct {
 
         r.mutex.lockUncancelable(self.io);
         defer r.mutex.unlock(self.io);
+        for (r.conns.items) |existing| {
+            if (existing == conn) return;
+        }
         try r.conns.append(self.allocator, conn);
     }
 

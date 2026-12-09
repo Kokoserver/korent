@@ -1,10 +1,20 @@
 //! Zero-dependency TypeScript API client & type generator (`korent gen:ts`).
 //! Inspects Korent's comptime `RouteMeta` to emit typed interfaces, `KorentError` /
 //! `toFieldErrors()` for `422` validation forms, and a cookie-ready `createApiClient()`.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//! - `std.ArrayList`: https://ziglang.org/documentation/0.16.0/std/#std.array_list.ArrayList
+//!
+//! Assumptions & invariants:
+//! - Wildcard routes (`*`) and bare WebSocket routes (`/ws/...` without params/response)
+//!   are skipped from the generated TypeScript REST client.
+//! - Route path params declared on `Include(...)` prefixes are merged via `common.mergeRouteParams`.
 
 const std = @import("std");
 const httpz = @import("httpz");
 const router_mod = @import("../core/router.zig");
+const docs_common = @import("common.zig");
 
 const CollectedRoute = struct {
     method: httpz.Method,
@@ -29,6 +39,7 @@ pub fn generateTsClient(
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 4096);
 
     // Header + KorentError + toFieldErrors helper
     try out.appendSlice(allocator,
@@ -198,14 +209,6 @@ pub fn generateTsClient(
     );
 
     for (collected.items) |r| {
-        const ret_type = if (r.meta.response) |resp|
-            if (std.mem.eql(u8, resp.schema_type, "void"))
-                "void"
-            else
-                try std.fmt.allocPrint(arena, "{s}Response", .{r.type_prefix})
-        else
-            "unknown";
-
         try out.appendSlice(allocator, "    ");
         try out.appendSlice(allocator, r.op_name);
         try out.append(allocator, '(');
@@ -232,11 +235,11 @@ pub fn generateTsClient(
         }
 
         try out.appendSlice(allocator, "): Promise<");
-        try out.appendSlice(allocator, ret_type);
+        try appendTsReturnType(allocator, &out, r);
         try out.appendSlice(allocator, "> {\n      return request<");
-        try out.appendSlice(allocator, ret_type);
+        try appendTsReturnType(allocator, &out, r);
         try out.appendSlice(allocator, ">('");
-        try out.appendSlice(allocator, methodUpper(r.method));
+        try out.appendSlice(allocator, docs_common.methodUpper(r.method));
         try out.appendSlice(allocator, "', `");
         try writeTsTemplatePath(allocator, &out, r.full_path);
         try out.append(allocator, '`');
@@ -269,30 +272,11 @@ fn collectRoutes(
                 // Skip WebSocket routes (`/ws/...` with untyped :room and no response/body)
                 if (std.mem.startsWith(u8, full, "/ws/") and p.meta.params.len == 0 and p.meta.response == null) continue;
 
-                const type_prefix = try makeTypePrefix(arena, p.method, full);
+                const type_prefix = try docs_common.makeTypePrefix(arena, p.method, full);
                 const op_name = try toCamelCase(arena, type_prefix);
 
-                // Merge any `:param` segments from Include(...) prefixes with handler meta.params
-                var merged_params: std.ArrayList(router_mod.ParamMeta) = .empty;
-                var seg_it = std.mem.splitScalar(u8, full, '/');
-                while (seg_it.next()) |seg| {
-                    if (seg.len > 1 and seg[0] == ':') {
-                        const pname = seg[1..];
-                        var found: ?router_mod.ParamMeta = null;
-                        for (p.meta.params) |mp| {
-                            if (std.mem.eql(u8, mp.name, pname)) {
-                                found = mp;
-                                break;
-                            }
-                        }
-                        try merged_params.append(arena, found orelse .{
-                            .name = pname,
-                            .schema_type = "string",
-                        });
-                    }
-                }
                 var merged_meta = p.meta;
-                merged_meta.params = try merged_params.toOwnedSlice(arena);
+                merged_meta.params = try docs_common.mergeRouteParams(arena, full, p.meta.params);
 
                 try out.append(arena, .{
                     .method = p.method,
@@ -313,7 +297,7 @@ fn collectRoutes(
 fn writeTsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), fields: []const router_mod.FieldSchema, indent: usize) !void {
     try out.appendSlice(allocator, "{\n");
     for (fields) |f| {
-        try appendIndent(allocator, out, indent + 2);
+        try docs_common.appendIndent(allocator, out, indent + 2);
         try out.appendSlice(allocator, f.name);
         if (!f.required) try out.append(allocator, '?');
         try out.appendSlice(allocator, ": ");
@@ -325,12 +309,21 @@ fn writeTsObject(allocator: std.mem.Allocator, out: *std.ArrayList(u8), fields: 
         if (f.is_array) try out.appendSlice(allocator, "[]");
         try out.appendSlice(allocator, ";\n");
     }
-    try appendIndent(allocator, out, indent);
+    try docs_common.appendIndent(allocator, out, indent);
     try out.append(allocator, '}');
 }
 
-fn appendIndent(allocator: std.mem.Allocator, out: *std.ArrayList(u8), count: usize) !void {
-    for (0..count) |_| try out.append(allocator, ' ');
+fn appendTsReturnType(allocator: std.mem.Allocator, out: *std.ArrayList(u8), r: CollectedRoute) !void {
+    if (r.meta.response) |resp| {
+        if (std.mem.eql(u8, resp.schema_type, "void")) {
+            try out.appendSlice(allocator, "void");
+        } else {
+            try out.appendSlice(allocator, r.type_prefix);
+            try out.appendSlice(allocator, "Response");
+        }
+    } else {
+        try out.appendSlice(allocator, "unknown");
+    }
 }
 
 fn writeTsTemplatePath(allocator: std.mem.Allocator, out: *std.ArrayList(u8), path: []const u8) !void {
@@ -357,72 +350,8 @@ fn tsScalarType(oa_type: []const u8) []const u8 {
     return "string";
 }
 
-fn makeTypePrefix(arena: std.mem.Allocator, method: httpz.Method, path: []const u8) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    try appendCapitalized(arena, &buf, methodLower(method));
-
-    var it = std.mem.splitScalar(u8, path, '/');
-    var has_seg = false;
-    while (it.next()) |seg| {
-        if (seg.len == 0) continue;
-        has_seg = true;
-        if (seg[0] == ':') {
-            try buf.appendSlice(arena, "By");
-            try appendIdentifierWords(arena, &buf, seg[1..]);
-        } else {
-            try appendIdentifierWords(arena, &buf, seg);
-        }
-    }
-    if (!has_seg) try buf.appendSlice(arena, "Root");
-    return buf.toOwnedSlice(arena);
-}
-
-fn appendIdentifierWords(arena: std.mem.Allocator, buf: *std.ArrayList(u8), seg: []const u8) !void {
-    var cap_next = true;
-    for (seg) |c| {
-        if (std.ascii.isAlphanumeric(c)) {
-            try buf.append(arena, if (cap_next) std.ascii.toUpper(c) else std.ascii.toLower(c));
-            cap_next = false;
-        } else {
-            cap_next = true;
-        }
-    }
-}
-
-fn appendCapitalized(arena: std.mem.Allocator, buf: *std.ArrayList(u8), word: []const u8) !void {
-    if (word.len == 0) return;
-    try buf.append(arena, std.ascii.toUpper(word[0]));
-    for (word[1..]) |c| try buf.append(arena, std.ascii.toLower(c));
-}
-
 fn toCamelCase(arena: std.mem.Allocator, pascal: []const u8) ![]u8 {
     const out = try arena.dupe(u8, pascal);
     if (out.len > 0) out[0] = std.ascii.toLower(out[0]);
     return out;
-}
-
-fn methodLower(method: httpz.Method) []const u8 {
-    return switch (method) {
-        .GET => "get",
-        .POST => "post",
-        .PUT => "put",
-        .PATCH => "patch",
-        .DELETE => "delete",
-        .HEAD => "head",
-        .OPTIONS => "options",
-        else => "request",
-    };
-}
-
-fn methodUpper(method: httpz.Method) []const u8 {
-    return switch (method) {
-        .GET => "GET",
-        .POST => "POST",
-        .PUT => "PUT",
-        .PATCH => "PATCH",
-        .DELETE => "DELETE",
-        .HEAD => "HEAD",
-        .OPTIONS => "OPTIONS",
-        else => "GET",
-    };
 }

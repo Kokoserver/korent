@@ -1,4 +1,12 @@
 //! Unified `Storage` tagged union wrapping `LocalBackend` and `S3Backend` behind one API.
+//!
+//! Zig 0.16.0 learning references:
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//!
+//! Assumptions & invariants:
+//! - Callers own slices returned by `get`, `presignGet`, `presignPut`, `presignPutWithContentType`,
+//!   and `publicUrl`, and must free them with `allocator` (unless `allocator` is a request arena).
+//! - `Storage.get` enforces a 50 MB read cap on `LocalBackend` to prevent unbounded memory growth.
 
 const std = @import("std");
 const StorageConfig = @import("../core/config.zig").StorageConfig;

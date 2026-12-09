@@ -1,7 +1,22 @@
 //! Thread-safe pure-Zig RESP2 Redis client over `std.Io.net.Stream`.
 //! Supports `get`, `setEx`, `incr`, `expire`, `incrWithExpiry`, `lpush`, and blocking `brpop`.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.Io.net.Stream` & buffered readers/writers:
+//!   https://ziglang.org/documentation/0.16.0/std/#std.Io.net.Stream
+//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Mutex
+//!
+//! Assumptions & invariants:
+//! - All socket operations serialize on `self.mutex`; callers may share one `*Client`
+//!   across HTTP worker threads safely.
+//! - `stream: ?std.Io.net.Stream` is set to `null` before reconnecting or after any
+//!   mid-frame parse/OOM error so an unconsumed RESP frame never desynchronizes future
+//!   commands and file descriptors are never double-closed.
+//! - Commands whose reply is only an acknowledgment (`SET`, `DEL`, `EXPIRE`, `LPUSH`, `AUTH`,
+//!   `SELECT`) or an integer (`INCR`) consume RESP replies with zero heap allocations.
 
 const std = @import("std");
+const encoding = @import("../core/encoding.zig");
 const RedisConfig = @import("../core/config.zig").RedisConfig;
 
 const max_bulk_bytes: usize = 64 * 1024 * 1024;
@@ -9,7 +24,7 @@ const max_bulk_bytes: usize = 64 * 1024 * 1024;
 pub const Client = struct {
     io: std.Io,
     cfg: RedisConfig,
-    stream: std.Io.net.Stream,
+    stream: ?std.Io.net.Stream,
     mutex: std.Io.Mutex = .init,
 
     pub const PoppedJob = struct {
@@ -27,25 +42,28 @@ pub const Client = struct {
         }
     }
 
+    fn closeStreamLocked(self: *Client) void {
+        if (self.stream) |*s| {
+            s.close(self.io);
+            self.stream = null;
+        }
+    }
+
     fn handshakeLocked(self: *Client) !void {
         if (self.cfg.password) |pass| {
-            var buf: [256]u8 = undefined;
-            var fba = std.heap.FixedBufferAllocator.init(&buf);
-            _ = try self.commandOnceLocked(fba.allocator(), &.{ "AUTH", pass });
+            try self.commandDiscardOnceLocked(&.{ "AUTH", pass });
         }
         if (self.cfg.db > 0) {
-            var buf: [256]u8 = undefined;
-            var fba = std.heap.FixedBufferAllocator.init(&buf);
-            var db_buf: [8]u8 = undefined;
-            const db_str = std.fmt.bufPrint(&db_buf, "{d}", .{self.cfg.db}) catch unreachable;
-            _ = try self.commandOnceLocked(fba.allocator(), &.{ "SELECT", db_str });
+            var db_buf: [20]u8 = undefined;
+            const db_str = encoding.formatUintBuf(&db_buf, self.cfg.db);
+            try self.commandDiscardOnceLocked(&.{ "SELECT", db_str });
         }
     }
 
     fn reconnectLocked(self: *Client) !void {
-        self.stream.close(self.io);
+        self.closeStreamLocked();
         self.stream = try openStream(self.io, self.cfg);
-        errdefer self.stream.close(self.io);
+        errdefer self.closeStreamLocked();
         try self.handshakeLocked();
     }
 
@@ -56,13 +74,13 @@ pub const Client = struct {
             .cfg = cfg,
             .stream = stream,
         };
-        errdefer client.stream.close(io);
+        errdefer client.closeStreamLocked();
         try client.handshakeLocked();
         return client;
     }
 
     pub fn deinit(self: *Client) void {
-        self.stream.close(self.io);
+        self.closeStreamLocked();
     }
 
     /// Sends `PING` and returns `true` when Redis replies with `PONG`.
@@ -73,20 +91,20 @@ pub const Client = struct {
     }
 
     pub fn set(self: *Client, allocator: std.mem.Allocator, key: []const u8, value: []const u8) !void {
-        const reply = try self.command(allocator, &.{ "SET", key, value });
-        allocator.free(reply);
+        _ = allocator;
+        try self.commandDiscard(&.{ "SET", key, value });
     }
 
     pub fn del(self: *Client, allocator: std.mem.Allocator, key: []const u8) !void {
-        const reply = try self.command(allocator, &.{ "DEL", key });
-        allocator.free(reply);
+        _ = allocator;
+        try self.commandDiscard(&.{ "DEL", key });
     }
 
     pub fn setEx(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64, value: []const u8) !void {
+        _ = allocator;
         var ttl_buf: [20]u8 = undefined;
-        const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
-        const reply = try self.command(allocator, &.{ "SET", key, value, "EX", ttl });
-        allocator.free(reply);
+        const ttl = encoding.formatUintBuf(&ttl_buf, ttl_secs);
+        try self.commandDiscard(&.{ "SET", key, value, "EX", ttl });
     }
 
     pub fn get(self: *Client, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
@@ -94,35 +112,32 @@ pub const Client = struct {
     }
 
     pub fn incr(self: *Client, allocator: std.mem.Allocator, key: []const u8) !i64 {
-        const reply = try self.command(allocator, &.{ "INCR", key });
-        defer allocator.free(reply);
-        return std.fmt.parseInt(i64, reply, 10);
+        _ = allocator;
+        return self.commandInt(&.{ "INCR", key });
     }
 
     pub fn expire(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64) !void {
+        _ = allocator;
         var ttl_buf: [20]u8 = undefined;
-        const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
-        const reply = try self.command(allocator, &.{ "EXPIRE", key, ttl });
-        allocator.free(reply);
+        const ttl = encoding.formatUintBuf(&ttl_buf, ttl_secs);
+        try self.commandDiscard(&.{ "EXPIRE", key, ttl });
     }
 
     pub fn incrWithExpiry(self: *Client, allocator: std.mem.Allocator, key: []const u8, ttl_secs: u64) !u64 {
-        const count_str = try self.command(allocator, &.{ "INCR", key });
-        defer allocator.free(count_str);
-
-        const count = try std.fmt.parseInt(u64, count_str, 10);
+        _ = allocator;
+        const count_signed = try self.commandInt(&.{ "INCR", key });
+        const count = std.math.cast(u64, count_signed) orelse return error.InvalidRedisReply;
         if (count == 1) {
             var ttl_buf: [20]u8 = undefined;
-            const ttl = std.fmt.bufPrint(&ttl_buf, "{d}", .{ttl_secs}) catch unreachable;
-            const reply = try self.command(allocator, &.{ "EXPIRE", key, ttl });
-            allocator.free(reply);
+            const ttl = encoding.formatUintBuf(&ttl_buf, ttl_secs);
+            try self.commandDiscard(&.{ "EXPIRE", key, ttl });
         }
         return count;
     }
 
     pub fn lpush(self: *Client, allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) !void {
-        const reply = try self.command(allocator, &.{ "LPUSH", queue, payload });
-        allocator.free(reply);
+        _ = allocator;
+        try self.commandDiscard(&.{ "LPUSH", queue, payload });
     }
 
     /// Blocks until a job arrives on `queue` and returns the JSON payload.
@@ -136,27 +151,60 @@ pub const Client = struct {
     pub fn brpopQueues(self: *Client, allocator: std.mem.Allocator, queues: []const []const u8) !PoppedJob {
         if (queues.len == 0) return error.NoQueuesProvided;
 
-        const args = try allocator.alloc([]const u8, queues.len + 2);
-        defer allocator.free(args);
+        var stack_args: [16][]const u8 = undefined;
+        const heap_args = if (queues.len + 2 > stack_args.len) try allocator.alloc([]const u8, queues.len + 2) else null;
+        defer if (heap_args) |buf| allocator.free(buf);
+        const args = if (heap_args) |buf| buf else stack_args[0 .. queues.len + 2];
+
         args[0] = "BRPOP";
-        for (queues, 0..) |queue, i| args[i + 1] = queue;
+        @memcpy(args[1 .. 1 + queues.len], queues);
         args[args.len - 1] = "0";
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        try self.writeResp(args);
+        return self.brpopOnceLocked(allocator, args) catch |err| switch (err) {
+            error.InvalidRedisReply,
+            error.RedisReplyTooLarge,
+            error.EmptyReply,
+            error.OutOfMemory,
+            => return err,
+            else => {
+                try self.reconnectLocked();
+                return self.brpopOnceLocked(allocator, args);
+            },
+        };
+    }
+
+    fn brpopOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !PoppedJob {
+        var stream = &(self.stream orelse return error.RedisDisconnected);
+        self.writeRespLocked(stream, args) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
 
         // RESP2 Array reply: *2\r\n$<qlen>\r\n<queue>\r\n$<plen>\r\n<payload>\r\n
         var r_buf: [4096]u8 = undefined;
-        var stream_reader = self.stream.reader(self.io, &r_buf);
+        var stream_reader = stream.reader(self.io, &r_buf);
         const reader = &stream_reader.interface;
 
-        const array_line = try readLine(reader);
-        if (!std.mem.eql(u8, array_line, "*2")) return error.InvalidRedisReply;
-        const queue = (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+        const array_line = readLine(reader) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
+        if (!std.mem.eql(u8, array_line, "*2")) {
+            self.closeStreamLocked();
+            return error.InvalidRedisReply;
+        }
+        const queue = (readBulkString(allocator, reader, false) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        }) orelse return error.EmptyReply;
         errdefer allocator.free(queue);
-        const payload = (try readBulkString(allocator, reader, false)) orelse return error.EmptyReply;
+        const payload = (readBulkString(allocator, reader, false) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        }) orelse return error.EmptyReply;
         return .{ .queue = queue, .payload = payload };
     }
 
@@ -183,22 +231,130 @@ pub const Client = struct {
         };
     }
 
-    fn commandOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !?[]u8 {
-        try self.writeResp(args);
+    fn commandDiscard(self: *Client, args: []const []const u8) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        var r_buf: [4096]u8 = undefined;
-        var stream_reader = self.stream.reader(self.io, &r_buf);
-        return readReply(allocator, &stream_reader.interface);
+        self.commandDiscardOnceLocked(args) catch |err| switch (err) {
+            error.RedisError,
+            error.InvalidRedisReply,
+            error.UnsupportedRedisReply,
+            error.RedisReplyTooLarge,
+            => return err,
+            else => {
+                try self.reconnectLocked();
+                return self.commandDiscardOnceLocked(args);
+            },
+        };
     }
 
-    fn writeResp(self: *Client, args: []const []const u8) !void {
+    fn commandInt(self: *Client, args: []const []const u8) !i64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        return self.commandIntOnceLocked(args) catch |err| switch (err) {
+            error.RedisError,
+            error.InvalidRedisReply,
+            error.UnsupportedRedisReply,
+            => return err,
+            else => {
+                try self.reconnectLocked();
+                return self.commandIntOnceLocked(args);
+            },
+        };
+    }
+
+    fn commandOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !?[]u8 {
+        var stream = &(self.stream orelse return error.RedisDisconnected);
+        self.writeRespLocked(stream, args) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
+
+        var r_buf: [4096]u8 = undefined;
+        var stream_reader = stream.reader(self.io, &r_buf);
+        return readReply(allocator, &stream_reader.interface) catch |err| {
+            // `-ERR ...` consumes its full line cleanly; all other errors may leave partial frame bytes.
+            if (err != error.RedisError) self.closeStreamLocked();
+            return err;
+        };
+    }
+
+    fn commandDiscardOnceLocked(self: *Client, args: []const []const u8) !void {
+        var stream = &(self.stream orelse return error.RedisDisconnected);
+        self.writeRespLocked(stream, args) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
+
+        var r_buf: [1024]u8 = undefined;
+        var stream_reader = stream.reader(self.io, &r_buf);
+        readReplyDiscard(&stream_reader.interface) catch |err| {
+            if (err != error.RedisError) self.closeStreamLocked();
+            return err;
+        };
+    }
+
+    fn commandIntOnceLocked(self: *Client, args: []const []const u8) !i64 {
+        var stream = &(self.stream orelse return error.RedisDisconnected);
+        self.writeRespLocked(stream, args) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
+
+        var r_buf: [1024]u8 = undefined;
+        var stream_reader = stream.reader(self.io, &r_buf);
+        return readReplyInt(&stream_reader.interface) catch |err| {
+            if (err != error.RedisError) self.closeStreamLocked();
+            return err;
+        };
+    }
+
+    fn writeRespLocked(self: *Client, stream: *std.Io.net.Stream, args: []const []const u8) !void {
         var w_buf: [4096]u8 = undefined;
-        var stream_writer = self.stream.writer(self.io, &w_buf);
+        var stream_writer = stream.writer(self.io, &w_buf);
         const writer = &stream_writer.interface;
         try encodeResp(writer, args);
         try writer.flush();
     }
 };
+
+fn readReplyDiscard(reader: *std.Io.Reader) !void {
+    const trimmed = try readLine(reader);
+    if (trimmed.len == 0) return error.InvalidRedisReply;
+    switch (trimmed[0]) {
+        '+', ':' => return,
+        '-' => return error.RedisError,
+        '$' => {
+            const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
+            if (len < 0) return;
+            const ulen: usize = @intCast(len);
+            if (ulen > max_bulk_bytes) return error.RedisReplyTooLarge;
+            try reader.discardAll(ulen + 2);
+        },
+        else => return error.UnsupportedRedisReply,
+    }
+}
+
+fn readReplyInt(reader: *std.Io.Reader) !i64 {
+    const trimmed = try readLine(reader);
+    if (trimmed.len == 0) return error.InvalidRedisReply;
+    switch (trimmed[0]) {
+        '+', ':' => return std.fmt.parseInt(i64, trimmed[1..], 10) catch return error.InvalidRedisReply,
+        '-' => return error.RedisError,
+        '$' => {
+            const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
+            if (len <= 0) return error.InvalidRedisReply;
+            const ulen: usize = @intCast(len);
+            if (ulen > 64) return error.InvalidRedisReply;
+            var stack_buf: [64]u8 = undefined;
+            try reader.readSliceAll(stack_buf[0..ulen]);
+            try reader.discardAll(2);
+            return std.fmt.parseInt(i64, stack_buf[0..ulen], 10) catch return error.InvalidRedisReply;
+        },
+        else => return error.UnsupportedRedisReply,
+    }
+}
 
 /// Parses a single RESP2 reply (`+`, `:`, `-`, `$`). Returns `null` only for RESP2 null bulk strings (`$-1`).
 pub fn readReply(allocator: std.mem.Allocator, reader: *std.Io.Reader) !?[]u8 {

@@ -1,9 +1,22 @@
 //! Pure-Zig S3-compatible object storage backend using AWS SigV4 (`AWS4-HMAC-SHA256`)
 //! and path-style URLs (`{endpoint}/{bucket}/{key}`) for AWS S3, Cloudflare R2, MinIO, and Contabo.
+//!
+//! Zig 0.16.0 learning references:
+//! - Streaming SHA-256 & HMAC-SHA256 (`std.crypto`):
+//!   https://ziglang.org/documentation/0.16.0/std/#std.crypto
+//! - `std.Uri.parse` & `std.http.Client`:
+//!   https://ziglang.org/documentation/0.16.0/std/#std.Uri
+//!
+//! Assumptions & invariants:
+//! - Path-style addressing (`/{bucket}/{encoded_key}`) is used for all S3 operations and
+//!   presigned URLs; object keys are percent-encoded with `'/'` preserved verbatim.
+//! - Non-default URI ports (such as MinIO on `:9000`) are included in the signed `Host` header.
+//! - Callers own slices returned by `get`, `publicUrl`, `presign*`, and `SignedHeaders.auth_header`.
 
 const std = @import("std");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+const encoding = @import("../core/encoding.zig");
 const S3Config = @import("../core/config.zig").S3Config;
 
 pub const S3Backend = struct {
@@ -32,14 +45,18 @@ pub const S3Backend = struct {
     /// falling back to `{endpoint}/{bucket}/{key}`.
     pub fn publicUrl(self: S3Backend, allocator: std.mem.Allocator, key: []const u8) ![]u8 {
         const clean_key = std.mem.trimStart(u8, key, "/");
-        const encoded_key = try uriEncode(allocator, clean_key, false);
-        defer allocator.free(encoded_key);
+        var enc_sfa = std.heap.stackFallback(512, allocator);
+        var enc_list: std.ArrayList(u8) = .empty;
+        const enc_alloc = enc_sfa.get();
+        defer enc_list.deinit(enc_alloc);
+        try encoding.appendPercentEncoded(enc_alloc, &enc_list, clean_key, false);
+
         if (self.cfg.public_base_url) |base| {
             const clean_base = std.mem.trimEnd(u8, base, "/");
-            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ clean_base, encoded_key });
+            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ clean_base, enc_list.items });
         }
         const clean_endpoint = std.mem.trimEnd(u8, self.cfg.endpoint, "/");
-        return std.fmt.allocPrint(allocator, "{s}/{s}/{s}", .{ clean_endpoint, self.cfg.bucket, encoded_key });
+        return std.fmt.allocPrint(allocator, "{s}/{s}/{s}", .{ clean_endpoint, self.cfg.bucket, enc_list.items });
     }
 
     /// Generates an AWS SigV4 presigned `GET` URL for temporary private file downloads.
@@ -90,87 +107,62 @@ pub const S3Backend = struct {
     ) ![]u8 {
         if (expires_seconds == 0 or expires_seconds > 604_800) return error.InvalidExpires;
 
+        var scratch_sfa = std.heap.stackFallback(2048, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
+
         const clean_endpoint = std.mem.trimEnd(u8, cfg.endpoint, "/");
         const clean_key = std.mem.trimStart(u8, key, "/");
 
-        const encoded_key = try uriEncode(allocator, clean_key, false);
-        defer allocator.free(encoded_key);
-        const canonical_uri = try std.fmt.allocPrint(allocator, "/{s}/{s}", .{ cfg.bucket, encoded_key });
-        defer allocator.free(canonical_uri);
+        var enc_key: std.ArrayList(u8) = .empty;
+        try encoding.appendPercentEncoded(scratch, &enc_key, clean_key, false);
+        const canonical_uri = try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ cfg.bucket, enc_key.items });
 
         const uri = try std.Uri.parse(clean_endpoint);
-        const host_only = uri.host.?.percent_encoded;
-        const host_header = if (uri.port) |port|
-            try std.fmt.allocPrint(allocator, "{s}:{d}", .{ host_only, port })
-        else
-            try allocator.dupe(u8, host_only);
-        defer allocator.free(host_header);
+        const host_header = try formatHostHeader(scratch, uri);
 
-        const es = std.time.epoch.EpochSeconds{ .secs = epoch_secs };
-        const yd = es.getEpochDay().calculateYearDay();
-        const md = yd.calculateMonthDay();
-        const ds = es.getDaySeconds();
-
-        var date_stamp: [8]u8 = undefined;
-        _ = std.fmt.bufPrint(&date_stamp, "{d:0>4}{d:0>2}{d:0>2}", .{
-            yd.year, md.month.numeric(), md.day_index + 1,
-        }) catch unreachable;
-
-        var amz_date: [16]u8 = undefined;
-        _ = std.fmt.bufPrint(&amz_date, "{s}T{d:0>2}{d:0>2}{d:0>2}Z", .{
-            date_stamp, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
-        }) catch unreachable;
-
-        const scope = try std.fmt.allocPrint(allocator, "{s}/{s}/s3/aws4_request", .{ date_stamp, cfg.region });
-        defer allocator.free(scope);
-
-        const raw_credential = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ cfg.access_key, scope });
-        defer allocator.free(raw_credential);
-        const encoded_credential = try uriEncode(allocator, raw_credential, true);
-        defer allocator.free(encoded_credential);
+        const dates = formatAmzDate(epoch_secs);
+        const scope = try std.fmt.allocPrint(scratch, "{s}/{s}/s3/aws4_request", .{ dates.date_stamp, cfg.region });
+        const raw_credential = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ cfg.access_key, scope });
+        var enc_cred: std.ArrayList(u8) = .empty;
+        try encoding.appendPercentEncoded(scratch, &enc_cred, raw_credential, true);
 
         const signed_headers = if (content_type != null) "content-type;host" else "host";
         const encoded_signed_headers = if (content_type != null) "content-type%3Bhost" else "host";
 
+        var expires_buf: [20]u8 = undefined;
+        const expires_str = encoding.formatUintBuf(&expires_buf, expires_seconds);
         const canonical_query = try std.fmt.allocPrint(
-            allocator,
-            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={s}&X-Amz-Date={s}&X-Amz-Expires={d}&X-Amz-SignedHeaders={s}",
-            .{ encoded_credential, amz_date, expires_seconds, encoded_signed_headers },
+            scratch,
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={s}&X-Amz-Date={s}&X-Amz-Expires={s}&X-Amz-SignedHeaders={s}",
+            .{ enc_cred.items, dates.amz_date, expires_str, encoded_signed_headers },
         );
-        defer allocator.free(canonical_query);
 
-        const canonical_headers = if (content_type) |ct|
-            try std.fmt.allocPrint(allocator, "content-type:{s}\nhost:{s}\n", .{ ct, host_header })
-        else
-            try std.fmt.allocPrint(allocator, "host:{s}\n", .{host_header});
-        defer allocator.free(canonical_headers);
-
-        const canonical_req = try std.fmt.allocPrint(
-            allocator,
-            "{s}\n{s}\n{s}\n{s}\n{s}\nUNSIGNED-PAYLOAD",
-            .{ @tagName(method), canonical_uri, canonical_query, canonical_headers, signed_headers },
-        );
-        defer allocator.free(canonical_req);
+        var canon_hasher = Sha256.init(.{});
+        canon_hasher.update(@tagName(method));
+        canon_hasher.update("\n");
+        canon_hasher.update(canonical_uri);
+        canon_hasher.update("\n");
+        canon_hasher.update(canonical_query);
+        canon_hasher.update("\n");
+        if (content_type) |ct| {
+            canon_hasher.update("content-type:");
+            canon_hasher.update(ct);
+            canon_hasher.update("\n");
+        }
+        canon_hasher.update("host:");
+        canon_hasher.update(host_header);
+        canon_hasher.update("\n\n");
+        canon_hasher.update(signed_headers);
+        canon_hasher.update("\nUNSIGNED-PAYLOAD");
 
         var canon_hash: [Sha256.digest_length]u8 = undefined;
-        Sha256.hash(canonical_req, &canon_hash, .{});
+        canon_hasher.final(&canon_hash);
         const canon_hex = std.fmt.bytesToHex(canon_hash, .lower);
 
-        const string_to_sign = try std.fmt.allocPrint(
-            allocator,
-            "AWS4-HMAC-SHA256\n{s}\n{s}\n{s}",
-            .{ amz_date, scope, canon_hex },
-        );
-        defer allocator.free(string_to_sign);
-
-        const k_secret = try std.fmt.allocPrint(allocator, "AWS4{s}", .{cfg.secret_key});
-        defer allocator.free(k_secret);
-
-        const k_date = hmac(k_secret, &date_stamp);
-        const k_region = hmac(&k_date, cfg.region);
-        const k_service = hmac(&k_region, "s3");
-        const k_signing = hmac(&k_service, "aws4_request");
-        const sig = hmac(&k_signing, string_to_sign);
+        const k_signing = try deriveSigningKey(allocator, cfg.secret_key, &dates.date_stamp, cfg.region);
+        const sig = signStringToSign(&k_signing, &dates.amz_date, scope, &canon_hex);
         const sig_hex = std.fmt.bytesToHex(sig, .lower);
 
         return std.fmt.allocPrint(
@@ -188,16 +180,21 @@ pub const S3Backend = struct {
         payload: []const u8,
         content_type: ?[]const u8,
     ) ![]u8 {
+        var scratch_sfa = std.heap.stackFallback(2048, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
+
         const clean_endpoint = std.mem.trimEnd(u8, self.cfg.endpoint, "/");
         const clean_key = std.mem.trimStart(u8, key, "/");
-        const canonical_uri = try std.fmt.allocPrint(allocator, "/{s}/{s}", .{ self.cfg.bucket, clean_key });
-        defer allocator.free(canonical_uri);
+        var enc_key: std.ArrayList(u8) = .empty;
+        try encoding.appendPercentEncoded(scratch, &enc_key, clean_key, false);
 
-        const url = try std.fmt.allocPrint(allocator, "{s}{s}", .{ clean_endpoint, canonical_uri });
-        defer allocator.free(url);
+        const canonical_uri = try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ self.cfg.bucket, enc_key.items });
+        const url = try std.fmt.allocPrint(scratch, "{s}{s}", .{ clean_endpoint, canonical_uri });
 
         const uri = try std.Uri.parse(url);
-        const host = uri.host.?.percent_encoded;
+        const host = try formatHostHeader(scratch, uri);
 
         const now: u64 = @intCast(std.Io.Clock.real.now(self.io).toSeconds());
         const signed = try signRequest(allocator, self.cfg, method, host, canonical_uri, payload, now);
@@ -250,55 +247,41 @@ pub const S3Backend = struct {
         payload: []const u8,
         epoch_secs: u64,
     ) !SignedHeaders {
-        const es = std.time.epoch.EpochSeconds{ .secs = epoch_secs };
-        const yd = es.getEpochDay().calculateYearDay();
-        const md = yd.calculateMonthDay();
-        const ds = es.getDaySeconds();
+        var scratch_sfa = std.heap.stackFallback(512, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
 
-        var date_stamp: [8]u8 = undefined;
-        _ = std.fmt.bufPrint(&date_stamp, "{d:0>4}{d:0>2}{d:0>2}", .{
-            yd.year, md.month.numeric(), md.day_index + 1,
-        }) catch unreachable;
-
-        var amz_date: [16]u8 = undefined;
-        _ = std.fmt.bufPrint(&amz_date, "{s}T{d:0>2}{d:0>2}{d:0>2}Z", .{
-            date_stamp, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
-        }) catch unreachable;
+        const dates = formatAmzDate(epoch_secs);
 
         var payload_hash: [Sha256.digest_length]u8 = undefined;
         Sha256.hash(payload, &payload_hash, .{});
         const payload_hex = std.fmt.bytesToHex(payload_hash, .lower);
 
         const signed_headers = "host;x-amz-content-sha256;x-amz-date";
-        const canonical_req = try std.fmt.allocPrint(
-            allocator,
-            "{s}\n{s}\n\nhost:{s}\nx-amz-content-sha256:{s}\nx-amz-date:{s}\n\n{s}\n{s}",
-            .{ @tagName(method), canonical_uri, host, payload_hex, amz_date, signed_headers, payload_hex },
-        );
-        defer allocator.free(canonical_req);
+
+        var canon_hasher = Sha256.init(.{});
+        canon_hasher.update(@tagName(method));
+        canon_hasher.update("\n");
+        canon_hasher.update(canonical_uri);
+        canon_hasher.update("\n\nhost:");
+        canon_hasher.update(host);
+        canon_hasher.update("\nx-amz-content-sha256:");
+        canon_hasher.update(&payload_hex);
+        canon_hasher.update("\nx-amz-date:");
+        canon_hasher.update(&dates.amz_date);
+        canon_hasher.update("\n\n");
+        canon_hasher.update(signed_headers);
+        canon_hasher.update("\n");
+        canon_hasher.update(&payload_hex);
 
         var canon_hash: [Sha256.digest_length]u8 = undefined;
-        Sha256.hash(canonical_req, &canon_hash, .{});
+        canon_hasher.final(&canon_hash);
         const canon_hex = std.fmt.bytesToHex(canon_hash, .lower);
 
-        const scope = try std.fmt.allocPrint(allocator, "{s}/{s}/s3/aws4_request", .{ date_stamp, cfg.region });
-        defer allocator.free(scope);
-
-        const string_to_sign = try std.fmt.allocPrint(
-            allocator,
-            "AWS4-HMAC-SHA256\n{s}\n{s}\n{s}",
-            .{ amz_date, scope, canon_hex },
-        );
-        defer allocator.free(string_to_sign);
-
-        const k_secret = try std.fmt.allocPrint(allocator, "AWS4{s}", .{cfg.secret_key});
-        defer allocator.free(k_secret);
-
-        const k_date = hmac(k_secret, &date_stamp);
-        const k_region = hmac(&k_date, cfg.region);
-        const k_service = hmac(&k_region, "s3");
-        const k_signing = hmac(&k_service, "aws4_request");
-        const sig = hmac(&k_signing, string_to_sign);
+        const scope = try std.fmt.allocPrint(scratch, "{s}/{s}/s3/aws4_request", .{ dates.date_stamp, cfg.region });
+        const k_signing = try deriveSigningKey(allocator, cfg.secret_key, &dates.date_stamp, cfg.region);
+        const sig = signStringToSign(&k_signing, &dates.amz_date, scope, &canon_hex);
         const sig_hex = std.fmt.bytesToHex(sig, .lower);
 
         const auth_header = try std.fmt.allocPrint(
@@ -308,30 +291,84 @@ pub const S3Backend = struct {
         );
 
         return .{
-            .amz_date = amz_date,
+            .amz_date = dates.amz_date,
             .payload_hex = payload_hex,
             .auth_header = auth_header,
         };
+    }
+
+    const AmzDates = struct {
+        date_stamp: [8]u8,
+        amz_date: [16]u8,
+    };
+
+    fn formatAmzDate(epoch_secs: u64) AmzDates {
+        const es = std.time.epoch.EpochSeconds{ .secs = epoch_secs };
+        const yd = es.getEpochDay().calculateYearDay();
+        const md = yd.calculateMonthDay();
+        const ds = es.getDaySeconds();
+
+        var out: AmzDates = undefined;
+        _ = std.fmt.bufPrint(&out.date_stamp, "{d:0>4}{d:0>2}{d:0>2}", .{
+            yd.year, md.month.numeric(), md.day_index + 1,
+        }) catch unreachable;
+        _ = std.fmt.bufPrint(&out.amz_date, "{s}T{d:0>2}{d:0>2}{d:0>2}Z", .{
+            out.date_stamp, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
+        }) catch unreachable;
+        return out;
+    }
+
+    fn formatHostHeader(arena: std.mem.Allocator, uri: std.Uri) ![]const u8 {
+        const host_comp = uri.host orelse return error.InvalidS3Endpoint;
+        const host_only = host_comp.percent_encoded;
+        if (uri.port) |port| {
+            return std.fmt.allocPrint(arena, "{s}:{d}", .{ host_only, port });
+        }
+        return host_only;
+    }
+
+    fn deriveSigningKey(
+        allocator: std.mem.Allocator,
+        secret_key: []const u8,
+        date_stamp: *const [8]u8,
+        region: []const u8,
+    ) ![HmacSha256.mac_length]u8 {
+        var stack_secret: [128]u8 = undefined;
+        const needed = 4 + secret_key.len;
+        const heap_secret = if (needed > stack_secret.len) try allocator.alloc(u8, needed) else null;
+        defer if (heap_secret) |buf| allocator.free(buf);
+
+        const k_secret = if (heap_secret) |buf| buf else stack_secret[0..needed];
+        @memcpy(k_secret[0..4], "AWS4");
+        @memcpy(k_secret[4..], secret_key);
+
+        const k_date = hmac(k_secret, date_stamp);
+        const k_region = hmac(&k_date, region);
+        const k_service = hmac(&k_region, "s3");
+        return hmac(&k_service, "aws4_request");
+    }
+
+    fn signStringToSign(
+        k_signing: *const [HmacSha256.mac_length]u8,
+        amz_date: *const [16]u8,
+        scope: []const u8,
+        canon_hex: *const [Sha256.digest_length * 2]u8,
+    ) [HmacSha256.mac_length]u8 {
+        var h = HmacSha256.init(k_signing);
+        h.update("AWS4-HMAC-SHA256\n");
+        h.update(amz_date);
+        h.update("\n");
+        h.update(scope);
+        h.update("\n");
+        h.update(canon_hex);
+        var out: [HmacSha256.mac_length]u8 = undefined;
+        h.final(&out);
+        return out;
     }
 
     fn hmac(key: []const u8, msg: []const u8) [HmacSha256.mac_length]u8 {
         var out: [HmacSha256.mac_length]u8 = undefined;
         HmacSha256.create(&out, msg, key);
         return out;
-    }
-
-    fn uriEncode(allocator: std.mem.Allocator, input: []const u8, encode_slash: bool) ![]u8 {
-        const hex = "0123456789ABCDEF";
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(allocator);
-        for (input) |c| {
-            const is_unreserved = std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~';
-            if (is_unreserved or (!encode_slash and c == '/')) {
-                try out.append(allocator, c);
-            } else {
-                try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0F] });
-            }
-        }
-        return out.toOwnedSlice(allocator);
     }
 };
