@@ -117,7 +117,7 @@ CMD ["serve"]`
 				id: 'observability',
 				heading: 'Structured JSON Logging, Prometheus Metrics & Probes',
 				paragraphs: [
-					'Switch Zig standard logging to `korent.jsonLogFn` for structured JSON logs compatible with Datadog, Loki, and CloudWatch. Enable lock-free atomic Prometheus metrics by setting `Config.metrics_path = "/metrics"`. Korent also serves built-in `/health` (liveness) and `/ready` (database readiness ping) endpoints.'
+					'Switch Zig standard logging to `korent.jsonLogFn` for structured JSON logs compatible with Datadog, Loki, and CloudWatch. Enable lock-free atomic Prometheus metrics by setting `Config.metrics_path = "/metrics"`. Korent also serves built-in `/health` (liveness) and `/ready` (Postgres `SELECT 1` + Redis `PING` readiness probe) endpoints.'
 				],
 				code: [
 					{
@@ -155,7 +155,7 @@ korent_http_requests_in_flight 4`
 					{
 						kind: 'info',
 						title: 'Graceful Shutdown',
-						body: 'On `SIGINT` or `SIGTERM`, Korent stops accepting new connections, finishes in-flight requests, runs your `before_shutdown` hooks in reverse order, and cleanly closes database and Redis pools.'
+						body: 'On `SIGINT` or `SIGTERM` (and `Ctrl+C` on Windows), Korent stops accepting new connections, finishes in-flight requests, runs your `before_shutdown` hooks in reverse order, and cleanly closes database and Redis pools.'
 					}
 				]
 			}

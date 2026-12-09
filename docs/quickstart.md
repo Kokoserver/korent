@@ -5,7 +5,7 @@
 ```bash
 mkdir my-api && cd my-api
 zig init
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.3.0"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.8.0"
 ```
 
 Wire Korent into `build.zig`:

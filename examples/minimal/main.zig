@@ -155,6 +155,9 @@ pub fn main(init: std.process.Init) !void {
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
         .debug = env.getBool("DEBUG", true),
+        .max_body_size = 2 * 1024 * 1024,
+        .request_timeout_seconds = 15,
+        .metrics_path = "/metrics",
         .cors = korent.Cors(.{
             .allow_origins = &.{app_origin},
             .allow_credentials = true,
@@ -173,7 +176,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .docs = korent.Docs(.{
             .title = "Korent Demo API",
-            .version = "0.5.0",
+            .version = "0.8.0",
         }),
         .auth = korent.Auth(.{
             .jwt_secret = env.get("JWT_SECRET", "dev-minimal-secret-key-at-least-32-bytes!"),

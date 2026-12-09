@@ -275,7 +275,15 @@ fn getAuthorPosts(ctx: *korent.Context, user_id: korent.Uuid) !void {
 fn uploadAvatar(ctx: *korent.Context, user: korent.AuthUser) !void {
     const store = ctx.storage orelse return ctx.serverError("Storage not configured");
 
-    const form = try ctx.multipart();
+    const form = ctx.multipartWith(.{
+        .max_file_bytes = 2 * 1024 * 1024,
+        .allowed_types = &.{ "image/png", "image/jpeg", "image/webp" },
+        .allowed_extensions = &.{ ".png", ".jpg", ".jpeg", ".webp" },
+    }) catch |err| switch (err) {
+        error.UnsupportedFileType => return ctx.err(415, "Only PNG, JPEG, and WebP images are allowed"),
+        error.FileTooLarge => return ctx.err(413, "Avatar exceeds 2 MB limit"),
+        else => return ctx.badRequest("Invalid multipart upload"),
+    };
     const file = form.file("file") orelse return ctx.badRequest("Missing 'file' upload field");
 
     const key = try std.fmt.allocPrint(ctx.arena, "avatars/{s}/{s}", .{
@@ -323,7 +331,12 @@ pub fn main(init: std.process.Init) !void {
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
+        .bind_all = env.getBool("BIND_ALL", false),
         .debug = env.getBool("DEBUG", true),
+        .max_body_size = env.getInt(usize, "MAX_BODY_SIZE", 5 * 1024 * 1024),
+        .request_timeout_seconds = env.getInt(u32, "REQUEST_TIMEOUT_SECONDS", 30),
+        .keepalive_timeout_seconds = env.getInt(u32, "KEEPALIVE_TIMEOUT_SECONDS", 60),
+        .metrics_path = "/metrics",
         .cors = korent.Cors(.{
             .allow_origins = &.{app_origin},
             .allow_credentials = true,
@@ -337,7 +350,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .docs = korent.Docs(.{
             .title = "Korent Blog API",
-            .version = "0.5.0",
+            .version = "0.8.0",
         }),
         .auth = korent.Auth(.{
             .jwt_secret = env.get("JWT_SECRET", "dev-blog-secret-key-at-least-32-bytes-long!"),

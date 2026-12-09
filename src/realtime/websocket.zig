@@ -7,17 +7,24 @@ const ws = httpz.websocket;
 
 pub const OnMessageFn = *const fn (hub: *Hub, room: []const u8, conn: *ws.Conn, data: []const u8) anyerror!void;
 
+const Room = struct {
+    mutex: std.Io.Mutex = .init,
+    /// Protected by `Hub.mutex`. 1 for the map entry + 1 per active borrower.
+    refs: usize = 1,
+    conns: std.ArrayList(*ws.Conn) = .empty,
+};
+
 pub const Hub = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     mutex: std.Io.Mutex = .init,
-    rooms: std.StringHashMap(std.ArrayList(*ws.Conn)),
+    rooms: std.StringHashMap(*Room),
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator) Hub {
         return .{
             .io = io,
             .allocator = allocator,
-            .rooms = std.StringHashMap(std.ArrayList(*ws.Conn)).init(allocator),
+            .rooms = std.StringHashMap(*Room).init(allocator),
         };
     }
 
@@ -28,63 +35,104 @@ pub const Hub = struct {
         var it = self.rooms.iterator();
         while (it.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.deinit(self.allocator);
+            entry.value_ptr.*.conns.deinit(self.allocator);
+            self.allocator.destroy(entry.value_ptr.*);
         }
         self.rooms.deinit();
     }
 
-    pub fn join(self: *Hub, room: []const u8, conn: *ws.Conn) !void {
+    fn acquireRoom(self: *Hub, room: []const u8) ?*Room {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const r = self.rooms.get(room) orelse return null;
+        r.refs += 1;
+        return r;
+    }
+
+    fn releaseRoom(self: *Hub, room_name: []const u8, r: *Room) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const gop = try self.rooms.getOrPut(room);
-        if (!gop.found_existing) {
-            gop.key_ptr.* = try self.allocator.dupe(u8, room);
-            gop.value_ptr.* = .empty;
+        r.refs -= 1;
+        // When only the map holds a reference and the room is empty, reclaim it.
+        if (r.refs == 1 and r.conns.items.len == 0) {
+            if (self.rooms.get(room_name)) |mapped| {
+                if (mapped == r) {
+                    if (self.rooms.fetchRemove(room_name)) |removed| {
+                        self.allocator.free(removed.key);
+                        r.refs = 0;
+                    }
+                }
+            }
         }
-        try gop.value_ptr.append(self.allocator, conn);
+        if (r.refs == 0) {
+            r.conns.deinit(self.allocator);
+            self.allocator.destroy(r);
+        }
+    }
+
+    pub fn join(self: *Hub, room: []const u8, conn: *ws.Conn) !void {
+        const r = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+
+            const gop = try self.rooms.getOrPut(room);
+            if (!gop.found_existing) {
+                errdefer _ = self.rooms.remove(room);
+                const key_copy = try self.allocator.dupe(u8, room);
+                errdefer self.allocator.free(key_copy);
+                const new_room = try self.allocator.create(Room);
+                new_room.* = .{};
+                gop.key_ptr.* = key_copy;
+                gop.value_ptr.* = new_room;
+            }
+            gop.value_ptr.*.refs += 1;
+            break :blk gop.value_ptr.*;
+        };
+        defer self.releaseRoom(room, r);
+
+        r.mutex.lockUncancelable(self.io);
+        defer r.mutex.unlock(self.io);
+        try r.conns.append(self.allocator, conn);
     }
 
     pub fn leave(self: *Hub, room: []const u8, conn: *ws.Conn) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const r = self.acquireRoom(room) orelse return;
+        defer self.releaseRoom(room, r);
 
-        if (self.rooms.getPtr(room)) |list| {
-            for (list.items, 0..) |c, i| {
-                if (c == conn) {
-                    _ = list.swapRemove(i);
-                    break;
-                }
-            }
-            // Remove empty room entries to prevent unbounded memory growth from transient rooms.
-            if (list.items.len == 0) {
-                if (self.rooms.fetchRemove(room)) |removed| {
-                    var rem_list = removed.value;
-                    rem_list.deinit(self.allocator);
-                    self.allocator.free(removed.key);
-                }
+        r.mutex.lockUncancelable(self.io);
+        defer r.mutex.unlock(self.io);
+
+        for (r.conns.items, 0..) |c, i| {
+            if (c == conn) {
+                _ = r.conns.swapRemove(i);
+                break;
             }
         }
     }
 
     /// Broadcasts a text message to every client in `room` (optionally skipping the sender).
+    /// Acquires only the target room's mutex during network writes so other rooms never stall.
     pub fn broadcast(self: *Hub, room: []const u8, message: []const u8, exclude: ?*ws.Conn) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const r = self.acquireRoom(room) orelse return;
+        defer self.releaseRoom(room, r);
 
-        const list = self.rooms.get(room) orelse return;
-        for (list.items) |conn| {
+        r.mutex.lockUncancelable(self.io);
+        defer r.mutex.unlock(self.io);
+
+        for (r.conns.items) |conn| {
             if (exclude != null and conn == exclude.?) continue;
             conn.write(message) catch {};
         }
     }
 
     pub fn roomCount(self: *Hub, room: []const u8) usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const r = self.acquireRoom(room) orelse return 0;
+        defer self.releaseRoom(room, r);
 
-        const list = self.rooms.get(room) orelse return 0;
-        return list.items.len;
+        r.mutex.lockUncancelable(self.io);
+        defer r.mutex.unlock(self.io);
+        return r.conns.items.len;
     }
 };
 
