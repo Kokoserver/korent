@@ -3,7 +3,7 @@
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 
-	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.8.0"';
+	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.9.0"';
 	let copied = $state(false);
 
 	async function copyInstall() {

@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.9.0 - 2026-12-09
+
+### Added
+- Laravel-style `korent make:migration` CLI command with convention inference and modular `src/core/templates/` extraction.
+- Support for `.default` values on primary key model fields in `src/db/`.
+- Shared internal helper modules for maintainability: `src/core/encoding.zig`, `src/core/router_meta.zig`, `src/db/projection.zig`, `src/template/filters.zig`, and `src/docs/common.zig`, alongside Zig 0.16.0 doc links and explicit invariants across all subsystems.
+- Comprehensive regression and backend security hardening suite (`tests/hardening_test.zig`), covering JWT algorithm confusion, CSRF spoofing, CORS preflight, rate-limiter eviction, multipart parsing, flash tampering, open redirects, SQL placeholder safety, `MemoryCache` `RwLock` concurrency, Redis/S3/OAuth2 loopback recovery, SSE frame injection, LiveKit webhook verification, Kora XSS/math safety, and adversarial validator edge cases.
+
+### Changed
+- Optimized `static.mimeType`, `MemoryCache` (`std.Io.RwLock` + capacity reuse), `jwt.signPayload` / `verifyLeaky`, stack-linked `validateStruct`, `parseFormStruct` (comptime `StaticStringMap`), and `Query(T)` / `Model(T)` comptime column list and SQL dialect builders.
+- Optimized Kora template rendering (`src/template/`) with O(N) incremental line tracking, `StaticStringMap` filter dispatch, zero-tokenize identifier/path fast paths, inline small scopes, direct output streaming, and recursive `Value.fromPublic` hidden-field stripping.
+- Streamed AWS SigV4 hashing in `S3Backend`, eliminated redundant RESP allocations in `redis.Client`, and reused a bounded worker arena across `JobQueue` iterations.
+
+### Fixed
+- Guarded empty strings in `SlugField`, enforced ASCII digit + Gregorian/leap-year day bounds in `DateField`, and rejected control characters in `EmailField`/`UrlField`.
+- Fixed `Route.name().returns()` dropping route names, `oauth2.exchangeCode` JSON string lifetime, `S3Backend.signedRequest` key encoding/port `Host` header, `redis.Client` partial-frame disconnect/reconnect recovery, `WsHub.join` duplicate connection deduplication, `sse.Stream` CR/LF header injection, and `TestClient` `/:id` vs `/` & `/*` matching.
+
+### Removed
+- Cleaned up unused `PRODUCT.md`, `.impeccable/` scratch artifacts, and leftover `.playwright-cli/` logs.
+
 ## v0.8.0 - 2026-12-09
 
 ### Added
