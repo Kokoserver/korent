@@ -2,21 +2,34 @@
 //! column projections (`exclude`, `select`), and atomic `transaction` helper.
 //! Database-agnostic: works with any `Database` driver (PostgreSQL, SQLite, MySQL, or mock).
 //!
-//! Contributor notes:
+//! Zig 0.16.0 learning references:
+//! - Compile-time SQL projection (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//! - Checked integer arithmetic (`std.math.mul`, `std.math.divCeil`):
+//!   https://ziglang.org/documentation/0.16.0/#Integer-Overflow
+//! - Stack buffers (`encoding.formatUintBuf`) vs `std.fmt`
+//!
+//! Assumptions & invariants:
 //! - **Comptime column lists**: `ProjectedQuery(BaseT, OutT)` constructs the `SELECT col1, col2`
-//!   column list entirely at comptime from `@typeInfo(OutT).@"struct".fields`, so queries never
-//!   use `SELECT *` and hidden fields (`pub const hidden`) are excluded from SQL by default.
-//! - **Single-allocation SQL assembly**: `buildSql` and `buildCountSql` precompute exact output
-//!   lengths so each query string is built in one allocation without `ArrayList` growth reallocs.
-//! - **Dialect rewriting**: All builders emit PostgreSQL-style `$1, $2, ...` placeholders and
-//!   delegate to `db_iface.formatSql` so SQLite/MySQL drivers receive `?` placeholders.
+//!   column list once at comptime via `projection.columnList(OutT)`, so queries never
+//!   use `SELECT *` and hidden fields (`pub const hidden`) are excluded by default.
+//! - **Single-allocation SQL assembly**: `buildSql`, `buildCountSql`, `buildFilteredSql`,
+//!   and `countFiltered` compute exact output lengths or pre-reserve capacity so SQL is
+//!   assembled in one allocation.
+//! - **Filter limit**: Up to `max_query_filters` (16) `.where*()` predicates can be chained.
+//!   Exceeding 16 predicates records `filter_overflow = true` and fails loudly with
+//!   `error.TooManyQueryFilters` on execution/build (never silently dropped).
+//! - **Raw `where_sql` vs chained `.where*()`**: `fetch`, `paginate`, `count`, `deleteWhere`,
+//!   and `updateWhere` accept explicit parameterized `where_sql` (with `$1..$N` placeholders;
+//!   never interpolate untrusted user input!) and ignore chained `.where*()` filters.
 
 const std = @import("std");
 const db_iface = @import("database.zig");
 const Database = db_iface.Database;
 const model_mod = @import("model.zig");
-const Omit = model_mod.Omit;
-const Pick = model_mod.Pick;
+const projection = @import("projection.zig");
+const encoding = @import("../core/encoding.zig");
+const Omit = projection.Omit;
+const Pick = projection.Pick;
 
 pub const OrderDir = enum { asc, desc };
 
@@ -43,12 +56,6 @@ pub const FilterOp = enum {
     }
 };
 
-pub const Filter = struct {
-    col: []const u8,
-    op: FilterOp,
-    value: db_iface.Value,
-};
-
 pub const max_query_filters: usize = 16;
 
 /// Standard paginated response envelope returned by `Query(T).paginate(...)`.
@@ -64,12 +71,7 @@ pub fn Page(comptime T: type) type {
 
 /// Chainable SQL query builder with optional projection (`OutT` defaults to `BaseT`).
 pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
-    const out_fields = @typeInfo(OutT).@"struct".fields;
-    comptime var cols: []const u8 = "";
-    inline for (out_fields, 0..) |f, i| {
-        if (i > 0) cols = cols ++ ", ";
-        cols = cols ++ f.name;
-    }
+    const cols = projection.columnList(OutT);
 
     return struct {
         const Self = @This();
@@ -81,8 +83,11 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         order_dir: OrderDir = .asc,
         limit_val: ?usize = null,
         offset_val: ?usize = null,
-        filters: [max_query_filters]Filter = undefined,
+        filter_cols: [max_query_filters][]const u8 = undefined,
+        filter_ops: [max_query_filters]FilterOp = undefined,
+        filter_values: [max_query_filters]db_iface.Value = undefined,
         filter_count: usize = 0,
+        filter_overflow: bool = false,
 
         pub fn init(db: Database, allocator: std.mem.Allocator) Self {
             return .{ .db = db, .allocator = allocator };
@@ -99,7 +104,7 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         /// Exclude the columns declared in `BaseT.hidden` from the SQL `SELECT` and output type.
         pub fn exclude() type {
-            return ProjectedQuery(BaseT, model_mod.OmitHidden(BaseT));
+            return ProjectedQuery(BaseT, projection.OmitHidden(BaseT));
         }
 
         /// Explicitly opts into reading every field, including those declared in `BaseT.hidden`.
@@ -109,15 +114,15 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         /// Exclude explicit columns when a projection differs from `BaseT.hidden`.
         pub fn excludeFields(comptime excluded: []const std.meta.FieldEnum(BaseT)) type {
-            if (comptime model_mod.includesAllHiddenFields(BaseT, OutT)) {
+            if (comptime projection.includesAllHiddenFields(BaseT, OutT)) {
                 return ProjectedQuery(BaseT, Omit(BaseT, excluded));
             }
-            return ProjectedQuery(BaseT, model_mod.OmitHiddenAnd(BaseT, excluded));
+            return ProjectedQuery(BaseT, projection.OmitHiddenAnd(BaseT, excluded));
         }
 
         /// Select ONLY specific columns in the SQL `SELECT` and returned struct at comptime.
         pub fn select(comptime included: []const std.meta.FieldEnum(BaseT)) type {
-            if (comptime !model_mod.includesAllHiddenFields(BaseT, OutT) and @hasDecl(BaseT, "hidden")) {
+            if (comptime !projection.includesAllHiddenFields(BaseT, OutT) and @hasDecl(BaseT, "hidden")) {
                 inline for (included) |field| {
                     inline for (BaseT.hidden) |hidden_name| {
                         if (std.mem.eql(u8, @tagName(field), hidden_name)) {
@@ -151,12 +156,12 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         fn addFilter(self: Self, comptime col: std.meta.FieldEnum(BaseT), op: FilterOp, val: anytype) Self {
             var next = self;
             if (next.filter_count < max_query_filters) {
-                next.filters[next.filter_count] = .{
-                    .col = @tagName(col),
-                    .op = op,
-                    .value = db_iface.Value.from(val),
-                };
+                next.filter_cols[next.filter_count] = @tagName(col);
+                next.filter_ops[next.filter_count] = op;
+                next.filter_values[next.filter_count] = db_iface.Value.from(val);
                 next.filter_count += 1;
+            } else {
+                next.filter_overflow = true;
             }
             return next;
         }
@@ -196,43 +201,91 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             return self.addFilter(col, .like, pattern);
         }
 
-        fn buildFilterWhereClause(self: Self) !?[]u8 {
-            if (self.filter_count == 0) return null;
-            var buf: std.ArrayList(u8) = .empty;
-            errdefer buf.deinit(self.allocator);
-            for (self.filters[0..self.filter_count], 0..) |flt, i| {
-                if (i > 0) try buf.appendSlice(self.allocator, " AND ");
-                try buf.appendSlice(self.allocator, flt.col);
-                try buf.append(self.allocator, ' ');
-                try buf.appendSlice(self.allocator, flt.op.sql());
-                var pbuf: [24]u8 = undefined;
-                const ph = std.fmt.bufPrint(&pbuf, " ${d}", .{i + 1}) catch unreachable;
-                try buf.appendSlice(self.allocator, ph);
+        fn buildFilteredSelectForDialect(self: *const Self, dialect: db_iface.Dialect) ![]u8 {
+            if (self.filter_overflow) return error.TooManyQueryFilters;
+            if (self.filter_count == 0) return self.buildSql(null);
+
+            const base = "SELECT " ++ cols ++ " FROM " ++ BaseT.table_name ++ " WHERE ";
+            var limit_num_buf: [20]u8 = undefined;
+            const limit_digits: []const u8 = if (self.limit_val) |l| encoding.formatUintBuf(&limit_num_buf, @intCast(l)) else "";
+            var offset_num_buf: [20]u8 = undefined;
+            const offset_digits: []const u8 = if (self.offset_val) |o| encoding.formatUintBuf(&offset_num_buf, @intCast(o)) else "";
+            const order_dir_part: []const u8 = if (self.order_dir == .desc) " DESC" else " ASC";
+
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(self.allocator);
+            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 24 + 64);
+
+            out.appendSliceAssumeCapacity(base);
+            for (0..self.filter_count) |i| {
+                if (i > 0) try out.appendSlice(self.allocator, " AND ");
+                try out.appendSlice(self.allocator, self.filter_cols[i]);
+                try out.append(self.allocator, ' ');
+                try out.appendSlice(self.allocator, self.filter_ops[i].sql());
+                if (dialect == .postgres) {
+                    var ph_buf: [20]u8 = undefined;
+                    const ph = encoding.formatUintBuf(&ph_buf, @intCast(i + 1));
+                    try out.appendSlice(self.allocator, " $");
+                    try out.appendSlice(self.allocator, ph);
+                } else {
+                    try out.appendSlice(self.allocator, " ?");
+                }
             }
-            return try buf.toOwnedSlice(self.allocator);
+            if (self.order_col) |col| {
+                try out.appendSlice(self.allocator, " ORDER BY ");
+                try out.appendSlice(self.allocator, col);
+                try out.appendSlice(self.allocator, order_dir_part);
+            }
+            if (self.limit_val != null) {
+                try out.appendSlice(self.allocator, " LIMIT ");
+                try out.appendSlice(self.allocator, limit_digits);
+            }
+            if (self.offset_val != null) {
+                try out.appendSlice(self.allocator, " OFFSET ");
+                try out.appendSlice(self.allocator, offset_digits);
+            }
+            return out.toOwnedSlice(self.allocator);
         }
 
-        /// Builds the full `SELECT` SQL for chained `.where*()` filters.
+        fn buildFilteredCountForDialect(self: *const Self, dialect: db_iface.Dialect) ![]u8 {
+            if (self.filter_overflow) return error.TooManyQueryFilters;
+            if (self.filter_count == 0) return self.buildCountSql(null);
+
+            const base = "SELECT COUNT(*) FROM " ++ BaseT.table_name ++ " WHERE ";
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(self.allocator);
+            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 24);
+
+            out.appendSliceAssumeCapacity(base);
+            for (0..self.filter_count) |i| {
+                if (i > 0) try out.appendSlice(self.allocator, " AND ");
+                try out.appendSlice(self.allocator, self.filter_cols[i]);
+                try out.append(self.allocator, ' ');
+                try out.appendSlice(self.allocator, self.filter_ops[i].sql());
+                if (dialect == .postgres) {
+                    var ph_buf: [20]u8 = undefined;
+                    const ph = encoding.formatUintBuf(&ph_buf, @intCast(i + 1));
+                    try out.appendSlice(self.allocator, " $");
+                    try out.appendSlice(self.allocator, ph);
+                } else {
+                    try out.appendSlice(self.allocator, " ?");
+                }
+            }
+            return out.toOwnedSlice(self.allocator);
+        }
+
+        /// Builds the full PostgreSQL-style `SELECT` SQL for chained `.where*()` filters.
         pub fn buildFilteredSql(self: Self) ![]u8 {
-            const where_clause = try self.buildFilterWhereClause();
-            defer if (where_clause) |w| self.allocator.free(w);
-            return self.buildSql(where_clause);
+            return self.buildFilteredSelectForDialect(.postgres);
         }
 
         /// Executes the query using chained `.where*()` filters and returns all matching rows.
         pub fn all(self: Self) ![]OutT {
             const db = self.db orelse return error.DatabaseNotConfigured;
-            const raw_sql = try self.buildFilteredSql();
-            defer self.allocator.free(raw_sql);
+            const sql = try self.buildFilteredSelectForDialect(db.dialect);
+            defer self.allocator.free(sql);
 
-            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
-            defer if (formatted.owned) self.allocator.free(formatted.sql);
-
-            var params: [max_query_filters]db_iface.Value = undefined;
-            for (self.filters[0..self.filter_count], 0..) |flt, i| {
-                params[i] = flt.value;
-            }
-            const rows = try db.queryAll(self.allocator, formatted.sql, params[0..self.filter_count]);
+            const rows = try db.queryAll(self.allocator, sql, self.filter_values[0..self.filter_count]);
             const items = try self.allocator.alloc(OutT, rows.len);
             for (rows, 0..) |row, i| {
                 items[i] = try model_mod.hydrateStruct(OutT, row, self.allocator);
@@ -242,28 +295,22 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         /// Executes the query using chained `.where*()` filters with `LIMIT 1` and returns the first row or `null`.
         pub fn first(self: Self) !?OutT {
-            const items = try self.limit(1).all();
-            if (items.len == 0) return null;
-            return items[0];
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const limited = self.limit(1);
+            const sql = try limited.buildFilteredSelectForDialect(db.dialect);
+            defer self.allocator.free(sql);
+
+            const row = (try db.queryOne(self.allocator, sql, limited.filter_values[0..limited.filter_count])) orelse return null;
+            return try model_mod.hydrateStruct(OutT, row, self.allocator);
         }
 
         /// Counts rows matching the chained `.where*()` filters.
         pub fn countFiltered(self: Self) !i64 {
             const db = self.db orelse return error.DatabaseNotConfigured;
-            const where_clause = try self.buildFilterWhereClause();
-            defer if (where_clause) |w| self.allocator.free(w);
+            const sql = try self.buildFilteredCountForDialect(db.dialect);
+            defer self.allocator.free(sql);
 
-            const raw_sql = try self.buildCountSql(where_clause);
-            defer self.allocator.free(raw_sql);
-
-            const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
-            defer if (formatted.owned) self.allocator.free(formatted.sql);
-
-            var params: [max_query_filters]db_iface.Value = undefined;
-            for (self.filters[0..self.filter_count], 0..) |flt, i| {
-                params[i] = flt.value;
-            }
-            const row = try db.queryOne(self.allocator, formatted.sql, params[0..self.filter_count]);
+            const row = try db.queryOne(self.allocator, sql, self.filter_values[0..self.filter_count]);
             return if (row) |r| try r.get(i64, 0, self.allocator) else 0;
         }
 
@@ -271,19 +318,17 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         /// SQL string in a single exact allocation.
         pub fn buildSql(self: Self, where_sql: ?[]const u8) ![]u8 {
             const base = "SELECT " ++ cols ++ " FROM " ++ BaseT.table_name;
-            var limit_buf: [32]u8 = undefined;
-            const limit_part: []const u8 = if (self.limit_val) |l|
-                std.fmt.bufPrint(&limit_buf, " LIMIT {d}", .{l}) catch unreachable
-            else
-                "";
-            var offset_buf: [32]u8 = undefined;
-            const offset_part: []const u8 = if (self.offset_val) |o|
-                std.fmt.bufPrint(&offset_buf, " OFFSET {d}", .{o}) catch unreachable
-            else
-                "";
+            var limit_num_buf: [20]u8 = undefined;
+            const limit_digits: []const u8 = if (self.limit_val) |l| encoding.formatUintBuf(&limit_num_buf, @intCast(l)) else "";
+            const limit_prefix_len: usize = if (self.limit_val != null) " LIMIT ".len else 0;
+
+            var offset_num_buf: [20]u8 = undefined;
+            const offset_digits: []const u8 = if (self.offset_val) |o| encoding.formatUintBuf(&offset_num_buf, @intCast(o)) else "";
+            const offset_prefix_len: usize = if (self.offset_val != null) " OFFSET ".len else 0;
+
             const order_dir_part: []const u8 = if (self.order_dir == .desc) " DESC" else " ASC";
 
-            var total_len: usize = base.len + limit_part.len + offset_part.len;
+            var total_len: usize = base.len + limit_prefix_len + limit_digits.len + offset_prefix_len + offset_digits.len;
             if (where_sql) |w| total_len += " WHERE ".len + w.len;
             if (self.order_col) |col| total_len += " ORDER BY ".len + col.len + order_dir_part.len;
 
@@ -307,13 +352,17 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
                 @memcpy(out[pos .. pos + order_dir_part.len], order_dir_part);
                 pos += order_dir_part.len;
             }
-            if (limit_part.len > 0) {
-                @memcpy(out[pos .. pos + limit_part.len], limit_part);
-                pos += limit_part.len;
+            if (self.limit_val != null) {
+                @memcpy(out[pos .. pos + " LIMIT ".len], " LIMIT ");
+                pos += " LIMIT ".len;
+                @memcpy(out[pos .. pos + limit_digits.len], limit_digits);
+                pos += limit_digits.len;
             }
-            if (offset_part.len > 0) {
-                @memcpy(out[pos .. pos + offset_part.len], offset_part);
-                pos += offset_part.len;
+            if (self.offset_val != null) {
+                @memcpy(out[pos .. pos + " OFFSET ".len], " OFFSET ");
+                pos += " OFFSET ".len;
+                @memcpy(out[pos .. pos + offset_digits.len], offset_digits);
+                pos += offset_digits.len;
             }
             return out;
         }
@@ -334,14 +383,18 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         /// Executes the query with optional WHERE clause + parameterized args.
         pub fn fetch(self: Self, where_sql: ?[]const u8, args: anytype) ![]OutT {
             const db = self.db orelse return error.DatabaseNotConfigured;
+            const params = db_iface.tupleToValues(args);
+            return self.fetchWithParams(db, where_sql, &params);
+        }
+
+        fn fetchWithParams(self: Self, db: Database, where_sql: ?[]const u8, params: []const db_iface.Value) ![]OutT {
             const raw_sql = try self.buildSql(where_sql);
             defer self.allocator.free(raw_sql);
 
             const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
             defer if (formatted.owned) self.allocator.free(formatted.sql);
 
-            const params = db_iface.tupleToValues(args);
-            const rows = try db.queryAll(self.allocator, formatted.sql, &params);
+            const rows = try db.queryAll(self.allocator, formatted.sql, params);
             const items = try self.allocator.alloc(OutT, rows.len);
             for (rows, 0..) |row, i| {
                 items[i] = try model_mod.hydrateStruct(OutT, row, self.allocator);
@@ -365,11 +418,21 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             const count_row = try db.queryOne(self.allocator, formatted.sql, &params);
             const total: i64 = if (count_row) |r| try r.get(i64, 0, self.allocator) else 0;
 
-            const paged = self.limit(safe_per_page).offset((safe_page - 1) * safe_per_page);
-            const items = try paged.fetch(where_sql, args);
-
             const total_u: usize = if (total > 0) @intCast(total) else 0;
-            const total_pages = (total_u + safe_per_page - 1) / safe_per_page;
+            const total_pages = std.math.divCeil(usize, total_u, safe_per_page) catch unreachable;
+            if (total_u == 0) {
+                return .{
+                    .items = try self.allocator.alloc(OutT, 0),
+                    .total = total,
+                    .page = safe_page,
+                    .per_page = safe_per_page,
+                    .total_pages = 0,
+                };
+            }
+
+            const off = try std.math.mul(usize, safe_page - 1, safe_per_page);
+            const paged = self.limit(safe_per_page).offset(off);
+            const items = try paged.fetchWithParams(db, where_sql, &params);
 
             return .{
                 .items = items,
@@ -427,11 +490,12 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
                 break :blk s;
             };
 
-            // Shift `$1, $2, ...` inside `where_sql` by `p_fields.len` so params align seamlessly.
-            const shifted_where = try shiftPlaceholders(self.allocator, where_sql, p_fields.len);
-            defer self.allocator.free(shifted_where);
-
-            const raw_sql = try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{shifted_where});
+            // On SQLite/MySQL (`?`), placeholders are positional so shifting `$N` is unnecessary.
+            const raw_sql = if (db.dialect == .postgres) blk: {
+                const shifted_where = try shiftPlaceholders(self.allocator, where_sql, p_fields.len);
+                defer self.allocator.free(shifted_where);
+                break :blk try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{shifted_where});
+            } else try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{where_sql});
             defer self.allocator.free(raw_sql);
 
             const formatted = try db_iface.formatSql(self.allocator, db.dialect, raw_sql);
@@ -475,9 +539,10 @@ fn shiftPlaceholders(allocator: std.mem.Allocator, sql: []const u8, offset: usiz
                 if (i > chunk_start) {
                     try out.appendSlice(allocator, sql[chunk_start..i]);
                 }
-                var num_buf: [24]u8 = undefined;
-                const shifted = std.fmt.bufPrint(&num_buf, "${d}", .{n + offset}) catch unreachable;
-                try out.appendSlice(allocator, shifted);
+                var num_buf: [20]u8 = undefined;
+                const num_str = encoding.formatUintBuf(&num_buf, @intCast(n + offset));
+                try out.append(allocator, '$');
+                try out.appendSlice(allocator, num_str);
                 i = j;
                 chunk_start = j;
                 continue;
@@ -496,7 +561,7 @@ fn shiftPlaceholders(allocator: std.mem.Allocator, sql: []const u8, offset: usiz
 
 pub fn Query(comptime T: type) type {
     @setEvalBranchQuota(500_000);
-    return ProjectedQuery(T, model_mod.OmitHidden(T));
+    return ProjectedQuery(T, projection.OmitHidden(T));
 }
 
 /// Runs a callback inside a database transaction; rolls back automatically on any error.
