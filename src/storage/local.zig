@@ -1,6 +1,14 @@
 //! Local filesystem storage backend for development and single-node deployments.
 //! Stores, reads, and deletes objects relative to a configured root directory,
 //! enforcing strict path-traversal protection on every key.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.Io.Dir` filesystem I/O: https://ziglang.org/documentation/0.16.0/std/#std.Io.Dir
+//!
+//! Assumptions & invariants:
+//! - `validateKey` MUST run before every path join; it rejects empty keys, >1024-byte keys,
+//!   leading slashes, backslashes, control characters, `:`, and `..` segments.
+//! - Callers own the `[]u8` buffer returned by `get` and must free it with `allocator`.
 
 const std = @import("std");
 const LocalStorageConfig = @import("../core/config.zig").LocalStorageConfig;

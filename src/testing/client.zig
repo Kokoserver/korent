@@ -1,6 +1,16 @@
 //! In-memory `TestClient` built on `httpz.testing` for zero-socket route, middleware,
 //! validation, and JWT authentication tests under `zig build test`.
 //!
+//! Zig 0.16.0 learning references:
+//! - Pointer arithmetic & slice offsets (`@intFromPtr`):
+//!   https://ziglang.org/documentation/0.16.0/#intFromPtr
+//!
+//! Assumptions & invariants:
+//! - Temporary headers (e.g. `Authorization: Bearer ...`) and route matching buffers allocate
+//!   inside `ht.arena` and are reclaimed automatically when `ht.deinit()` runs.
+//! - Root path `"/"` has zero path segments so `/:id` never falsely matches `"/"`, whereas
+//!   `*` / `*name` wildcards consume the remaining suffix (including `""` on `"/"`).
+//!
 //! Contributor notes:
 //! - `call(route, opts)` invokes a single leaf `Route` directly and returns `TestResponse`
 //!   (`{ status, body }`; caller frees `res.body`).
@@ -73,9 +83,7 @@ pub const TestClient = struct {
         var ht = httpz.testing.init(.{});
         defer ht.deinit();
 
-        var auth_header_buf: ?[]u8 = null;
-        defer if (auth_header_buf) |buf| self.allocator.free(buf);
-        try applyOpts(self.allocator, &ht, opts, &auth_header_buf);
+        try applyOpts(&ht, opts);
 
         switch (route) {
             .path => |p| try self.handler.dispatch(p.action, ht.req, ht.res),
@@ -119,9 +127,7 @@ pub const TestClient = struct {
             }
         }
 
-        var auth_header_buf: ?[]u8 = null;
-        defer if (auth_header_buf) |buf| self.allocator.free(buf);
-        try applyOpts(self.allocator, &ht, opts, &auth_header_buf);
+        try applyOpts(&ht, opts);
 
         var matched_params: std.ArrayList(HeaderEntry) = .empty;
         if (try matchRoutes(ht.arena, routes, "", method, path, &matched_params)) |action| {
@@ -149,17 +155,15 @@ pub const TestClient = struct {
 };
 
 fn applyOpts(
-    allocator: std.mem.Allocator,
     ht: *httpz.testing.Testing,
     opts: RequestOpts,
-    auth_header_buf: *?[]u8,
 ) !void {
     if (opts.body) |b| ht.body(b);
     if (opts.cookie) |c| ht.header("cookie", c);
     for (opts.headers) |kv| ht.header(kv[0], kv[1]);
     if (opts.auth_bearer) |tok| {
-        auth_header_buf.* = try std.fmt.allocPrint(allocator, "Bearer {s}", .{tok});
-        ht.header("authorization", auth_header_buf.*.?);
+        const hdr = try std.fmt.allocPrint(ht.arena, "Bearer {s}", .{tok});
+        ht.header("authorization", hdr);
     }
     if (opts.param_name) |k| {
         if (opts.param_value) |v| ht.param(k, v);
@@ -232,25 +236,28 @@ fn matchPattern(
     path: []const u8,
     params_out: *std.ArrayList(HeaderEntry),
 ) !bool {
-    var pat_it = std.mem.splitScalar(u8, std.mem.trim(u8, pattern, "/"), '/');
-    var path_it = std.mem.splitScalar(u8, std.mem.trim(u8, path, "/"), '/');
+    const clean_pat = std.mem.trim(u8, pattern, "/");
+    const clean_path = std.mem.trim(u8, path, "/");
+    var pat_it = std.mem.splitScalar(u8, clean_pat, '/');
+    var path_it = std.mem.splitScalar(u8, clean_path, '/');
 
-    if (std.mem.eql(u8, pattern, "/") and std.mem.eql(u8, path, "/")) return true;
+    if (clean_pat.len == 0 and clean_path.len == 0) return true;
 
     while (true) {
-        const p_seg = pat_it.next();
-        const u_seg = path_it.next();
+        const p_seg = if (clean_pat.len == 0) null else pat_it.next();
+        const u_seg = if (clean_path.len == 0) null else path_it.next();
 
         if (p_seg == null and u_seg == null) return true;
         if (p_seg == null) return false;
 
         const ps = p_seg.?;
-        if (ps.len > 1 and ps[0] == '*') {
+        if (ps.len >= 1 and ps[0] == '*') {
             const rest = if (u_seg) |us| blk: {
                 const start = @intFromPtr(us.ptr) - @intFromPtr(path.ptr);
                 break :blk path[start..];
             } else "";
-            try params_out.append(allocator, .{ .name = ps[1..], .value = rest });
+            const param_name = if (ps.len > 1) ps[1..] else "*";
+            try params_out.append(allocator, .{ .name = param_name, .value = rest });
             return true;
         }
         if (u_seg == null) return false;

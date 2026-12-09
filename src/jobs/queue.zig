@@ -1,5 +1,14 @@
 //! Redis-backed background job queue (`JobQueue`).
 //! Serializes job structs to JSON on `enqueue` and processes them in a per-job arena inside `runWorker`.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.heap.ArenaAllocator.reset` (`.retain_with_limit`):
+//!   https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//!
+//! Assumptions & invariants:
+//! - `runWorker` / `runWorkers` reset `job_arena` between iterations while retaining up to
+//!   64 KiB across jobs to amortize allocations; handlers must never persist pointers to `alloc`.
+//! - Workers sleep 2 seconds before retrying if Redis reports a connection/pop error.
 
 const std = @import("std");
 const redis = @import("redis.zig");
@@ -19,9 +28,11 @@ pub const JobQueue = struct {
     pub fn runWorker(self: JobQueue, gpa: std.mem.Allocator, queue: []const u8, handler: WorkerFn) !void {
         std.debug.print("Korent worker listening on queue '{s}'...\n", .{queue});
 
+        var job_arena = std.heap.ArenaAllocator.init(gpa);
+        defer job_arena.deinit();
+
         while (true) {
-            var job_arena = std.heap.ArenaAllocator.init(gpa);
-            defer job_arena.deinit();
+            defer _ = job_arena.reset(.{ .retain_with_limit = 64 * 1024 });
             const alloc = job_arena.allocator();
 
             const payload = self.client.brpop(alloc, queue) catch |err| {
@@ -45,21 +56,27 @@ pub const JobQueue = struct {
             }
         }
 
-        const queues = try gpa.alloc([]const u8, workers.len);
-        defer gpa.free(queues);
+        var stack_queues: [16][]const u8 = undefined;
+        const heap_queues = if (workers.len > stack_queues.len) try gpa.alloc([]const u8, workers.len) else null;
+        defer if (heap_queues) |q| gpa.free(q);
+        const queues = if (heap_queues) |q| q else stack_queues[0..workers.len];
+
         for (workers) |worker| {
             std.debug.print("Korent worker listening on queue '{s}'...\n", .{worker.queue});
         }
 
+        var job_arena = std.heap.ArenaAllocator.init(gpa);
+        defer job_arena.deinit();
+
         var queue_offset: usize = 0;
         while (true) {
+            defer _ = job_arena.reset(.{ .retain_with_limit = 64 * 1024 });
+
             for (0..workers.len) |i| {
                 queues[i] = workers[(queue_offset + i) % workers.len].queue;
             }
             queue_offset = (queue_offset + 1) % workers.len;
 
-            var job_arena = std.heap.ArenaAllocator.init(gpa);
-            defer job_arena.deinit();
             const alloc = job_arena.allocator();
 
             const popped = self.client.brpopQueues(alloc, queues) catch |err| {

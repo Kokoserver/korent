@@ -3,6 +3,19 @@
 //! - HS256 LiveKit access token signing (`createToken` / `createTokenAt`)
 //! - Constant-time LiveKit webhook verification (`verifyWebhook` / `verifyWebhookAt`)
 //! - LiveKit Egress Twirp HTTP client (`startRoomRecording` / `stopRecording`)
+//!
+//! Zig 0.16.0 learning references:
+//! - Streaming HMAC-SHA256 & constant-time compare (`std.crypto`):
+//!   https://ziglang.org/documentation/0.16.0/std/#std.crypto
+//! - `std.json.parseFromSliceLeaky`:
+//!   https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//!
+//! Assumptions & invariants:
+//! - Webhook verification enforces `alg == "HS256"` in the decoded JWT header, constant-time
+//!   signature comparison, issuer match (`iss == cfg.api_key`), expiry (`exp > now_sec`),
+//!   and constant-time SHA-256 body digest match before parsing `WebhookEvent`.
+//! - `verifyWebhook`, `startRoomRecording`, and `stopRecording` parse JSON via
+//!   `parseFromSliceLeaky` into `allocator`; pass a request-scoped arena (`ctx.arena`).
 
 const std = @import("std");
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -84,11 +97,15 @@ pub fn createTokenAt(
     opts: TokenOptions,
     now_sec: i64,
 ) ![]u8 {
+    const exp_sec = blk: {
+        const ttl = std.math.cast(i64, opts.ttl_seconds) orelse break :blk std.math.maxInt(i64);
+        break :blk std.math.add(i64, now_sec, ttl) catch std.math.maxInt(i64);
+    };
     const payload = TokenPayload{
         .iss = cfg.api_key,
         .sub = opts.identity,
         .nbf = now_sec,
-        .exp = now_sec + @as(i64, @intCast(opts.ttl_seconds)),
+        .exp = exp_sec,
         .name = opts.name,
         .metadata = opts.metadata,
         .video = .{
@@ -191,12 +208,31 @@ pub fn verifyWebhookAt(
     const sig_b64 = it.next() orelse return error.InvalidFormat;
     if (it.next() != null) return error.InvalidFormat;
 
-    // Step 1: Verify HS256 signature in constant time.
-    const signing_input = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ header_b64, payload_b64 });
-    defer allocator.free(signing_input);
+    // Step 1: Verify HS256 header and signature in constant time (zero heap allocations).
+    const JwtHeader = struct {
+        alg: []const u8,
+    };
+    const hdr_len = b64url.Decoder.calcSizeForSlice(header_b64) catch return error.InvalidHeader;
+    if (hdr_len > 256) return error.InvalidHeader;
+    var hdr_buf: [256]u8 = undefined;
+    b64url.Decoder.decode(hdr_buf[0..hdr_len], header_b64) catch return error.InvalidHeader;
 
+    var claims_sfa = std.heap.stackFallback(2048, allocator);
+    var claims_arena = std.heap.ArenaAllocator.init(claims_sfa.get());
+    defer claims_arena.deinit();
+    const scratch = claims_arena.allocator();
+
+    const parsed_hdr = std.json.parseFromSliceLeaky(JwtHeader, scratch, hdr_buf[0..hdr_len], .{
+        .ignore_unknown_fields = true,
+    }) catch return error.InvalidHeader;
+    if (!std.mem.eql(u8, parsed_hdr.alg, "HS256")) return error.InvalidHeader;
+
+    var mac_hmac = HmacSha256.init(cfg.api_secret);
+    mac_hmac.update(header_b64);
+    mac_hmac.update(".");
+    mac_hmac.update(payload_b64);
     var expected_mac: [HmacSha256.mac_length]u8 = undefined;
-    HmacSha256.create(&expected_mac, signing_input, cfg.api_secret);
+    mac_hmac.final(&expected_mac);
 
     const decoded_sig_len = b64url.Decoder.calcSizeForSlice(sig_b64) catch return error.InvalidSignature;
     if (decoded_sig_len != HmacSha256.mac_length) return error.InvalidSignature;
@@ -209,17 +245,17 @@ pub fn verifyWebhookAt(
 
     // Step 2: Decode webhook JWT claims and check iss + exp.
     const payload_len = b64url.Decoder.calcSizeForSlice(payload_b64) catch return error.InvalidClaims;
-    const payload_bytes = try allocator.alloc(u8, payload_len);
-    defer allocator.free(payload_bytes);
+    var stack_payload: [2048]u8 = undefined;
+    const heap_payload = if (payload_len > stack_payload.len) try scratch.alloc(u8, payload_len) else null;
+    const payload_bytes = if (heap_payload) |buf| buf else stack_payload[0..payload_len];
     b64url.Decoder.decode(payload_bytes, payload_b64) catch return error.InvalidClaims;
 
-    const parsed_claims = std.json.parseFromSlice(WebhookClaims, allocator, payload_bytes, .{
+    const claims = std.json.parseFromSliceLeaky(WebhookClaims, scratch, payload_bytes, .{
         .ignore_unknown_fields = true,
     }) catch return error.InvalidClaims;
-    defer parsed_claims.deinit();
 
-    if (!std.mem.eql(u8, parsed_claims.value.iss, cfg.api_key)) return error.InvalidIssuer;
-    if (parsed_claims.value.exp <= now_sec) return error.Expired;
+    if (!std.mem.eql(u8, claims.iss, cfg.api_key)) return error.InvalidIssuer;
+    if (claims.exp <= now_sec) return error.Expired;
 
     // Step 3: Verify base64(SHA-256(raw_body)) in constant time.
     var body_digest: [Sha256.digest_length]u8 = undefined;
@@ -228,9 +264,9 @@ pub fn verifyWebhookAt(
     var expected_b64: [b64std.Encoder.calcSize(Sha256.digest_length)]u8 = undefined;
     _ = b64std.Encoder.encode(&expected_b64, &body_digest);
 
-    if (parsed_claims.value.sha256.len != expected_b64.len) return error.InvalidBodyHash;
+    if (claims.sha256.len != expected_b64.len) return error.InvalidBodyHash;
     var actual_b64: [expected_b64.len]u8 = undefined;
-    @memcpy(&actual_b64, parsed_claims.value.sha256);
+    @memcpy(&actual_b64, claims.sha256);
     if (!std.crypto.timing_safe.eql([expected_b64.len]u8, expected_b64, actual_b64)) {
         return error.InvalidBodyHash;
     }

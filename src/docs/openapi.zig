@@ -1,10 +1,20 @@
 //! Automatic OpenAPI 3.1.0 specification generator and Scalar UI HTML renderer.
 //! Walks the configured route tree at startup and emits JSON schemas from comptime `RouteMeta`.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.json.Value` dynamic JSON tree construction: https://ziglang.org/documentation/0.16.0/std/#std.json.Value
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//!
+//! Assumptions & invariants:
+//! - All JSON nodes are built inside a short-lived `ArenaAllocator` and serialized once into
+//!   the caller's `allocator` at startup, so per-node frees are unnecessary.
+//! - Multi-tenant nested routes group OpenAPI tags by the deepest static resource segment.
 
 const std = @import("std");
 const httpz = @import("httpz");
 const config = @import("../core/config.zig");
 const router_mod = @import("../core/router.zig");
+const docs_common = @import("common.zig");
 
 pub const ui_html = @embedFile("ui.html");
 
@@ -129,7 +139,7 @@ fn collectPaths(
             .path => |p| {
                 const raw_full = try std.fmt.allocPrint(arena, "{s}{s}", .{ prefix, p.pattern });
                 const oa_path = try toOpenApiPath(arena, raw_full);
-                const method_key = methodName(p.method);
+                const method_key = docs_common.methodLower(p.method, "get");
 
                 var op_tags: std.ArrayList([]const u8) = .empty;
                 for (inherited_tags) |t| try addUniqueTag(arena, &op_tags, t);
@@ -234,7 +244,7 @@ fn buildOperation(
     tags: []const []const u8,
 ) !std.json.ObjectMap {
     var op: std.json.ObjectMap = .empty;
-    const summary = try std.fmt.allocPrint(arena, "{s} {s}", .{ methodUpper(method), oa_path });
+    const summary = try std.fmt.allocPrint(arena, "{s} {s}", .{ docs_common.methodUpper(method), oa_path });
     try op.put(arena, "summary", .{ .string = summary });
 
     var op_tags = std.json.Array.init(arena);
@@ -408,30 +418,4 @@ pub fn toOpenApiPath(arena: std.mem.Allocator, pattern: []const u8) ![]const u8 
         }
     }
     return try out.toOwnedSlice(arena);
-}
-
-fn methodName(method: httpz.Method) []const u8 {
-    return switch (method) {
-        .GET => "get",
-        .POST => "post",
-        .PUT => "put",
-        .PATCH => "patch",
-        .DELETE => "delete",
-        .HEAD => "head",
-        .OPTIONS => "options",
-        else => "get",
-    };
-}
-
-fn methodUpper(method: httpz.Method) []const u8 {
-    return switch (method) {
-        .GET => "GET",
-        .POST => "POST",
-        .PUT => "PUT",
-        .PATCH => "PATCH",
-        .DELETE => "DELETE",
-        .HEAD => "HEAD",
-        .OPTIONS => "OPTIONS",
-        else => "GET",
-    };
 }
