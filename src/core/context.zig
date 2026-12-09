@@ -1,6 +1,17 @@
 //! Per-request context passed to route handlers.
 //! Provides ergonomic JSON/error response helpers, access to configured services
 //! (DB, Storage, Redis, Jobs, WebSocket Hub), and automatic `pub const hidden` field filtering.
+//!
+//! Contributor notes:
+//! - **Arena lifetime**: `ctx.arena` is backed by `http.zig`'s per-request arena and is
+//!   reclaimed automatically after the response is flushed. Never store pointers to
+//!   `ctx.arena` allocations inside long-lived global state (such as `AppState` or `MemoryCache`).
+//! - **Thread-local request user**: `active_request_user` bridges middleware (`loadUser`)
+//!   and downstream handlers/templates (`ctx.user(T)`, `{user}`) without changing the
+//!   `Context` layout. `Handler.dispatch` always resets it via `defer resetRequestUser()`.
+//! - **PublicView**: `wrapPublic` checks at comptime (`needsPublicWrap`) whether a type
+//!   (or any nested struct/slice) declares `pub const hidden`; types without hidden fields
+//!   pass straight through with zero wrapper overhead.
 
 const std = @import("std");
 const httpz = @import("httpz");
@@ -21,6 +32,11 @@ const http_client = @import("http_client.zig");
 const template_mod = @import("../template/engine.zig");
 const template_val = @import("../template/value.zig");
 const lifecycle = @import("lifecycle.zig");
+const static_mod = @import("static.zig");
+const errors_mod = @import("errors.zig");
+const flash_mod = @import("flash.zig");
+const utils_mod = @import("utils.zig");
+const validation_mod = @import("../validation/fields.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -140,25 +156,31 @@ pub const Context = struct {
     }
 
     /// Appends a `Set-Cookie` header with secure defaults (`HttpOnly`, `Secure`, `SameSite=Lax`).
+    /// Precomputes the exact header length so the entire string is assembled in one arena allocation.
     pub fn setCookie(self: *Context, name: []const u8, value: []const u8, opts: CookieOpts) !void {
-        var buf: std.ArrayList(u8) = .empty;
-        try buf.appendSlice(self.arena, name);
-        try buf.append(self.arena, '=');
-        try buf.appendSlice(self.arena, value);
-        try buf.appendSlice(self.arena, "; Path=");
-        try buf.appendSlice(self.arena, opts.path);
-        if (opts.max_age) |age| {
-            const s = try std.fmt.allocPrint(self.arena, "; Max-Age={d}", .{age});
-            try buf.appendSlice(self.arena, s);
-        }
-        if (opts.http_only) try buf.appendSlice(self.arena, "; HttpOnly");
-        if (opts.secure) try buf.appendSlice(self.arena, "; Secure");
-        try buf.appendSlice(self.arena, switch (opts.same_site) {
+        var age_buf: [32]u8 = undefined;
+        const age_part: []const u8 = if (opts.max_age) |age|
+            std.fmt.bufPrint(&age_buf, "; Max-Age={d}", .{age}) catch unreachable
+        else
+            "";
+        const http_only_part: []const u8 = if (opts.http_only) "; HttpOnly" else "";
+        const secure_part: []const u8 = if (opts.secure) "; Secure" else "";
+        const same_site_part: []const u8 = switch (opts.same_site) {
             .strict => "; SameSite=Strict",
             .lax => "; SameSite=Lax",
             .none => "; SameSite=None",
-        });
-        self.res.header("Set-Cookie", try buf.toOwnedSlice(self.arena));
+        };
+
+        const total_len = name.len + 1 + value.len + "; Path=".len + opts.path.len +
+            age_part.len + http_only_part.len + secure_part.len + same_site_part.len;
+        const out = try self.arena.alloc(u8, total_len);
+        var pos: usize = 0;
+
+        inline for (.{ name, "=", value, "; Path=", opts.path, age_part, http_only_part, secure_part, same_site_part }) |part| {
+            @memcpy(out[pos .. pos + part.len], part);
+            pos += part.len;
+        }
+        self.res.header("Set-Cookie", out);
     }
 
     /// Expires a cookie immediately (`Max-Age=0`) using default attributes (`Path=/`, `HttpOnly`, `Secure`, `SameSite=Lax`).
@@ -389,6 +411,171 @@ pub const Context = struct {
         self.res.body = stream.bytes();
     }
 
+    /// Returns `true` when the client expects JSON (`Accept: application/json`, XHR, or `/api/...`).
+    pub fn wantsJson(self: *const Context) bool {
+        return errors_mod.wantsJson(self.req);
+    }
+
+    /// Returns `true` when the request was initiated by HTMX (`HX-Request: true`).
+    pub fn isHtmx(self: *const Context) bool {
+        const hdr = self.req.header("hx-request") orelse return false;
+        return std.ascii.eqlIgnoreCase(hdr, "true");
+    }
+
+    /// Laravel-style `abort(code, message)`: sends a content-negotiated error response
+    /// (JSON for API clients, Kora error template or built-in HTML page for browsers)
+    /// and returns `error.ResponseAlreadySent` so handlers can do `return ctx.abort(403, "Denied");`.
+    pub fn abort(self: *Context, code: u16, message: ?[]const u8) error{ResponseAlreadySent} {
+        errors_mod.sendError(self.req, self.res, self.templates, self.debug, code, message, null);
+        return error.ResponseAlreadySent;
+    }
+
+    /// Sends a `303 See Other` redirect back to the request `Referer` path if it is on the
+    /// same host (preventing open redirects), otherwise redirects to `fallback`.
+    pub fn redirectBack(self: *Context, fallback: []const u8) void {
+        if (self.header("referer")) |ref| {
+            if (utils_mod.isSafeRedirectUrl(ref)) {
+                self.redirectSeeOther(ref);
+                return;
+            }
+            if (self.header("host")) |host_hdr| {
+                if (std.mem.indexOf(u8, ref, "://")) |scheme_end| {
+                    const after = ref[scheme_end + 3 ..];
+                    const path_idx = std.mem.indexOfScalar(u8, after, '/');
+                    const authority = if (path_idx) |idx| after[0..idx] else after;
+                    if (std.ascii.eqlIgnoreCase(authority, host_hdr)) {
+                        const rel = if (path_idx) |idx| after[idx..] else "/";
+                        if (utils_mod.isSafeRedirectUrl(rel)) {
+                            self.redirectSeeOther(rel);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.redirectSeeOther(fallback);
+    }
+
+    fn flashSecret(self: *const Context) ?[]const u8 {
+        if (self.auth) |a| return a.jwt_secret;
+        return null;
+    }
+
+    /// Writes a signed `korent_flash` cookie carrying flash messages, validation errors, and old input.
+    pub fn setFlashBag(self: *Context, bag: flash_mod.FlashBag) !void {
+        const encoded = try flash_mod.encode(self.arena, bag, self.flashSecret());
+        try self.setCookie(flash_mod.cookie_name, encoded, .{
+            .path = "/",
+            .max_age = 300,
+            .http_only = true,
+            .secure = !self.debug,
+            .same_site = .lax,
+        });
+    }
+
+    /// Flashes a single key/message pair (e.g. `try ctx.flash("success", "Post created!")`) for the next request.
+    pub fn flash(self: *Context, key: []const u8, message: []const u8) !void {
+        const msgs = [_]flash_mod.KeyValue{.{ .key = key, .value = message }};
+        try self.setFlashBag(.{ .messages = &msgs });
+    }
+
+    /// Convenience helper equivalent to `try ctx.flash("error", message)`.
+    pub fn flashError(self: *Context, message: []const u8) !void {
+        try self.flash("error", message);
+    }
+
+    /// Flashes validation errors (and optional old form values) and redirects back (`303 See Other`).
+    pub fn redirectBackWithErrors(
+        self: *Context,
+        fallback: []const u8,
+        errs: []const validation_mod.FieldError,
+        old_values: []const flash_mod.KeyValue,
+    ) !void {
+        const err_kvs = try flash_mod.fromValidationErrors(self.arena, errs);
+        try self.setFlashBag(.{
+            .errors = err_kvs,
+            .old = old_values,
+        });
+        self.redirectBack(fallback);
+    }
+
+    /// Reads and clears the incoming `korent_flash` cookie (one-time consumption).
+    pub fn takeFlash(self: *Context) flash_mod.FlashBag {
+        const raw = self.cookie(flash_mod.cookie_name) orelse return .{};
+        const bag = flash_mod.decode(self.arena, raw, self.flashSecret());
+        self.clearCookieOpts(flash_mod.cookie_name, .{
+            .path = "/",
+            .http_only = true,
+            .secure = !self.debug,
+            .same_site = .lax,
+        }) catch {};
+        return bag;
+    }
+
+    /// Sends a `302 Found` HTTP redirect to `location`.
+    pub fn redirect(self: *Context, location: []const u8) void {
+        self.redirectStatus(302, location);
+    }
+
+    /// Sends an HTTP redirect with an explicit `3xx` status `code` (e.g. `301`, `302`, `303`, `307`, `308`).
+    pub fn redirectStatus(self: *Context, code: u16, location: []const u8) void {
+        self.res.status = code;
+        self.res.header("Location", location);
+        self.res.body = "";
+    }
+
+    /// Sends a `301 Moved Permanently` HTTP redirect to `location`.
+    pub fn redirectPermanent(self: *Context, location: []const u8) void {
+        self.redirectStatus(301, location);
+    }
+
+    /// Sends a `303 See Other` HTTP redirect to `location` (Post-Redirect-Get pattern).
+    pub fn redirectSeeOther(self: *Context, location: []const u8) void {
+        self.redirectStatus(303, location);
+    }
+
+    /// Resolves a named route via `urlFor(route_name, params)` and sends a `302 Found` redirect.
+    pub fn redirectTo(self: *Context, route_name: []const u8, params: anytype) !void {
+        const url = try self.urlFor(route_name, params);
+        self.redirect(url);
+    }
+
+    /// Streams a file from disk into the response (up to 20 MB) with automatic MIME type detection.
+    /// Sets `404` if the file does not exist or is a directory.
+    pub fn sendFile(self: *Context, file_path: []const u8) !void {
+        const data = std.Io.Dir.cwd().readFileAlloc(self.io, file_path, self.arena, .limited(20 * 1024 * 1024)) catch |err_val| switch (err_val) {
+            error.FileNotFound, error.IsDir => {
+                self.res.status = 404;
+                self.res.content_type = .JSON;
+                self.res.body = "{\"detail\":\"File Not Found\"}";
+                return;
+            },
+            else => return err_val,
+        };
+        self.res.status = 200;
+        self.res.content_type = static_mod.mimeType(file_path);
+        self.res.body = data;
+    }
+
+    /// Sends a file from disk as a browser attachment (`Content-Disposition: attachment; filename="..."`).
+    /// Sanitizes `download_name` to prevent header/CRLF injection.
+    pub fn download(self: *Context, file_path: []const u8, download_name: []const u8) !void {
+        try self.sendFile(file_path);
+        if (self.res.status != 200) return;
+
+        // Sanitize filename (strip CR, LF, quotes, and path separators) before emitting header.
+        const clean = try self.arena.alloc(u8, download_name.len);
+        var clean_len: usize = 0;
+        for (download_name) |c| {
+            if (c == '\r' or c == '\n' or c == '"' or c == '\\' or c == '/' or c == 0) continue;
+            clean[clean_len] = c;
+            clean_len += 1;
+        }
+        const safe_name = if (clean_len > 0) clean[0..clean_len] else "download";
+        const disp = try std.fmt.allocPrint(self.arena, "attachment; filename=\"{s}\"", .{safe_name});
+        self.res.header("Content-Disposition", disp);
+    }
+
     /// Sends a `200 OK` HTML response (`text/html; charset=utf-8`).
     pub fn html(self: *Context, body: []const u8) void {
         self.htmlStatus(200, body);
@@ -432,6 +619,11 @@ pub const Context = struct {
         else
             .null;
 
+        const flash_bag = self.takeFlash();
+        const flash_fields = try kvsToTemplateFields(self.arena, flash_bag.messages);
+        const error_fields = try kvsToTemplateFields(self.arena, flash_bag.errors);
+        const old_fields = try kvsToTemplateFields(self.arena, flash_bag.old);
+
         const req_fields = [_]template_val.Field{
             .{ .key = "path", .value = .{ .string = self.req.url.path } },
             .{ .key = "method", .value = .{ .string = @tagName(self.req.method) } },
@@ -440,11 +632,18 @@ pub const Context = struct {
             .{ .key = "user", .value = user_val },
             .{ .key = "is_authenticated", .value = .{ .boolean = user_val != .null } },
             .{ .key = "request", .value = .{ .object = &req_fields } },
+            .{ .key = "flash", .value = .{ .object = flash_fields } },
+            .{ .key = "errors", .value = .{ .object = error_fields } },
+            .{ .key = "old", .value = .{ .object = old_fields } },
         };
-        var all_defaults: std.ArrayList(template_val.Field) = .empty;
-        try all_defaults.appendSlice(self.arena, template_context.items());
-        try all_defaults.appendSlice(self.arena, &defaults);
-        return eng.renderWithDefaults(self.arena, name, all_defaults.items, data);
+        const ctx_items = template_context.items();
+        if (ctx_items.len == 0) {
+            return eng.renderWithDefaults(self.arena, name, &defaults, data);
+        }
+        const merged = try self.arena.alloc(template_val.Field, ctx_items.len + defaults.len);
+        @memcpy(merged[0..ctx_items.len], ctx_items);
+        @memcpy(merged[ctx_items.len..], &defaults);
+        return eng.renderWithDefaults(self.arena, name, merged, data);
     }
 
     /// Renders a named Kora template and sends it as a `200 OK` HTML response.
@@ -524,6 +723,15 @@ pub const Context = struct {
         return self.err(500, message);
     }
 };
+
+fn kvsToTemplateFields(allocator: std.mem.Allocator, kvs: []const flash_mod.KeyValue) std.mem.Allocator.Error![]const template_val.Field {
+    if (kvs.len == 0) return &.{};
+    const out = try allocator.alloc(template_val.Field, kvs.len);
+    for (kvs, 0..) |kv, i| {
+        out[i] = .{ .key = kv.key, .value = .{ .string = kv.value } };
+    }
+    return out;
+}
 
 /// Serializer wrapper that omits fields listed in `T.hidden` during JSON encoding.
 pub fn PublicView(comptime T: type) type {

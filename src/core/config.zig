@@ -14,6 +14,12 @@ pub const LifecycleFn = lifecycle.LifecycleFn;
 /// Custom middleware callback. Return `true` to continue, or `false` if a response was already sent.
 pub const MiddlewareFn = *const fn (ctx: *Context) anyerror!bool;
 
+/// Custom 404 Not Found handler (e.g. render a Kora HTML 404 page or custom JSON envelope).
+pub const NotFoundFn = *const fn (ctx: *Context) anyerror!void;
+
+/// Custom uncaught 500 error handler receiving the per-request `*Context` and the returned error.
+pub const ErrorHandlerFn = *const fn (ctx: *Context, err: anyerror) void;
+
 /// OpenAPI specification and interactive `/docs` UI configuration.
 pub const DocsConfig = struct {
     title: []const u8 = "Korent API",
@@ -116,10 +122,16 @@ pub const CorsConfig = struct {
     max_age: []const u8 = "86400",
 };
 
-/// Fixed-window Redis rate-limiting settings.
+/// Fixed-window rate-limiting settings.
+/// Uses Redis when configured, or automatically falls back to an in-memory bounded limiter in `server.run`.
 pub const RateLimitConfig = struct {
     max_requests: u64 = 100,
     window_seconds: u64 = 60,
+    /// When `true`, reads client IP from `X-Forwarded-For` (first hop) or `X-Real-IP`.
+    /// Enable only when Korent is deployed behind a trusted reverse proxy (nginx, Cloudflare, ALB).
+    trust_proxy: bool = false,
+    /// Maximum tracked client keys when using the in-memory fallback limiter.
+    max_memory_keys: usize = 8192,
 };
 
 /// Cache backend configuration (`memory` bounded TTL cache or `redis`).
@@ -227,6 +239,12 @@ pub const Config = struct {
     livekit: ?LiveKitConfig = null,
     templates: ?TemplatesConfig = null,
     middleware: []const MiddlewareFn = &.{},
+    /// Optional custom 404 handler (defaults to `{"detail":"Not Found"}`).
+    not_found_handler: ?NotFoundFn = null,
+    /// Optional custom uncaught-error 500 handler (defaults to `{"detail":"Internal Server Error"}`).
+    error_handler: ?ErrorHandlerFn = null,
+    /// Optional Prometheus text metrics endpoint path (e.g. `"/metrics"`).
+    metrics_path: ?[]const u8 = null,
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
     workers: []const WorkerConfig = &.{},
