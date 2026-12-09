@@ -9,24 +9,54 @@ Thanks for contributing to Korent!
 
 ## Project Layout
 
-- `src/core/` — Config, router, extractors, middleware, server, CLI, `.env` loader, JSON logger, static files, HTTP status constants.
-- `src/auth/` — Argon2id password hashing and HS256 JWT.
-- `src/db/` — `pg.zig` pool, comptime `Model(T)` ORM, `Query(T)` builder, `Schema`/`Blueprint`, and transactional migrations.
-- `src/validation/` — Comptime field, array, and object validators.
-- `src/docs/` — OpenAPI 3.1 generator and embedded Scalar UI.
+- `src/root.zig` — Public API facade re-exporting all subsystems.
+- `src/core/` — Config, comptime router & extractors (`router.zig`), request context (`context.zig`), middleware pipeline (`middleware.zig`), server bootstrap (`server.zig`), CLI, `.env` loader, JSON logger, static asset routes (`static.zig`), HTTP status constants.
+- `src/auth/` — Argon2id password hashing (`password.zig`), HS256 JWT (`jwt.zig`), and OAuth2 helpers (`oauth2.zig`).
+- `src/cache/` — Unified `Cache` interface over bounded in-memory `MemoryCache` and Redis.
+- `src/db/` — `pg.zig` pool (`pool.zig`), driver-agnostic `Database` vtable (`database.zig`), comptime `Model(T)` ORM (`model.zig`), `Query(T)` builder (`query.zig`), `Schema`/`Blueprint` (`schema.zig`), and transactional migrations (`migrate.zig`).
+- `src/template/` — **Kora** HTML template engine (`lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` / `expr.zig` / `value.zig`).
+- `src/validation/` — Comptime field, array, and object validators (`fields.zig`).
+- `src/docs/` — OpenAPI 3.1 generator (`openapi.zig`), TypeScript client generator (`tsgen.zig`), Valibot schema generator (`valibot.zig`), and embedded Scalar UI.
 - `src/storage/` — `LocalBackend`, pure-Zig SigV4 `S3Backend`, and unified `Storage`.
-- `src/jobs/` — Pure-Zig RESP2 Redis client and `JobQueue` worker.
-- `src/realtime/` — WebSocket `Hub` and `Client`.
+- `src/jobs/` — Pure-Zig RESP2 Redis client (`redis.zig`) and `JobQueue` worker (`queue.zig`).
+- `src/realtime/` — WebSocket `Hub`/`Client` (`websocket.zig`), SSE (`sse.zig`), and LiveKit (`livekit.zig`).
+- `src/types/` — `Uuid` (RFC 4122) and `Dict`.
 - `src/testing/` — In-memory `TestClient`.
 - `tests/` — All unit and integration tests (imported via `tests/root.zig`).
 - `examples/` — `minimal` and `blog-api` starter apps.
 
+## Architecture & Request Lifecycle
+
+Understanding how a request flows through Korent makes it much easier to contribute:
+
+1. **HTTP dispatch (`src/core/server.zig`)**: `Handler.dispatch` resets the thread-local request user slot, runs built-in middleware (`middleware.beforeRequest`), executes user `Config.middleware`, calls the matched `http.zig` action, and logs request latency.
+2. **Comptime route wrapping (`src/core/router.zig`)**: Every `Get`/`Post`/`Put`/`Patch`/`Delete` inspects the handler's signature at comptime twice:
+   - `wrap()` emits the runtime `ActionFn` (extractors, validation, error mapping, JSON serialization).
+   - `extractMeta()` emits `RouteMeta` for OpenAPI, `gen:ts`, and `gen:valibot`.
+3. **Memory ownership**:
+   - **Per-request**: `ctx.arena` (`req.arena`) is freed automatically after each response. Never store slices allocated from `ctx.arena` in long-lived state (`AppState`, `MemoryCache`, `WsHub`).
+   - **Long-lived**: Subsystems initialized at startup (`Engine`, `MemoryCache`, `WsHub`, `PgDriver`) own their allocations and release them in `deinit()`.
+
+## Performance Guidelines for Contributors
+
+Korent targets low-latency, low-allocation hot paths:
+
+- **Prefer comptime work**: Precompute static strings, column lists, lookup tables (`StaticStringMap`, hex tables), and base64 headers at comptime whenever possible.
+- **Avoid per-request heap churn**:
+  - Format small fixed-bound strings (Redis keys, `Max-Age`, numbers, UUIDs) on the stack with `std.fmt.bufPrint` before falling back to `allocPrint`.
+  - Use static JSON literals for fixed error/health payloads (`res.content_type = .JSON; res.body = ...`) instead of `res.json(...)`.
+  - Pre-size `ArrayList` or allocate exact lengths when building SQL, headers, or rendered templates.
+  - Scan strings in chunks (`appendSlice`) rather than byte-by-byte (`append`) in escapers and parsers.
+- **Benchmark hot paths**: Run `zig build bench -Doptimize=ReleaseFast` before and after performance-sensitive changes.
+
 ## Workflow
 
 1. Add or update tests in `tests/` for any new feature or bug fix.
-2. Run the full test suite and Linux musl cross-build before opening a PR:
+2. Document public APIs with `///` doc comments and explain non-obvious invariants or performance choices with concise `//!` / `//` comments.
+3. Run the full test suite, benchmarks, and Linux musl cross-build before opening a PR:
    ```bash
    zig build test
+   zig build bench -Doptimize=ReleaseFast
    zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
    ```
-3. Use clear, small commits (`feat(scope): ...`, `fix(scope): ...`, `docs: ...`, `test: ...`).
+4. Use clear, small commits (`feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`, `docs: ...`, `test: ...`).
