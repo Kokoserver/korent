@@ -743,3 +743,35 @@ test "Model.create allows omitting nullable, DB-defaulted, and auto_now_add fiel
         korent.Model(Project).insertSqlFor(PartialInput),
     );
 }
+
+test "Primary key fields support .default in DDL and Model.create" {
+    const Task = struct {
+        pub const table_name = "tasks";
+
+        id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+        title: m.CharField(.{ .max_len = 120 }),
+    };
+
+    const ddl = comptime m.createTableSql(Task);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "id UUID PRIMARY KEY DEFAULT gen_random_uuid()") != null);
+
+    // Primary key with a DB default may be omitted in Model.create()
+    try std.testing.expectEqualStrings(
+        "INSERT INTO tasks (title) VALUES ($1) RETURNING id, title",
+        korent.Model(Task).insertSqlFor(struct { title: []const u8 }),
+    );
+
+    const SeqItem = struct {
+        pub const table_name = "seq_items";
+
+        id: m.IntField(.{ .primary_key = true, .default = "nextval('seq_items_id_seq')", .type = i64 }),
+        slug: m.CharField(.{ .primary_key = false, .max_len = 64, .default = "untitled" }),
+    };
+
+    const seq_ddl = comptime m.createTableSql(SeqItem);
+    try std.testing.expect(std.mem.indexOf(u8, seq_ddl, "id BIGINT PRIMARY KEY DEFAULT nextval('seq_items_id_seq')") != null);
+    try std.testing.expectEqualStrings(
+        "INSERT INTO seq_items DEFAULT VALUES RETURNING id, slug",
+        korent.Model(SeqItem).insertSqlFor(struct {}),
+    );
+}

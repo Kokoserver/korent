@@ -45,6 +45,8 @@ pub const UuidFieldOpts = struct {
     primary_key: bool = false,
     unique: bool = false,
     index: bool = false,
+    /// Optional SQL default expression (e.g. `"gen_random_uuid()"`).
+    default: ?[]const u8 = null,
 };
 
 pub fn UuidField(comptime opts: UuidFieldOpts) type {
@@ -55,7 +57,7 @@ pub fn UuidField(comptime opts: UuidFieldOpts) type {
         pub const is_primary: bool = opts.primary_key;
         pub const is_unique: bool = opts.unique;
         pub const is_indexed: bool = opts.index;
-        pub const default_sql: ?[]const u8 = null;
+        pub const default_sql: ?[]const u8 = opts.default;
 
         value: Uuid,
 
@@ -76,6 +78,7 @@ pub const CharFieldOpts = struct {
     alphanumeric: bool = false,
     prefix: ?[]const u8 = null,
     suffix: ?[]const u8 = null,
+    primary_key: bool = false,
     unique: bool = false,
     index: bool = false,
     default: ?[]const u8 = null,
@@ -95,7 +98,7 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
         pub const is_validated_field = true;
         pub const ValueType = []const u8;
         pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{opts.max_len});
-        pub const is_primary: bool = false;
+        pub const is_primary: bool = opts.primary_key;
         pub const is_unique: bool = opts.unique;
         pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
@@ -157,6 +160,7 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
 }
 
 pub const TextFieldOpts = struct {
+    primary_key: bool = false,
     default: ?[]const u8 = null,
     index: bool = false,
 };
@@ -166,7 +170,7 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
         pub const is_db_field = true;
         pub const ValueType = []const u8;
         pub const sql_type: []const u8 = "TEXT";
-        pub const is_primary: bool = false;
+        pub const is_primary: bool = opts.primary_key;
         pub const is_unique: bool = false;
         pub const is_indexed: bool = opts.index;
         pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
@@ -233,7 +237,15 @@ pub fn IntField(comptime opts: anytype) type {
     const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
     const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
     const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
-    const default_val: ?T = if (@hasField(OptsT, "default")) opts.default else null;
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default")) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (DefT == []const u8 or (@typeInfo(DefT) == .pointer and @typeInfo(@typeInfo(DefT).pointer.child) == .array and @typeInfo(@typeInfo(DefT).pointer.child).array.child == u8)) {
+            break :blk opts.default;
+        }
+        const d: T = opts.default;
+        break :blk std.fmt.comptimePrint("{d}", .{d});
+    } else null;
 
     const Validator = validation.IntField(.{ .min = min_bound, .max = max_bound, .type = T });
     return struct {
@@ -247,7 +259,7 @@ pub fn IntField(comptime opts: anytype) type {
         pub const is_primary: bool = primary_key_val;
         pub const is_unique: bool = unique_val;
         pub const is_indexed: bool = index_val;
-        pub const default_sql: ?[]const u8 = if (default_val) |d| std.fmt.comptimePrint("{d}", .{d}) else null;
+        pub const default_sql: ?[]const u8 = default_sql_val;
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
 
