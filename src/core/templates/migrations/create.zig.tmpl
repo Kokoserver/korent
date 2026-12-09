@@ -1,0 +1,23 @@
+const korent = @import("korent");
+
+pub const migration: korent.Migration = .{{
+    .version = {d},
+    .name = "{s}",
+    .up = up,
+    .down = down,
+}};
+
+fn up(s: *korent.Schema) !void {{
+    try s.create("{s}", struct {{
+        fn build(bp: *korent.Blueprint) !void {{
+            _ = (try bp.uuid("id")).primary().default("gen_random_uuid()");
+            // Add columns here, e.g.:
+            // _ = try bp.string("name", 120);
+            try bp.timestamps();
+        }}
+    }}.build);
+}}
+
+fn down(s: *korent.Schema) !void {{
+    try s.dropIfExists("{s}");
+}}

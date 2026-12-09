@@ -1206,3 +1206,63 @@ test "multipart.parseWithOptions enforces allowed_types, wildcards, and allowed_
         ok_form.fileChecked("avatar", .{ .allowed_types = &.{"application/pdf"} }),
     );
 }
+
+test "cli.makeMigration generates Laravel-style Blueprint migration files" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // 1. Naming convention inference
+    const t1 = korent.cli.inferMigrationTarget("create_posts_table", .{});
+    try std.testing.expectEqual(korent.cli.MigrationKind.create, t1.kind);
+    try std.testing.expectEqualStrings("posts", t1.table.?);
+
+    const t2 = korent.cli.inferMigrationTarget("add_bio_to_users_table", .{});
+    try std.testing.expectEqual(korent.cli.MigrationKind.alter, t2.kind);
+    try std.testing.expectEqualStrings("users", t2.table.?);
+
+    const t3 = korent.cli.inferMigrationTarget("remove_legacy_from_orders", .{});
+    try std.testing.expectEqual(korent.cli.MigrationKind.alter, t3.kind);
+    try std.testing.expectEqualStrings("orders", t3.table.?);
+
+    const t4 = korent.cli.inferMigrationTarget("seed_roles", .{});
+    try std.testing.expectEqual(korent.cli.MigrationKind.blank, t4.kind);
+    try std.testing.expect(t4.table == null);
+
+    // 2. Generate create migration file on disk
+    const out_dir = ".zig-cache/korent_make_migration_test";
+    const created_path = try korent.cli.makeMigration(io, allocator, "create_posts_table", .{
+        .dir = out_dir,
+        .version = 20261209150000,
+    });
+    defer allocator.free(created_path);
+    defer std.Io.Dir.cwd().deleteFile(io, created_path) catch {};
+
+    const content = try std.Io.Dir.cwd().readFileAlloc(io, created_path, allocator, .limited(64 * 1024));
+    defer allocator.free(content);
+    try std.testing.expect(std.mem.indexOf(u8, content, ".version = 20261209150000,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, content, "try s.create(\"posts\", struct {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, content, "try s.dropIfExists(\"posts\");") != null);
+
+    // 3. Generate alter migration file via explicit --table
+    const alter_path = try korent.cli.makeMigration(io, allocator, "add_avatar", .{
+        .dir = out_dir,
+        .alter_table = "users",
+        .version = 20261209150001,
+    });
+    defer allocator.free(alter_path);
+    defer std.Io.Dir.cwd().deleteFile(io, alter_path) catch {};
+
+    const alter_content = try std.Io.Dir.cwd().readFileAlloc(io, alter_path, allocator, .limited(64 * 1024));
+    defer allocator.free(alter_content);
+    try std.testing.expect(std.mem.indexOf(u8, alter_content, "try s.alter(\"users\", struct {") != null);
+
+    // 4. Reject unsafe migration / table names
+    try std.testing.expectError(
+        error.InvalidMigrationName,
+        korent.cli.makeMigration(io, allocator, "../evil", .{ .dir = out_dir }),
+    );
+    try std.testing.expectError(
+        error.InvalidTableName,
+        korent.cli.makeMigration(io, allocator, "bad_table", .{ .dir = out_dir, .create_table = "1invalid" }),
+    );
+}

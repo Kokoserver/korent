@@ -1,0 +1,13 @@
+const korent = @import("korent");
+const m = korent.models;
+
+pub const User = struct {
+    pub const table_name = "users";
+    pub const hidden = &.{"password_hash"};
+
+    id: m.UuidField(.{ .primary_key = true }),
+    username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
+    email: m.EmailField(.{ .unique = true }),
+    password_hash: m.TextField(.{}),
+    is_active: m.BoolField(.{ .default = true }),
+};

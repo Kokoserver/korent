@@ -1,0 +1,24 @@
+const korent = @import("korent");
+
+pub const migration: korent.Migration = .{{
+    .version = {d},
+    .name = "{s}",
+    .up = up,
+    .down = down,
+}};
+
+fn up(s: *korent.Schema) !void {{
+    try s.alter("{s}", struct {{
+        fn build(bp: *korent.Blueprint) !void {{
+            // Add columns here, e.g.:
+            // _ = (try bp.text("bio")).nullable();
+            _ = bp;
+        }}
+    }}.build);
+}}
+
+fn down(s: *korent.Schema) !void {{
+    // Drop added columns here, e.g.:
+    // try s.dropColumn("{s}", "bio");
+    _ = s;
+}}
