@@ -369,20 +369,35 @@ try korent.transaction(ctx.db.?.database, TxPayload{
 						lang: 'zig',
 						title: 'Register and login handlers',
 						code: `// Hash a password on signup
-const hash = try korent.password.hash(ctx.arena, input.password.value);
+const hash = try korent.password.hash(ctx.arena, ctx.io, input.password.value);
 
-// Verify on login
-const valid = try korent.password.verify(ctx.arena, input.password.value, user.password_hash);
+// Verify on login (encoded_hash first, plaintext password second)
+const valid = korent.password.verify(ctx.arena, ctx.io, user.password_hash, input.password.value);
 if (!valid) return ctx.unauthorized("Invalid email or password");
 
+var id_buf: [36]u8 = undefined;
+const sub = user.id.toString(&id_buf);
+
 // Option A: Return Bearer JWT (mobile / SPA token auth)
-const token = try ctx.signToken(user.id.toString(), user.role);
+const token = try ctx.signToken(sub, user.role);
 try ctx.ok(.{ .access_token = token, .token_type = "bearer" });
 
 // Option B: Issue HttpOnly session + refresh cookies (browser apps)
-_ = try ctx.setAuthCookies(user.id.toString(), user.role);`
+_ = try ctx.setAuthCookies(sub, user.role);`
 					}
-				]
+				],
+				table: {
+					headers: ['`korent.jwt` / `korent.password` Function', 'Purpose'],
+					rows: [
+						['`password.hash(alloc, io, raw)`', 'Hashes password with Argon2id (salted, PHC-encoded).'],
+						['`password.verify(alloc, io, encoded, raw)`', 'Constant-time Argon2id verification returning `bool`.'],
+						['`jwt.sign` / `jwt.signPayload`', 'Signs `jwt.Claims` or any custom struct with HS256.'],
+						['`jwt.signForUser` / `signForUserWithPermissions`', 'Signs access JWT with `sub`, `role`, `jti`, `exp`, and optional permissions.'],
+						['`jwt.signRefreshToken` / `signRefreshTokenWithPermissions`', 'Signs refresh JWT (`token_type = "refresh"`).'],
+						['`jwt.verify(alloc, io, secret, token)` / `verifyAt`', 'Verifies HS256 signature and expiration, returning `jwt.Claims`.'],
+						['`jwt.revoke(alloc, rc, jti, ttl)` / `isRevoked`', 'Stores and checks revoked token JTIs in Redis.']
+					]
+				}
 			},
 			{
 				id: 'auth-extractors',
@@ -435,18 +450,18 @@ fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
 						code: `const oauth2 = korent.oauth2;
 
 fn googleStart(ctx: *korent.Context) !void {
-    const pkce = try oauth2.generatePkce(ctx.arena);
-    const state = try oauth2.generateState(ctx.arena);
+    const pkce = oauth2.generatePkce(ctx.io);
+    const state = oauth2.generateState(ctx.io);
 
-    try ctx.setCookie("oauth_state", state, .{ .path = "/", .max_age = 600, .http_only = true });
-    try ctx.setCookie("oauth_verifier", pkce.verifier, .{ .path = "/", .max_age = 600, .http_only = true });
+    try ctx.setCookie("oauth_state", &state, .{ .path = "/", .max_age = 600, .http_only = true });
+    try ctx.setCookie("oauth_verifier", &pkce.verifier, .{ .path = "/", .max_age = 600, .http_only = true });
 
-    const provider = oauth2.google(.{
+    const url = try oauth2.authorizationUrl(ctx.arena, oauth2.google, .{
         .client_id = google_client_id,
-        .client_secret = google_client_secret,
         .redirect_uri = "https://api.example.com/auth/google/callback",
+        .state = &state,
+        .code_challenge = &pkce.challenge,
     });
-    const url = try oauth2.authorizationUrl(ctx.arena, provider, state, pkce.challenge);
     ctx.redirect(url);
 }
 
@@ -457,8 +472,14 @@ fn googleCallback(ctx: *korent.Context, q: korent.QueryParams(CallbackQuery)) !v
         return ctx.unauthorized("Invalid OAuth state");
     }
 
-    const token_res = try oauth2.exchangeCode(ctx.io, ctx.arena, provider, q.value.code, verifier);
-    // Upsert user using token_res.access_token / id_token, then setAuthCookies(...)
+    const token_res = try oauth2.exchangeCode(ctx.arena, ctx.io, oauth2.google, .{
+        .client_id = google_client_id,
+        .client_secret = google_client_secret,
+        .redirect_uri = "https://api.example.com/auth/google/callback",
+        .code = q.value.code,
+        .code_verifier = verifier,
+    });
+    // Upsert user using token_res.access_token / token_res.id_token, then setAuthCookies(...)
     _ = token_res;
     ctx.redirectSeeOther("/dashboard");
 }`

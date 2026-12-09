@@ -6,7 +6,7 @@ export const batteriesDocs: DocPage[] = [
 		title: 'Kora Templates & Components',
 		group: 'Batteries Included',
 		description:
-			'Render server-side HTML pages and transactional emails with Kora: strict escaped interpolation, `@if`/`@for` directives, `@props` slot components, automatic `user`/`flash`/`url_for` context, and 20 built-in filters.',
+			'Render server-side HTML pages and transactional emails with Kora: strict escaped interpolation, `@if`/`@for`/`@with` directives, `@props` slot components, automatic `user`/`flash`/`url_for` context, and standalone `korent.Kora`.',
 		sections: [
 			{
 				id: 'kora-config',
@@ -55,6 +55,7 @@ export const batteriesDocs: DocPage[] = [
 						['`@if (cond) { ... } @else { ... }`', 'Conditional block.'],
 						['`@for (item in items) { ... }`', 'Loop over slices or arrays.'],
 						['`@set x = expr`', 'Declare a local template variable.'],
+						['`@with (x = expr) { ... }`', 'Scoped local binding block.'],
 						['`@include("partials/nav.html")`', 'Include another template partial.'],
 						['`@* comment *@`', 'Template comment (stripped from output).'],
 						['`@raw { ... }` / `{{` `}}` `@@`', 'Literal output without template evaluation.']
@@ -78,9 +79,10 @@ export const batteriesDocs: DocPage[] = [
 			},
 			{
 				id: 'kora-components',
-				heading: 'Components & Slots',
+				heading: 'Components, Slots & Standalone Engine API',
 				paragraphs: [
-					'Place reusable UI components in `components/{Name}.kora` (or `.kora.html`). Declare typed props with `@props(...)` and pass default `<slot>` or named `<template slot="footer">` children.'
+					'Place reusable UI components in `components/{Name}.kora` (or `.kora.html`). Declare typed props with `@props(...)` and pass default `<slot>` or named `<template slot="footer">` children.',
+					'Outside HTTP handlers (for example, rendering transactional emails in background workers), use `korent.kora.render(allocator, source, data)` or construct a `korent.Kora` (`Engine`) directly.'
 				],
 				code: [
 					{
@@ -103,7 +105,18 @@ export const batteriesDocs: DocPage[] = [
   </template>
 </Card>`
 					}
-				]
+				],
+				table: {
+					headers: ['Standalone `korent.Kora` / `ctx` API', 'Purpose'],
+					rows: [
+						['`ctx.render(name, data)` / `ctx.renderStatus(code, name, data)`', 'Renders template and sends HTML response.'],
+						['`ctx.renderToString(name, data)`', 'Renders template into an arena-allocated HTML string (ideal for emails).'],
+						['`korent.kora.render(alloc, source, data)`', 'One-shot render of an inline Kora template string.'],
+						['`Kora.init(alloc)` / `Kora.initDir(io, alloc, dir)` / `Kora.initEmbedded(...)`', 'Constructs a standalone template engine.'],
+						['`engine.addTemplate` / `engine.precompile` / `engine.addGlobal` / `engine.addHelper` / `engine.addRoute`', 'Registers templates, precompiled ASTs, globals, custom Zig helpers, and named routes.'],
+						['`engine.render(name, data)` / `engine.renderString(src, data)` / `engine.urlFor(...)`', 'Renders named or inline templates and resolves route URLs.']
+					]
+				}
 			}
 		]
 	},
@@ -118,7 +131,7 @@ export const batteriesDocs: DocPage[] = [
 				id: 'local-and-s3',
 				heading: 'Local Disk & S3-Compatible Storage',
 				paragraphs: [
-					'Switch between `korent.LocalStorage(.{ .dir = "./uploads" })` in development and `korent.S3(.{ ... })` in production without changing handler code. `LocalStorage` rejects path traversal (`..`, leading `/`/`\\`, control bytes) internally with `error.InvalidStorageKey`.'
+					'Switch between `korent.LocalStorage(.{ .dir = "./uploads" })` in development and `korent.S3(.{ ... })` in production without changing handler code. `LocalStorage` rejects path traversal (`..`, leading `/`/`\\`, control bytes) internally with `error.InvalidStorageKey` via `korent.storage.validateKey`.'
 				],
 				code: [
 					{
@@ -144,7 +157,20 @@ fn requestUploadUrl(ctx: *korent.Context, user: korent.AuthUser) !void {
     try ctx.ok(.{ .upload_url = upload_url, .public_url = cdn_url });
 }`
 					}
-				]
+				],
+				table: {
+					headers: ['`korent.Storage` Method', 'Description'],
+					rows: [
+						['`Storage.init(io, cfg)`', 'Initializes either `LocalBackend` or `S3Backend` from `StorageConfig`.'],
+						['`store.put(alloc, key, data, content_type)`', 'Uploads raw bytes to local disk or S3.'],
+						['`store.get(alloc, key)`', 'Downloads object bytes (caller owns returned slice).'],
+						['`store.delete(alloc, key)`', 'Deletes object by key.'],
+						['`store.presignPut(alloc, key, expires_sec)`', 'Generates a SigV4 presigned `PUT` URL.'],
+						['`store.presignPutWithContentType(alloc, key, ct, expires_sec)`', 'Generates a SigV4 presigned `PUT` URL locked to a specific `Content-Type`.'],
+						['`store.presignGet(alloc, key, expires_sec)`', 'Generates a time-limited SigV4 presigned `GET` download URL.'],
+						['`store.publicUrl(alloc, key)`', 'Builds a public CDN URL using `S3Config.public_base_url`.']
+					]
+				}
 			}
 		]
 	},
@@ -183,16 +209,27 @@ fn requestUploadUrl(ctx: *korent.Context, user: korent.AuthUser) !void {
     );
 }`
 					}
-				]
+				],
+				table: {
+					headers: ['`korent.Cache` / `MemoryCacheStore` Method', 'Description'],
+					rows: [
+						['`cache.get(alloc, key)`', 'Returns cached raw string bytes (`?[]u8`) or `null` if missing/expired.'],
+						['`cache.set(alloc, key, value, ttl_secs)`', 'Stores raw string bytes with a TTL in seconds.'],
+						['`cache.del(alloc, key)`', 'Evicts a key immediately.'],
+						['`cache.getJson(T, alloc, key)` / `cache.setJson(alloc, key, val, ttl_secs)`', 'Deserializes or serializes any Zig struct/slice as JSON.'],
+						['`cache.getOrSet(T, alloc, key, ttl_secs, ctx, loader_fn)`', 'Cache-aside helper: returns cached `T` on hit, or runs `loader_fn`, caches, and returns it on miss.'],
+						['`MemoryCacheStore.clear()` / `.len()` / `.getAt(...)` / `.setAt(...)`', 'Direct management and deterministic time-injected testing on `MemoryCacheStore`.']
+					]
+				}
 			}
 		]
 	},
 	{
 		slug: 'jobs',
-		title: 'Background Jobs & Workers',
+		title: 'Background Jobs & Redis',
 		group: 'Batteries Included',
 		description:
-			'Offload emails, video transcoding, and webhook deliveries to Redis-backed background queues and process them with `zig build run -- worker`.',
+			'Offload emails, video transcoding, and webhook deliveries to Redis-backed background queues with `JobQueue`, and run low-level RESP2 commands with `korent.RedisClient`.',
 		sections: [
 			{
 				id: 'queues-and-workers',
@@ -218,9 +255,12 @@ fn requestUploadUrl(ctx: *korent.Context, user: korent.AuthUser) !void {
 // Inside an HTTP handler:
 fn inviteUser(ctx: *korent.Context) !void {
     if (ctx.jobs) |jobs| {
-        try jobs.enqueue("emails", .{ .to = "new@example.com", .template = "invite" });
+        try jobs.enqueue(ctx.arena, "emails", .{
+            .to = "new@example.com",
+            .template = "invite",
+        });
     }
-    try ctx.status(korent.status.accepted, .{ .queued = true });
+    try ctx.status(korent.status.HTTP_202_ACCEPTED, .{ .queued = true });
 }`
 					},
 					{
@@ -229,6 +269,24 @@ fn inviteUser(ctx: *korent.Context) !void {
 						code: `zig build run -- worker`
 					}
 				]
+			},
+			{
+				id: 'redis-client',
+				heading: 'Direct `RedisClient` API',
+				paragraphs: [
+					'Korent includes a pure-Zig RESP2 `korent.RedisClient` (`ctx.redis`) for direct key/value operations, atomic counters, and list queues.'
+				],
+				table: {
+					headers: ['`RedisClient` / `JobQueue` Method', 'Description'],
+					rows: [
+						['`RedisClient.connect(io, cfg)` / `.deinit()`', 'Connects to Redis (supports `url`, `password`, and `SELECT <db>`).'],
+						['`rc.get(alloc, key)` / `rc.set(alloc, key, val)` / `rc.del(alloc, key)`', 'Basic string `GET`, `SET`, and `DEL`.'],
+						['`rc.setEx(alloc, key, ttl_secs, val)`', 'Sets a key with an expiration (`SETEX`).'],
+						['`rc.incr(alloc, key)` / `rc.expire(alloc, key, ttl)` / `rc.incrWithExpiry(alloc, key, ttl)`', 'Atomic counter increments and TTL assignment.'],
+						['`rc.lpush(alloc, queue, payload)` / `rc.brpop(alloc, queue)` / `rc.brpopQueues(alloc, queues)`', 'Blocking list push/pop primitives powering `JobQueue`.'],
+						['`jobs.enqueue(alloc, queue, payload)` / `jobs.runWorker(...)` / `jobs.runWorkers(...)`', 'Serializes JSON payloads onto Redis lists and runs worker dispatch loops.']
+					]
+				}
 			}
 		]
 	},
@@ -243,7 +301,7 @@ fn inviteUser(ctx: *korent.Context) !void {
 				id: 'websockets-and-sse',
 				heading: 'WebSocket Rooms & Server-Sent Events (SSE)',
 				paragraphs: [
-					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", ChatHandler)` and broadcast messages to rooms using `korent.WsHub`. For unidirectional live updates (notifications, LLM streaming), use `ctx.sseStream()` and `ctx.sendSse(&stream)`.'
+					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", handler)` and manage room subscriptions with `korent.WsHub`. For unidirectional live updates (notifications, LLM streaming), use `ctx.sseStream()`, `stream.send(.{ ... })`, and `ctx.sendSse(&stream)`.'
 				],
 				code: [
 					{
@@ -251,18 +309,28 @@ fn inviteUser(ctx: *korent.Context) !void {
 						title: 'Streaming Server-Sent Events (SSE)',
 						code: `fn streamEvents(ctx: *korent.Context) !void {
     var stream = ctx.sseStream();
-    try stream.event("status", "{\"step\":\"connected\"}");
-    try stream.event("progress", "{\"percent\":100}");
+    try stream.send(.{ .event = "status", .data = "{\"step\":\"connected\"}" });
+    try stream.send(.{ .event = "progress", .data = "{\"percent\":100}" });
     ctx.sendSse(&stream);
 }`
 					}
-				]
+				],
+				table: {
+					headers: ['`WsHub` / `sse.Stream` Method', 'Description'],
+					rows: [
+						['`WsHub.init(io, alloc)` / `.deinit()`', 'Creates a thread-safe WebSocket room hub.'],
+						['`hub.join(room, conn)` / `hub.leave(room, conn)`', 'Adds or removes a `*korent.WsConn` from a named room.'],
+						['`hub.broadcast(room, msg, exclude)`', 'Broadcasts text to every socket in `room` (optionally excluding the sender).'],
+						['`hub.roomCount(room)`', 'Returns the active connection count for `room`.'],
+						['`sse.Stream.init(alloc)` / `stream.send(.{ .id, .event, .data, .retry })` / `stream.bytes()`', 'Formats spec-compliant `text/event-stream` frames.']
+					]
+				}
 			},
 			{
 				id: 'livekit',
 				heading: 'Audio, Video Calls & Recording (LiveKit)',
 				paragraphs: [
-					'Configure `Config.livekit = korent.LiveKit(.{ .url = ..., .api_key = ..., .api_secret = ... })` to mint participant access tokens (`ctx.livekitToken`), start/stop room egress recordings, and verify signed LiveKit webhooks (`ctx.verifyLivekitWebhook`).'
+					'Configure `Config.livekit = korent.LiveKit(.{ .url = ..., .api_key = ..., .api_secret = ... })` to mint participant access tokens (`ctx.livekitToken`), start/stop room egress recordings (`livekit.startRoomRecording`, `livekit.stopRecording`), and verify signed LiveKit webhooks (`ctx.verifyLivekitWebhook`).'
 				],
 				code: [
 					{
@@ -293,7 +361,7 @@ fn livekitWebhook(ctx: *korent.Context) !void {
 		title: 'Outbound HTTP Client',
 		group: 'Batteries Included',
 		description:
-			'Call external REST APIs from handlers with arena-backed `ctx.http()` or from background workers using standalone `korent.http.Client`.',
+			'Call external REST APIs from handlers with arena-backed `ctx.http()` or from background workers using standalone `korent.http.Client` and one-shot helpers.',
 		sections: [
 			{
 				id: 'handler-http',
@@ -313,7 +381,7 @@ fn fetchWeather(ctx: *korent.Context) !WeatherOut {
         .withBearer(weather_api_key);
 
     const res = try client.get("/v1/current", .{
-        .query = &.{ .{ "city", "Berlin" } },
+        .query = &.{ .{ .name = "city", .value = "Berlin" } },
     });
     if (!res.isOk()) return error.UpstreamFailed;
 
@@ -324,25 +392,35 @@ fn fetchWeather(ctx: *korent.Context) !WeatherOut {
 			},
 			{
 				id: 'standalone-http',
-				heading: 'One-Shot Requests in Workers & Scripts',
+				heading: 'One-Shot Requests, Form Data & Response Helpers',
 				paragraphs: [
-					'Outside HTTP handlers (such as background workers or `afterStartup` hooks), use `korent.http.Client.init(io, allocator)` or one-shot helpers `korent.http.get`, `postJson`, `putJson`, `patchJson`, and `delete` with `res.jsonManaged(T, allocator)`.'
+					'Outside HTTP handlers (such as background workers or `afterStartup` hooks), use `korent.http.Client.init(io, allocator)` or top-level one-shot helpers (`korent.http.get`, `post`, `put`, `patch`, `delete`, `postJson`, `putJson`, `patchJson`). Always call `defer res.deinit()` when using a general-purpose allocator.'
 				],
 				code: [
 					{
 						lang: 'zig',
 						title: 'Form POST with Basic Auth in a background worker',
 						code: `var client = korent.http.Client.init(io, allocator);
-const res = try client.post("https://api.stripe.com/v1/customers", .{
+var res = try client.post("https://api.stripe.com/v1/customers", .{
     .basic_auth = .{ .username = stripe_secret_key, .password = "" },
     .form = &.{
-        .{ "email", "alex@example.com" },
-        .{ "name", "Alex" },
+        .{ .name = "email", .value = "alex@example.com" },
+        .{ .name = "name", .value = "Alex" },
     },
 });
 defer res.deinit();`
 					}
-				]
+				],
+				table: {
+					headers: ['Client / Response Method', 'Description'],
+					rows: [
+						['`.withBaseUrl(url)` / `.withBearer(tok)` / `.withHeaders(hdrs)`', 'Returns a derived `Client` with default base URL or headers.'],
+						['`.get` / `.post` / `.put` / `.patch` / `.delete` / `.request`', 'Sends HTTP requests with `RequestOptions` (`.headers`, `.query`, `.form`, `.body`, `.basic_auth`).'],
+						['`.postJson` / `.putJson` / `.patchJson`', 'Serializes any Zig struct as JSON and sets `Content-Type: application/json`.'],
+						['`res.isOk()` / `res.text()`', 'Checks `2xx` status and returns raw response body text.'],
+						['`res.json(T, arena)` / `res.jsonManaged(T, gpa)`', 'Parses JSON body into `T` (arena-backed) or `std.json.Parsed(T)` (caller calls `.deinit()`).']
+					]
+				}
 			}
 		]
 	},
@@ -351,13 +429,13 @@ defer res.deinit();`
 		title: 'OpenAPI, TypeScript, Valibot & SPA',
 		group: 'Batteries Included',
 		description:
-			'Generate a typed TypeScript API client and Valibot v1 runtime schemas straight from your Zig routes, auto-sync them with `korent dev`, and serve a built SPA from one binary.',
+			'Generate a typed TypeScript API client and Valibot v1 runtime schemas straight from your Zig routes, auto-sync them with `korent dev`, and serve static assets or a built SPA from one binary.',
 		sections: [
 			{
 				id: 'ts-and-valibot',
 				heading: 'TypeScript Client & Valibot Schema Generation',
 				paragraphs: [
-					'Korent inspects your compile-time route tree, `Body(T)`, `QueryParams(T)`, and `Result(T)` types to generate a zero-dependency TypeScript client (`gen:ts`) and matching Valibot v1 validation schemas (`gen:valibot`).'
+					'Korent inspects your compile-time route tree, `Body(T)`, `QueryParams(T)`, and `Result(T)` types to generate OpenAPI 3.1 (`korent.openapi`), a zero-dependency TypeScript client (`gen:ts` / `korent.tsgen`), and matching Valibot v1 validation schemas (`gen:valibot` / `korent.valibot`).'
 				],
 				code: [
 					{
@@ -385,18 +463,115 @@ const post = await api.getPost({ id: '550e8400-e29b-41d4-a716-446655440000' });`
 			},
 			{
 				id: 'spa-hosting',
-				heading: 'Single-Binary SPA Hosting',
+				heading: 'Static Assets & Single-Binary SPA Hosting',
 				paragraphs: [
-					'Serve your API routes and a built frontend (`dist/` or `build/`) from the same Korent binary with `korent.Static` or `korent.StaticSpa` (which falls back to `index.html` for client-side routes).'
+					'Serve static directories with `korent.Static("/assets", "public")` (includes automatic MIME detection and weak ETag `304 Not Modified` caching) or mount a built SPA with `korent.StaticSpa("web/build")` (falls back to `index.html` for client-side routes).'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Mount API routes alongside a built SPA',
+						title: 'Mount API routes alongside static assets and a built SPA',
 						code: `.routes = korent.Routes(.{
     korent.Include("/api/v1", api_routes.routes()),
-    korent.StaticSpa("/", "web/build"),
+    korent.Static("/assets", "public/assets"),
+    korent.StaticSpa("web/build"),
 }),`
+					}
+				]
+			}
+		]
+	},
+	{
+		slug: 'utilities',
+		title: 'Utilities (DateTime, Strings, UUID & Dict)',
+		group: 'Batteries Included',
+		description:
+			'Everyday web utilities built into Korent: UTC `DateTime` parsing/arithmetic, ergonomic string helpers (`korent.str`), slug/token/redirect helpers (`korent.utils`), RFC 4122 `Uuid`, and dynamic `Dict`.',
+		sections: [
+			{
+				id: 'datetime',
+				heading: 'UTC Date & Time (`korent.date` / `korent.DateTime`)',
+				paragraphs: [
+					'`korent.date` and `korent.DateTime` handle UTC timestamps, ISO-8601 parsing and formatting, date arithmetic, expiry checks, calendar helpers, and JSON serialization with zero external dependencies.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Current time, ISO-8601 parsing, arithmetic, and expiry checks',
+						code: `const dt = korent.date;
+
+const now = dt.now(ctx.io);
+const expires_at = now.addDays(7);
+const iso = try expires_at.formatIso8601(ctx.arena); // "2026-12-16T12:00:00Z"
+
+const parsed = try korent.DateTime.parseIso8601("2026-12-09T10:30:00Z");
+const expired = parsed.isExpired(ctx.io);
+const day_start = parsed.startOfDay();
+const diff_secs = expires_at.diffSeconds(now);`
+					}
+				],
+				table: {
+					headers: ['`korent.date` / `DateTime` API', 'Purpose'],
+					rows: [
+						['`date.now(io)` / `date.nowTimestamp(io)` / `date.nowMillis(io)`', 'Current UTC `DateTime`, Unix seconds, or Unix milliseconds.'],
+						['`DateTime.fromTimestamp(sec)` / `.toTimestamp()`', 'Converts between Unix seconds and `DateTime`.'],
+						['`DateTime.parseDate(s)` / `DateTime.parseIso8601(s)`', 'Parses `YYYY-MM-DD` or ISO-8601 UTC timestamps.'],
+						['`.formatDate(alloc)` / `.formatIso8601(alloc)` / `*Buf`', 'Formats to heap slice or stack buffer (`[10]u8` / `[20]u8`).'],
+						['`.addSeconds` / `.addMinutes` / `.addHours` / `.addDays` / `.addWeeks`', 'Returns a shifted `DateTime` (accepts positive or negative `i64`).'],
+						['`.diffSeconds(other)` / `.isBefore` / `.isAfter` / `.isExpired(io)`', 'Compares timestamps and checks expiration.'],
+						['`.startOfDay()` / `.endOfDay()` / `.weekday()` / `date.isLeapYear` / `date.daysInMonth`', 'Calendar boundary and weekday helpers.']
+					]
+				}
+			},
+			{
+				id: 'strings-and-web-utils',
+				heading: 'String & Web Utilities (`korent.str` & `korent.utils`)',
+				paragraphs: [
+					'Use `korent.str` for concise case transforms, splitting, joining, and replacement, and `korent.utils` for URL slugs, secure random tokens, email masking, and open-redirect validation.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Slugs, random tokens, email masking, and safe redirects',
+						code: `const slug = try korent.utils.slugify(ctx.arena, "Hello, Korent 0.8!"); // "hello-korent-0-8"
+const masked = try korent.utils.maskEmail(ctx.arena, "alice@example.com"); // "a***@example.com"
+const token = try korent.utils.randomToken(ctx.io, ctx.arena, 32);
+const hex_id = try korent.utils.randomHex(ctx.io, ctx.arena, 16);
+
+const next_url = ctx.req.query().get("next") orelse "/dashboard";
+const safe_next = if (korent.utils.isSafeRedirectUrl(next_url)) next_url else "/dashboard";
+
+const joined = try korent.str.join(ctx.arena, ", ", &.{ "zig", "postgres", "redis" });
+const upper = try korent.str.upper(ctx.arena, "korent");`
+					}
+				],
+				table: {
+					headers: ['Module', 'Exported Functions'],
+					rows: [
+						['`korent.str`', '`containsIgnoreCase`, `lower`, `upper`, `capitalize`, `replace`, `join`, `concat`, `split`, `repeat`, plus re-exports `slugify`, `truncate`, `maskEmail`.'],
+						['`korent.utils`', '`slugify`, `truncate`, `maskEmail`, `randomHex(io, alloc, n)`, `randomToken(io, alloc, n)`, `isSafeRedirectUrl(target)`.']
+					]
+				}
+			},
+			{
+				id: 'uuid-and-dict',
+				heading: 'UUID (`korent.Uuid`) & Dynamic JSON (`korent.Dict`)',
+				paragraphs: [
+					'`korent.Uuid` is a 16-byte RFC 4122 UUID with JSON parsing/serialization and OpenAPI `format: uuid` metadata. `korent.Dict` (`ctx.dict()`) lets you build dynamic JSON objects when keys are determined at runtime.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Generate/parse UUIDs and build dynamic JSON objects',
+						code: `const id = korent.Uuid.v4(ctx.io);
+var id_buf: [36]u8 = undefined;
+const id_str = id.toString(&id_buf);
+const parsed = try korent.Uuid.parse(id_str);
+
+var meta = ctx.dict();
+try meta.set("request_id", id_str);
+try meta.set("ok", true);
+try ctx.ok(meta);`
 					}
 				]
 			}

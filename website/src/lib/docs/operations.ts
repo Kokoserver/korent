@@ -3,58 +3,71 @@ import type { DocPage } from './types';
 export const operationsDocs: DocPage[] = [
 	{
 		slug: 'testing',
-		title: 'Testing',
+		title: 'Testing & Benchmarks',
 		group: 'Operations',
 		description:
-			'Test route handlers, middleware, auth guards, and JSON payloads in memory with `korent.TestClient`, fast and deterministic without binding a TCP socket.',
+			'Test single routes or full route trees in memory with `korent.TestClient`, inspect response headers and status codes without binding a TCP socket, and benchmark hot paths with `zig build bench`.',
 		sections: [
 			{
 				id: 'test-client',
 				heading: 'In-Memory `TestClient`',
 				paragraphs: [
-					'`korent.TestClient` dispatches requests directly through your Korent router, extractors, middleware, and validation pipeline in memory. Run your entire test suite in milliseconds via `zig build test`.'
+					'`korent.TestClient` dispatches requests directly through your Korent handler, extractors, middleware, and validation pipeline in memory. Use `client.call(route, opts)` to test a single leaf route, or `client.request(routes, method, path, opts)` to run full route-tree matching (including `Include` prefixes, `:param` segments, query strings, `notFound`, and response headers).'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Test routes, JSON bodies, headers, and status codes',
+						title: 'Test a full route tree with TestClient.request',
 						code: `const std = @import("std");
 const korent = @import("korent");
 
-test "POST /items validates input and returns 201" {
-    var client = try korent.TestClient.init(std.testing.allocator, .{
-        .routes = korent.Routes(.{
+test "POST /api/items validates input and returns 201" {
+    const routes = korent.Routes(.{
+        korent.Include("/api", korent.Routes(.{
             korent.Post("/items", createItem),
-        }),
+        })),
     });
-    defer client.deinit();
 
-    // Valid payload -> 201 Created
-    const res = try client.postJson("/items", .{
-        .name = "Mechanical Keyboard",
-        .price = 149,
+    var client = korent.TestClient.init(std.testing.allocator, .{
+        .io = std.testing.io,
+        .allocator = std.testing.allocator,
+        .routes = routes,
     });
-    defer res.deinit();
+
+    // Valid JSON payload -> 201 Created
+    const res = try client.request(routes, .POST, "/api/items", .{
+        .body = "{\"name\":\"Mechanical Keyboard\",\"price\":149}",
+    });
+    defer res.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(u16, 201), res.status);
     try std.testing.expect(std.mem.indexOf(u8, res.body, "Mechanical Keyboard") != null);
 
-    // Invalid payload -> 422 Unprocessable Entity
-    const bad = try client.postJson("/items", .{
-        .name = "",
-        .price = -5,
+    // Invalid JSON payload -> 422 Unprocessable Entity
+    const bad = try client.request(routes, .POST, "/api/items", .{
+        .body = "{\"name\":\"\",\"price\":-5}",
     });
-    defer bad.deinit();
+    defer bad.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(u16, 422), bad.status);
 }`
 					}
 				],
+				table: {
+					headers: ['`TestClient` / `RequestOpts` Field', 'Description'],
+					rows: [
+						['`client.call(route, opts)`', 'Invokes a single leaf `Route`, returning `TestResponse` (`{ status, body }`; caller frees `body`).'],
+						['`client.request(routes, method, target, opts)`', 'Matches a full route tree and returns `FullResponse` (`status`, `body`, `headers`, `.header(name)`, `.deinit(alloc)`).'],
+						['`opts.body`', 'Optional raw request body string (JSON or form payload).'],
+						['`opts.auth_bearer` / `opts.cookie`', 'Attaches `Authorization: Bearer <token>` or `Cookie` header.'],
+						['`opts.headers` / `opts.params` / `opts.query`', 'Custom request headers, path params, and query parameters.']
+					]
+				},
 				callouts: [
 					{
 						kind: 'tip',
-						title: 'Testing authenticated endpoints',
-						body: 'Pass `.auth = korent.Auth(.{ .jwt_secret = "test-secret-at-least-32-bytes-long!" })` to `TestClient.init`, sign a test JWT with `korent.jwt.sign(...)`, and attach `Authorization: Bearer <token>` via `client.withHeader(...)`.'
+						title: 'Running micro-benchmarks',
+						body: 'Run `zig build bench -Doptimize=ReleaseFast` to benchmark UUID parsing/formatting, HS256 JWT signing/verification, `MemoryCache`, `Query(T)` SQL building, Kora rendering, and static MIME lookup.'
 					}
 				]
 			}
@@ -71,7 +84,7 @@ test "POST /items validates input and returns 201" {
 				id: 'release-and-docker',
 				heading: 'Single-Binary Release & Docker',
 				paragraphs: [
-					'Because Korent compiles to native machine code with Zig, your production artifact is a single self-contained binary with zero runtime dependencies. Use a minimal `scratch` or `distroless` container image.'
+					'Because Korent compiles to native machine code with Zig, your production artifact is a single self-contained binary with zero runtime dependencies. Use a minimal `alpine` or `distroless` container image.'
 				],
 				code: [
 					{
@@ -81,7 +94,7 @@ test "POST /items validates input and returns 201" {
 					},
 					{
 						lang: 'docker',
-						title: 'Multi-stage Dockerfile',
+						title: 'Minimal runtime Dockerfile',
 						code: `FROM alpine:3.21 AS runtime
 WORKDIR /app
 COPY zig-out/bin/my-api /app/my-api
@@ -104,7 +117,7 @@ CMD ["serve"]`
 				id: 'observability',
 				heading: 'Structured JSON Logging, Prometheus Metrics & Probes',
 				paragraphs: [
-					'Switch Zig’s standard logger to `korent.jsonLogFn` for structured JSON logs compatible with Datadog, Loki, and CloudWatch. Enable lock-free atomic Prometheus metrics by setting `Config.metrics_path = "/metrics"`.'
+					'Switch Zig standard logging to `korent.jsonLogFn` for structured JSON logs compatible with Datadog, Loki, and CloudWatch. Enable lock-free atomic Prometheus metrics by setting `Config.metrics_path = "/metrics"`. Korent also serves built-in `/health` (liveness) and `/ready` (database readiness ping) endpoints.'
 				],
 				code: [
 					{
@@ -119,10 +132,7 @@ var app = korent.Korent(.{
     .bind_all = true,
     .debug = false,
     .metrics_path = "/metrics",
-    .routes = korent.Routes(.{
-        korent.Get("/health", healthCheck),
-        korent.Get("/ready", readinessCheck),
-    }),
+    .routes = korent.Routes(.{ ... }),
 });`
 					},
 					{
