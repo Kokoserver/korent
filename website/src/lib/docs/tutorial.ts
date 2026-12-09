@@ -4,7 +4,7 @@ export const tutorialDocs: DocPage[] = [
 	{
 		slug: 'path-parameters',
 		title: 'Path Parameters',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Declare typed path parameters directly in handler arguments. Korent parses them automatically, returns 400 on invalid types, and documents them in OpenAPI.',
 		sections: [
@@ -78,7 +78,7 @@ Content-Type: application/json
 				id: 'named-and-inherited',
 				heading: 'Named Parameters & Multi-Tenant Prefixes',
 				paragraphs: [
-					'When a route has multiple path parameters — or inherits a parameter from a parent `korent.Include("/api/v1/tenants/:tenant_slug", ...)` group — use `korent.Param("name", T)` so the binding is explicit and self-documenting.'
+					'When a route has multiple path parameters, or inherits a parameter from a parent `korent.Include("/api/v1/tenants/:tenant_slug", ...)` group, use `korent.Param("name", T)` so the binding is explicit and self-documenting.'
 				],
 				code: [
 					{
@@ -114,7 +114,7 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 	{
 		slug: 'query-parameters',
 		title: 'Query Parameters',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Parse, default, and type-check URL query strings (`?page=2&limit=20&published=true`) using `korent.QueryParams(T)`.',
 		sections: [
@@ -218,7 +218,7 @@ fn searchProjectItems(
 	{
 		slug: 'request-body',
 		title: 'Request Body & Validation',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Parse JSON request bodies with `korent.Body(T)`, enforce constraints with built-in comptime field validators, write cross-field checks, and return structured `422 Unprocessable Entity` errors automatically.',
 		sections: [
@@ -342,7 +342,7 @@ const RegisterInput = struct {
 	{
 		slug: 'forms-and-files',
 		title: 'Form Data, File Uploads & Flash',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Accept URL-encoded HTML forms with `korent.Form(T)`, stream `multipart/form-data` file uploads with `ctx.multipart()`, and implement Post-Redirect-Get flash messages and error bags.',
 		sections: [
@@ -444,7 +444,7 @@ fn handleFormFailure(ctx: *korent.Context, errs: []const korent.validation.Field
 	{
 		slug: 'responses',
 		title: 'Responses, Status Codes & Errors',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Return typed structs directly, handle early errors cleanly with `korent.Result(T)`, send HTML/files/redirects, and customize 404 and 500 error responses.',
 		sections: [
@@ -452,7 +452,7 @@ fn handleFormFailure(ctx: *korent.Context, errs: []const korent.validation.Field
 				id: 'typed-returns',
 				heading: 'Typed Return Values & `Result(T)`',
 				paragraphs: [
-					'Just like FastAPI `response_model`, returning a concrete Zig type from a handler automatically serializes it as JSON, documents the response schema in OpenAPI `/docs`, and emits the exact TypeScript return type in `gen:ts`.'
+					'Returning a concrete Zig type from a handler automatically serializes it as JSON, documents the response schema in OpenAPI `/docs`, and emits the exact TypeScript return type in `gen:ts`.'
 				],
 				table: {
 					headers: ['Handler Return Type', 'HTTP Status', 'Behavior'],
@@ -575,7 +575,7 @@ var app = korent.Korent(.{
 	{
 		slug: 'cookies-and-headers',
 		title: 'Cookies, Headers & Request Info',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Read HTTP headers and raw request bodies, detect HTMX/JSON requests, and set or clear secure cookies with `CookieOpts` and `ctx.setAuthCookies`.',
 		sections: [
@@ -691,7 +691,7 @@ fn logout(ctx: *korent.Context) !void {
 	{
 		slug: 'routing',
 		title: 'Routing, Groups & Named Routes',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Organize larger APIs into modular route files with `korent.Include(...)`, apply shared OpenAPI tags, name routes for `url_for`, and attach per-group `Guard` middleware.',
 		sections: [
@@ -699,12 +699,12 @@ fn logout(ctx: *korent.Context) !void {
 				id: 'route-builders',
 				heading: 'HTTP Method Builders & Modular Route Files',
 				paragraphs: [
-					'Define routes with `Get`, `Post`, `Put`, `Patch`, `Delete`, and `Ws`. Group related routes under a shared URL prefix using `korent.Include(prefix, .{ ... })`. Just like FastAPI `APIRouter`, you can split routes into separate `.zig` files and mount them cleanly in `src/main.zig`.'
+					'Define routes with `Get`, `Post`, `Put`, `Patch`, `Delete`, and `Ws`. Group related routes under a shared URL prefix using `korent.Include(prefix, .{ ... })`, split routes into separate `.zig` files, and mount them cleanly in `src/main.zig`.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'src/routes/posts.zig — Export a route module',
+						title: 'src/routes/posts.zig (Export a route module)',
 						code: `const korent = @import("korent");
 
 pub fn routes() []const korent.Route {
@@ -718,7 +718,7 @@ pub fn routes() []const korent.Route {
 					},
 					{
 						lang: 'zig',
-						title: 'src/main.zig — Mount groups with prefixes, tags, and names',
+						title: 'src/main.zig (Mount groups with prefixes, tags, and names)',
 						code: `const posts_routes = @import("routes/posts.zig");
 
 .routes = korent.Routes(.{
@@ -789,7 +789,7 @@ try ctx.redirectTo("posts.show", .{ .id = post.id });`
 	{
 		slug: 'middleware-and-security',
 		title: 'Middleware, CORS, CSRF & Rate Limiting',
-		group: 'Tutorial — User Guide',
+		group: 'User Guide',
 		description:
 			'Write custom global and per-route middleware, configure CORS allowlists, enable runtime Origin/Referer CSRF protection, add security headers with HSTS, and enforce rate limits.',
 		sections: [

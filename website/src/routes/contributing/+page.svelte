@@ -1,5 +1,5 @@
 <svelte:head>
-	<title>Contributing — Korent</title>
+	<title>Contributing | Korent</title>
 	<meta name="description" content="Why Korent began, and how to contribute to the Zig web framework." />
 </svelte:head>
 

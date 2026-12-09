@@ -54,7 +54,7 @@ pub const Post = struct {
 					{
 						kind: 'info',
 						title: 'Automatic `hidden` column stripping',
-						body: 'Columns listed in `pub const hidden = &.{"password_hash"}` are automatically omitted whenever a `User` is serialized to JSON or injected into Kora templates — preventing accidental credential leaks.'
+						body: 'Columns listed in `pub const hidden = &.{"password_hash"}` are automatically omitted whenever a `User` is serialized to JSON or injected into Kora templates, preventing accidental credential leaks.'
 					}
 				]
 			},

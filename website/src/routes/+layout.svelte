@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { docs } from '$lib/docs';
+	import Icon from '$lib/components/Icon.svelte';
 
 	const korentVersion = __KORENT_VERSION__;
 	let { children } = $props();
@@ -53,7 +54,7 @@
 				if (text.includes(q)) {
 					matches.push({
 						slug: d.slug,
-						title: `${d.title} — ${s.heading}`,
+						title: `${d.title}: ${s.heading}`,
 						sub: s.paragraphs?.[0] ?? s.callouts?.[0]?.body ?? d.description,
 						hash: `#${s.id}`
 					});
@@ -102,11 +103,15 @@
 
 		<div class="nav-right">
 			<button class="search-trigger" onclick={() => (searchOpen = true)}>
-				<span>Search docs...</span>
+				<span class="search-trigger-label">
+					<Icon name="search" size={14} />
+					<span>Search docs...</span>
+				</span>
 				<kbd>Ctrl K</kbd>
 			</button>
 			<button class="icon-btn" onclick={toggleTheme} aria-label="Toggle theme">
-				{dark ? 'Light' : 'Dark'}
+				<Icon name={dark ? 'sun' : 'moon'} size={15} />
+				<span>{dark ? 'Light' : 'Dark'}</span>
 			</button>
 			<a
 				class="icon-btn"
@@ -270,7 +275,16 @@
 		background: var(--bg);
 	}
 
+	.search-trigger-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+
 	.icon-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
 		padding: 0.38rem 0.7rem;
 		border-radius: 7px;
 		border: 1px solid var(--border);

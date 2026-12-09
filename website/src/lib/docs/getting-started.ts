@@ -12,7 +12,7 @@ export const gettingStartedDocs: DocPage[] = [
 				id: 'requirements',
 				heading: 'Installation',
 				paragraphs: [
-					'Korent targets **Zig 0.16.0**. You add it to any Zig project using `zig fetch` — there is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
+					'Korent targets **Zig 0.16.0**. You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
 				],
 				code: [
 					{
@@ -111,14 +111,14 @@ curl http://127.0.0.1:8080/`
 					'Because you enabled `.docs = korent.Docs(.{ ... })`, Korent walks your route tree at compile time and serves two endpoints automatically:'
 				],
 				bullets: [
-					'**Interactive Scalar UI** at `http://127.0.0.1:8080/docs` — browse every route, inspect request/response JSON schemas, and click **Test Request** directly in your browser.',
-					'**OpenAPI 3.1 Schema** at `http://127.0.0.1:8080/openapi.json` — machine-readable spec generated directly from your Zig types and extractors.'
+					'**Interactive Scalar UI** at `http://127.0.0.1:8080/docs`: browse every route, inspect request/response JSON schemas, and click **Test Request** directly in your browser.',
+					'**OpenAPI 3.1 Schema** at `http://127.0.0.1:8080/openapi.json`: machine-readable spec generated directly from your Zig types and extractors.'
 				],
 				callouts: [
 					{
 						kind: 'info',
 						title: 'Zero manual annotations',
-						body: 'When you add path parameters, `QueryParams(T)`, `Body(T)`, `AuthUser`, or typed return structs like `!Greeting`, Korent automatically reflects them in `/openapi.json` and `/docs` — no doc-comment macros needed.'
+						body: 'When you add path parameters, `QueryParams(T)`, `Body(T)`, `AuthUser`, or typed return structs like `!Greeting`, Korent automatically reflects them in `/openapi.json` and `/docs`, with no doc-comment macros needed.'
 					}
 				]
 			},
@@ -252,7 +252,7 @@ var app = korent.Korent(.{
 				id: 'lifecycle',
 				heading: 'Lifecycle Hooks & Shared AppState',
 				paragraphs: [
-					'Similar to FastAPI lifespan events, Korent supports ordered lifecycle hooks that receive `*korent.AppState`. Use them to initialize mailers, SDK clients, ML models, or fetch database secrets from a vault before the server opens its port.',
+					'Korent supports ordered lifecycle hooks that receive `*korent.AppState`. Use them to initialize mailers, SDK clients, ML models, or fetch database secrets from a vault before the server opens its port.',
 					'Attach shared pointers with `app.setState(T, ptr)` during startup and read them inside any request handler with `ctx.appState(T)`.'
 				],
 				code: [

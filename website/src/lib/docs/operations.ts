@@ -6,13 +6,13 @@ export const operationsDocs: DocPage[] = [
 		title: 'Testing',
 		group: 'Operations',
 		description:
-			'Test route handlers, middleware, auth guards, and JSON payloads in memory with `korent.TestClient` — fast, deterministic, and without binding a TCP socket.',
+			'Test route handlers, middleware, auth guards, and JSON payloads in memory with `korent.TestClient`, fast and deterministic without binding a TCP socket.',
 		sections: [
 			{
 				id: 'test-client',
 				heading: 'In-Memory `TestClient`',
 				paragraphs: [
-					'Just like FastAPI `TestClient`, `korent.TestClient` dispatches requests directly through your Korent router, extractors, middleware, and validation pipeline in memory. Run your entire test suite in milliseconds via `zig build test`.'
+					'`korent.TestClient` dispatches requests directly through your Korent router, extractors, middleware, and validation pipeline in memory. Run your entire test suite in milliseconds via `zig build test`.'
 				],
 				code: [
 					{

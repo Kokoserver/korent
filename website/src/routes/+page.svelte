@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 
 	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.8.0"';
 	let copied = $state(false);
@@ -105,7 +106,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 				<a href={resolve('/docs/[slug]', { slug: f.slug })} class="feature-card">
 					<h3>{f.title}</h3>
 					<p>{f.desc}</p>
-					<span class="card-link">Read guide &rarr;</span>
+					<span class="card-link">Read guide <Icon name="arrow-right" size={14} /></span>
 				</a>
 			{/each}
 		</div>
@@ -267,6 +268,9 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 	}
 
 	.card-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 		font-size: 0.84rem;
 		font-weight: 600;
 		color: var(--accent);
