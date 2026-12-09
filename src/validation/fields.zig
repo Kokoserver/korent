@@ -1,6 +1,6 @@
 //! Comptime-typed validation fields and recursive struct validator.
 //! Supports strings, emails, URLs, slugs, passwords, phones, ISO dates, choices,
-//! bounded integers/floats, arrays, dynamic JSON objects, optionals, and cross-field rules.
+//! booleans, bounded integers/floats, arrays, dynamic JSON objects, optionals, and cross-field rules.
 
 const std = @import("std");
 
@@ -316,6 +316,53 @@ pub fn ChoiceField(comptime choices: []const []const u8) type {
         }
     };
 }
+
+// ============================================================================
+// Boolean Validator
+// ============================================================================
+
+/// Options for `BoolField`.
+pub const BoolOpts = struct {
+    /// When set, requires the boolean to equal this exact value
+    /// (for example `.must_be = true` for terms-of-service acceptance).
+    must_be: ?bool = null,
+    /// Optional custom error message returned when `must_be` is not satisfied.
+    message: ?[]const u8 = null,
+};
+
+/// Validated boolean field (`bool` in JSON, query params, OpenAPI, and TypeScript).
+/// Example: `accept_terms: korent.validation.BoolField(.{ .must_be = true })`
+pub fn BoolField(comptime opts: BoolOpts) type {
+    return struct {
+        pub const is_validated_field = true;
+        pub const ValueType = bool;
+        pub const required_value: ?bool = opts.must_be;
+        pub const openapi_type: []const u8 = "boolean";
+        pub const openapi_format: ?[]const u8 = null;
+        value: bool,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            if (opts.must_be) |expected| {
+                if (self.value != expected) {
+                    return opts.message orelse (if (expected) "Field must be true" else "Field must be false");
+                }
+            }
+            return null;
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try parseJsonValue(bool, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// Shorthand for an unrestricted validated boolean field (`BoolField(.{})`).
+pub const BooleanField = BoolField(.{});
 
 // ============================================================================
 // Numeric Validators

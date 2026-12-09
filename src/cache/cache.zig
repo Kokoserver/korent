@@ -1,6 +1,17 @@
 //! Unified caching layer (`Cache`) supporting both a thread-safe bounded
 //! in-memory TTL cache (`MemoryCache`) and Redis (`redis.Client`) behind one API.
 //! Includes typed JSON helpers (`getJson`, `setJson`, `getOrSet`).
+//!
+//! Contributor notes:
+//! - **Concurrency**: `MemoryCache` guards its hash map with `std.Io.Mutex`. All values
+//!   returned by `get` are duplicated into `out_allocator` (typically `ctx.arena`) so
+//!   callers never hold references into cache-owned memory after the lock is released.
+//! - **Expiration & Bounding**: Expiry is checked lazily on `get` using monotonic clock
+//!   seconds (`std.Io.Clock.awake`). When `entries.count() >= max_entries`, `setAt` first
+//!   sweeps up to 32 expired entries before evicting a single live entry, keeping memory
+//!   strictly bounded without O(N) full-table scans on every write.
+//! - **In-place updates**: Overwriting an existing key with a value of the same byte length
+//!   copies directly into the existing buffer with zero heap allocations.
 
 const std = @import("std");
 const redis = @import("../jobs/redis.zig");
@@ -54,11 +65,13 @@ pub const MemoryCache = struct {
         return self.getAt(out_allocator, key, now);
     }
 
+    /// Reads `key` using an explicit monotonic timestamp `now_sec` (useful for deterministic tests).
+    /// Lazily removes expired entries and duplicates hits into `out_allocator`.
     pub fn getAt(self: *MemoryCache, out_allocator: std.mem.Allocator, key: []const u8, now_sec: i64) !?[]u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.entries.get(key) orelse return null;
+        const entry = self.entries.getPtr(key) orelse return null;
         if (entry.expires_at > 0 and entry.expires_at <= now_sec) {
             if (self.entries.fetchRemove(key)) |removed| {
                 self.allocator.free(removed.key);
@@ -74,6 +87,7 @@ pub const MemoryCache = struct {
         return self.setAt(key, value, ttl_seconds, now);
     }
 
+    /// Inserts or updates `key` with `value` and TTL in seconds (`0` = no expiry).
     pub fn setAt(self: *MemoryCache, key: []const u8, value: []const u8, ttl_seconds: u64, now_sec: i64) !void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -81,6 +95,12 @@ pub const MemoryCache = struct {
         const expires_at: i64 = if (ttl_seconds == 0) 0 else now_sec + @as(i64, @intCast(ttl_seconds));
 
         if (self.entries.getPtr(key)) |existing| {
+            // Fast path: reuse existing allocation in-place when lengths match.
+            if (existing.value.len == value.len) {
+                @memcpy(existing.value, value);
+                existing.expires_at = expires_at;
+                return;
+            }
             const new_val = try self.allocator.dupe(u8, value);
             self.allocator.free(existing.value);
             existing.* = .{ .value = new_val, .expires_at = expires_at };

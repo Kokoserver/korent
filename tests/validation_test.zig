@@ -144,3 +144,49 @@ test "Embedded struct objects and dynamic ObjectField validation" {
     try v.validateStruct(alloc, good, "", &ok_errs);
     try std.testing.expectEqual(@as(usize, 0), ok_errs.items.len);
 }
+
+test "BoolField and BooleanField validate required values and JSON round-trip" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const SignupForm = struct {
+        newsletter: v.BooleanField,
+        accept_terms: v.BoolField(.{ .must_be = true }),
+        is_bot: v.BoolField(.{ .must_be = false, .message = "Bots are not allowed" }),
+    };
+
+    // JSON parse + validation failure case
+    const bad_json =
+        \\{"newsletter":false,"accept_terms":false,"is_bot":true}
+    ;
+    const parsed_bad = try std.json.parseFromSliceLeaky(SignupForm, alloc, bad_json, .{});
+    var errs: std.ArrayList(v.FieldError) = .empty;
+    try v.validateStruct(alloc, parsed_bad, "", &errs);
+    try std.testing.expectEqual(@as(usize, 2), errs.items.len);
+    try std.testing.expectEqualStrings("accept_terms", errs.items[0].field);
+    try std.testing.expectEqualStrings("Field must be true", errs.items[0].message);
+    try std.testing.expectEqualStrings("is_bot", errs.items[1].field);
+    try std.testing.expectEqualStrings("Bots are not allowed", errs.items[1].message);
+
+    // JSON parse + validation success + stringify round-trip
+    const good_json =
+        \\{"newsletter":false,"accept_terms":true,"is_bot":false}
+    ;
+    const parsed_good = try std.json.parseFromSliceLeaky(SignupForm, alloc, good_json, .{});
+    var ok_errs: std.ArrayList(v.FieldError) = .empty;
+    try v.validateStruct(alloc, parsed_good, "", &ok_errs);
+    try std.testing.expectEqual(@as(usize, 0), ok_errs.items.len);
+
+    const encoded = try std.json.Stringify.valueAlloc(alloc, parsed_good, .{});
+    try std.testing.expectEqualStrings(good_json, encoded);
+
+    // Non-boolean JSON value should fail JSON parsing
+    const invalid_type_json =
+        \\{"newsletter":"yes","accept_terms":true,"is_bot":false}
+    ;
+    try std.testing.expectError(
+        error.UnexpectedToken,
+        std.json.parseFromSliceLeaky(SignupForm, alloc, invalid_type_json, .{}),
+    );
+}
