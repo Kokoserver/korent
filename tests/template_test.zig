@@ -554,3 +554,54 @@ test "Kora supports directory-only config, multi-dir fallback, default globals, 
     defer alloc.free(overridden);
     try std.testing.expectEqualStrings("[Custom:2026]=$5.00", overridden);
 }
+
+test "template Value.fromPublic strips hidden fields recursively in nested structs and slices" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const SecretKey = struct {
+        pub const hidden = &.{"secret"};
+        label: []const u8,
+        secret: []const u8,
+    };
+    const Account = struct {
+        name: []const u8,
+        primary: SecretKey,
+        backup: ?SecretKey,
+        keys: []const SecretKey,
+    };
+
+    const acct = Account{
+        .name = "Ada",
+        .primary = .{ .label = "main", .secret = "TOP_SECRET_1" },
+        .backup = .{ .label = "secondary", .secret = "TOP_SECRET_2" },
+        .keys = &.{.{ .label = "ci", .secret = "TOP_SECRET_3" }},
+    };
+
+    const val = try tmpl.Value.fromPublic(alloc, acct);
+    const primary_obj = val.getField("primary").?;
+    try std.testing.expectEqualStrings("main", primary_obj.getField("label").?.string);
+    try std.testing.expect(primary_obj.getField("secret") == null);
+
+    const backup_obj = val.getField("backup").?;
+    try std.testing.expect(backup_obj.getField("secret") == null);
+
+    const keys_list = val.getField("keys").?.list;
+    try std.testing.expect(keys_list[0].getField("secret") == null);
+}
+
+test "Kora components preserve slot content across nested slot forwarding" {
+    const alloc = std.testing.allocator;
+
+    var engine = tmpl.Engine.init(alloc);
+    defer engine.deinit();
+
+    try engine.addTemplate("components/Inner.kora", "[<slot></slot>]");
+    try engine.addTemplate("components/Outer.kora", "<Inner><slot></slot></Inner>");
+    try engine.addTemplate("page.html", "<Outer>{greeting}</Outer>");
+
+    const out = try engine.render("page.html", .{ .greeting = "hello" });
+    defer alloc.free(out);
+    try std.testing.expectEqualStrings("[hello]", out);
+}

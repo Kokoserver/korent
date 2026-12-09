@@ -121,3 +121,17 @@ test "livekit.verifyWebhookAt validates signature, sha256 body hash, and parses 
     // Expired token must fail with Expired
     try std.testing.expectError(error.Expired, korent.livekit.verifyWebhookAt(alloc, cfg, auth_hdr, raw_body, 1_700_000_999));
 }
+
+test "Hub.join deduplicates duplicate conn joins for the same room" {
+    const allocator = std.testing.allocator;
+    var hub = korent.WsHub.init(std.testing.io, allocator);
+    defer hub.deinit();
+
+    var dummy: korent.WsConn = undefined;
+    try hub.join("chat", &dummy);
+    try hub.join("chat", &dummy);
+    try std.testing.expectEqual(@as(usize, 1), hub.roomCount("chat"));
+
+    hub.leave("chat", &dummy);
+    try std.testing.expectEqual(@as(usize, 0), hub.roomCount("chat"));
+}

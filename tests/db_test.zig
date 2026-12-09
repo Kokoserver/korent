@@ -878,3 +878,49 @@ test "migrate.runUp pins a single session connection for pg_advisory_lock and un
     try std.testing.expectEqual(@as(usize, 1), st.released);
     try std.testing.expect(st.unlocked_before_release);
 }
+
+test "Query.addFilter returns TooManyQueryFilters when more than 16 filters are chained" {
+    const DummyDb = struct {
+        fn exec(_: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {
+            return 0;
+        }
+        fn queryOne(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return null;
+        }
+        fn queryAll(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(_: *anyopaque) anyerror!korent.Db {
+            unreachable;
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+        const vt = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+    };
+    const Item = struct {
+        pub const table_name = "items";
+        id: i64,
+    };
+
+    var dummy: u8 = 0;
+    const db = korent.Db{ .ptr = &dummy, .vtable = &DummyDb.vt, .dialect = .postgres };
+    var q = korent.Query(Item).init(db, std.testing.allocator);
+    for (0..16) |i| {
+        q = q.whereEq(.id, @as(i64, @intCast(i)));
+    }
+    const ok_rows = try q.all();
+    defer std.testing.allocator.free(ok_rows);
+    try std.testing.expectEqual(@as(usize, 0), ok_rows.len);
+
+    const overflow_q = q.whereEq(.id, @as(i64, 999));
+    try std.testing.expectError(error.TooManyQueryFilters, overflow_q.all());
+}
