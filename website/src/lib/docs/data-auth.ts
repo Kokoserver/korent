@@ -6,18 +6,19 @@ export const dataAuthDocs: DocPage[] = [
 		title: 'Models, ORM & Migrations',
 		group: 'Data & Authentication',
 		description:
-			'Define PostgreSQL tables as Zig structs, run auto-migrations or Blueprint migrations, hide sensitive columns, batch-load relations without N+1 queries, and execute atomic transactions.',
+			'Define tables as Zig structs with comptime DDL, primary key defaults, hidden columns, projections, relations, fluent `Query(T)` filters, pagination, bulk writes, Blueprint migrations, and transactions.',
 		sections: [
 			{
-				id: 'models-and-migrations',
-				heading: 'Define Models & Auto-Migrations',
+				id: 'models-and-fields',
+				heading: 'Defining Models & Field Types',
 				paragraphs: [
-					'A Korent model is a standard Zig struct with a `pub const table_name` and field types from `korent.models`. Register your models with `korent.autoMigration` and apply them via `zig build run -- migrate`.'
+					'A Korent model is a plain Zig struct with `pub const table_name` and field types from `korent.models`. At compile time, Korent generates `CREATE TABLE IF NOT EXISTS` DDL, validates field constraints, maps JSON serialization, and strips `pub const hidden` columns from default reads.',
+					'Primary keys on `UuidField`, `IntField`, `CharField`, and `TextField` all accept `.default`, so PostgreSQL can generate keys automatically (such as `gen_random_uuid()` or `nextval(...)`) and `Model(T).create` lets you omit the primary key.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Define User and Post models with auto-migration',
+						title: 'Define User and Post models with primary key defaults and relations',
 						code: `const korent = @import("korent");
 const m = korent.models;
 
@@ -25,70 +26,197 @@ pub const User = struct {
     pub const table_name = "users";
     pub const hidden = &.{"password_hash"};
 
-    id: m.UuidField(.{ .primary_key = true }),
-    username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
+    id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+    username: m.CharField(.{ .min_len = 3, .max_len = 30, .not_blank = true, .unique = true }),
     email: m.EmailField(.{ .unique = true }),
     password_hash: m.TextField(.{}),
     role: m.CharField(.{ .max_len = 24, .default = "member" }),
+    bio: ?[]const u8 = null,
     created_at: m.TimestampField(.{ .auto_now_add = true }),
 };
 
 pub const Post = struct {
     pub const table_name = "posts";
 
-    id: m.UuidField(.{ .primary_key = true }),
-    author_id: m.ForeignKey(User, .{ .on_delete = .cascade }),
+    id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+    author_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
     title: m.CharField(.{ .max_len = 200 }),
     body: m.TextField(.{}),
+    views: m.IntField(.{ .min = 0, .default = 0 }),
     published: m.BoolField(.{ .default = false }),
     created_at: m.TimestampField(.{ .auto_now_add = true }),
-};
-
-// Register in Config:
-.migrations = korent.Migrations(.{
-    korent.autoMigration("0001_initial", &.{ User, Post }),
-}),`
+};`
 					}
 				],
+				table: {
+					headers: ['Field Type', 'SQL Type', 'Supported Options'],
+					rows: [
+						['`m.UuidField(opts)`', '`UUID`', '`.primary_key`, `.unique`, `.index`, `.default` (SQL expr, e.g. `"gen_random_uuid()"`)'],
+						['`m.CharField(opts)`', '`VARCHAR(max_len)`', '`.min_len`, `.max_len`, `.not_blank`, `.alphanumeric`, `.prefix`, `.suffix`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.EmailField(opts)`', '`VARCHAR(255)`', '`.unique`, `.index` (validates email format and emits OpenAPI `format: email`)'],
+						['`m.TextField(opts)`', '`TEXT`', '`.primary_key`, `.default`, `.index`'],
+						['`m.BoolField(opts)`', '`BOOLEAN`', '`.default` (`bool`), `.index`'],
+						['`m.IntField(opts)`', '`SMALLINT` / `INTEGER` / `BIGINT`', '`.min`, `.max`, `.type` (e.g. `u6`, `i16`, `i32`, `i64`), `.primary_key`, `.unique`, `.index`, `.default` (int or SQL expr)'],
+						['`m.TimestampField(opts)`', '`TIMESTAMPTZ`', '`.auto_now_add` (`DEFAULT NOW()`), `.index`'],
+						['`m.ForeignKey(Parent, opts)`', '`UUID` + `FOREIGN KEY`', '`.ref_column` (default `"id"`), `.on_delete` (`.cascade`, `.set_null`, `.restrict`), `.index`'],
+						['Plain Zig types & `?T`', 'Auto-inferred', '`?T` creates a nullable column; Zig defaults (`priority: i32 = 1`) are bound automatically in `create()`']
+					]
+				},
 				callouts: [
 					{
 						kind: 'info',
 						title: 'Automatic `hidden` column stripping',
-						body: 'Columns listed in `pub const hidden = &.{"password_hash"}` are automatically omitted whenever a `User` is serialized to JSON or injected into Kora templates, preventing accidental credential leaks.'
+						body: 'Columns listed in `pub const hidden = &.{"password_hash"}` are excluded from the SQL `SELECT` and output struct by default in `Model(T)` and `Query(T)`, preventing accidental credential leaks.'
 					}
 				]
 			},
 			{
-				id: 'crud-and-relations',
-				heading: 'CRUD, Hidden Columns & N+1-Free Relations',
+				id: 'crud-and-projections',
+				heading: 'CRUD, Upserts, Hidden Columns & Projections',
 				paragraphs: [
-					'Use `korent.Model(T)` for typed CRUD operations. In `Model(T).create(ctx.db, .{ ... })`, you can omit nullable (`?T`), Zig-defaulted, `.default = ...`, and `auto_now_add = true` fields.',
-					'When you need to read a hidden column internally (such as verifying `password_hash` during login), call `.withHidden()`. To load foreign-key relations in a single batched query without N+1 round-trips, use `.includeAll()`.'
+					'`korent.Model(T)` generates parameterized SQL at compile time. In `Model(T).create(ctx.db, .{ ... })`, you may omit nullable (`?T`), Zig-defaulted, DB-defaulted (`.default = ...`, including primary keys with `.default`), and `auto_now_add = true` fields.',
+					'Use comptime projections (`select`, `excludeFields`, `includeAll`, `korent.Omit`, `korent.Pick`) to read only the columns you need. Trying to `.select(...)` a hidden column fails at compile time unless you explicitly opt in with `.includeAll()`.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Create, fetch, login with hidden column, and batch-load relations',
-						code: `// 1. Create a record (role & created_at use defaults automatically)
+						title: 'Create, find, update, delete, upsert, and projections',
+						code: `// 1. Create a record (id, role, bio, and created_at all use DB defaults / null)
 const user = try korent.Model(User).create(ctx.db, .{
-    .id = korent.Uuid.v4(),
     .username = "ada",
     .email = "ada@example.com",
     .password_hash = hash,
 });
 
-// 2. Fetch by ID
-const found = try korent.Model(User).findById(ctx.db, user.id);
+// 2. Fetch by primary key or any comptime-checked column (hidden columns omitted)
+const by_id = try korent.Model(User).findById(ctx.db, user.id);
+const by_email = try korent.Model(User).findBy(ctx.db, .email, "ada@example.com");
+const all_users = try korent.Model(User).all(ctx.db);
+const total_users = try korent.Model(User).count(ctx.db);
 
-// 3. Read hidden password_hash during login
+// 3. Opt in to hidden fields (e.g. verify password_hash during login)
 const auth_user = try korent.Model(User)
-    .withHidden()
-    .findBy(ctx.db, "email", "ada@example.com");
-
-// 4. Batch-load relations in ONE query (no N+1!)
-const posts = try korent.Model(Post)
     .includeAll()
-    .findAll(ctx.db);`
+    .findBy(ctx.db, .email, "ada@example.com");
+
+// 4. Comptime column projections (only selects listed columns in SQL)
+const summaries = try korent.Model(User)
+    .select(&.{ .id, .username })
+    .all(ctx.db);
+const without_bio = try korent.Model(User)
+    .excludeFields(&.{ .bio })
+    .findById(ctx.db, user.id);
+
+// 5. Partial update by ID (patch struct fields are comptime-checked)
+const updated = try korent.Model(User).update(ctx.db, user.id, .{
+    .bio = "Systems programmer",
+});
+
+// 6. Upsert on conflict columns (ON CONFLICT (email) DO UPDATE SET ...)
+const upserted = try korent.Model(User).upsert(ctx.db, full_user, &.{ .email });
+
+// 7. Delete by ID (returns true if a row was deleted)
+const deleted = try korent.Model(User).deleteById(ctx.db, user.id);`
+					}
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'Using `Model(T)` outside HTTP handlers',
+						body: 'Every read and write method has a `*WithAllocator` counterpart (for example `createWithAllocator(db, allocator, item)`, `findByIdWithAllocator(db, allocator, id)`) for background workers, CLI commands, and startup hooks.'
+					}
+				]
+			},
+			{
+				id: 'relations',
+				heading: 'Relationships & N+1-Free Batch Loading',
+				paragraphs: [
+					'You can load related rows directly on `Model(T)` with `hasMany`, `hasManyPaginated`, `hasOne`, and `belongsTo`, or register your models in `korent.ModelRegistry(.{ User, Post })` to infer relation directions and field names automatically from `ForeignKey` declarations.',
+					'`Registry.Model(Parent).loadMany(Related, ctx.db, parents)` batch-loads relations for an entire slice of parent records in a **single** `WHERE ... IN (...)` query, eliminating N+1 queries.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Direct relation helpers and N+1-free ModelRegistry batch loading',
+						code: `// Option A: Direct relation helpers on Model(T)
+const user_posts = try korent.Model(User).hasMany(ctx.db, Post, .author_id, user.id);
+const recent_posts = try korent.Model(User).hasManyPaginated(
+    ctx.db,
+    Post,
+    .author_id,
+    user.id,
+    .{ .limit = 10, .offset = 0 },
+);
+const author = try korent.Model(Post).belongsTo(ctx.db, User, post.author_id);
+
+// Option B: Compile-time ModelRegistry (infers relation field names automatically)
+const Registry = korent.ModelRegistry(.{ User, Post });
+
+// Single parent with nested .posts slice (paginated)
+const user_with_posts = try Registry.Model(User).loadWithOptions(
+    Post,
+    ctx.db,
+    user,
+    .{ .limit = 20, .offset = 0 },
+);
+
+// Batch-load .author on a slice of posts in ONE query (no N+1)
+const posts = try korent.Model(Post).all(ctx.db);
+const posts_with_authors = try Registry.Model(Post).loadMany(User, ctx.db, posts);`
+					}
+				]
+			},
+			{
+				id: 'query-builder',
+				heading: 'Fluent `Query(T)` Builder, Pagination & Bulk Writes',
+				paragraphs: [
+					'Initialize a query from `ctx.db` with `try korent.Query(T).fromDatabase(ctx.db)` (or `Query(T).init(db, allocator)`). Chain comptime-checked `.where*()` filters, `.orderBy()`, `.limit()`, and `.offset()`, or pass parameterized `WHERE` clauses to `.fetch()`, `.paginate()`, `.count()`, `.updateWhere()`, and `.deleteWhere()`.'
+				],
+				table: {
+					headers: ['Query Method', 'SQL / Behavior'],
+					rows: [
+						['`.whereEq(.col, val)` / `.whereNe`', '`WHERE col = $N` / `!= $N` (chained with `AND`, up to 16 filters)'],
+						['`.whereGt` / `.whereGte` / `.whereLt` / `.whereLte`', '`>`, `>=`, `<`, `<=` comparisons'],
+						['`.whereLike(.col, "%pat%")`', '`WHERE col LIKE $N`'],
+						['`.orderBy(.col, .asc | .desc)`', '`ORDER BY col ASC|DESC`'],
+						['`.limit(n)` / `.offset(n)`', '`LIMIT n` / `OFFSET n`'],
+						['`.all()` / `.first()` / `.countFiltered()`', 'Executes chained `.where*()` filters'],
+						['`.fetch(where_sql, args)` / `.count(where_sql, args)`', 'Executes custom parameterized `WHERE` clause'],
+						['`.paginate(where_sql, args, page, per_page)`', 'Returns `korent.Page(OutT)` (`items`, `total`, `page`, `per_page`, `total_pages`)'],
+						['`.updateWhere(patch, where_sql, args)`', 'Bulk `UPDATE ... SET ... WHERE ...` with automatic `$N` placeholder shifting'],
+						['`.deleteWhere(where_sql, args)`', 'Bulk `DELETE FROM ... WHERE ...` returning affected row count']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Typed filters, pagination, and bulk updateWhere / deleteWhere',
+						code: `// 1. Chained comptime-checked filters
+const q = try korent.Query(Post).fromDatabase(ctx.db);
+const top_posts = try q
+    .whereEq(.published, true)
+    .whereGte(.views, 100)
+    .whereLike(.title, "%Zig%")
+    .orderBy(.created_at, .desc)
+    .limit(10)
+    .all();
+
+const first_draft = try q.whereEq(.published, false).first();
+const published_count = try q.whereEq(.published, true).countFiltered();
+
+// 2. Paginated query (1-indexed page)
+const page = try q
+    .orderBy(.created_at, .desc)
+    .paginate("published = $1", .{true}, 1, 20);
+// page.items, page.total, page.page, page.per_page, page.total_pages
+
+// 3. Bulk updateWhere (placeholders in WHERE shift automatically) and deleteWhere
+const published_rows = try q.updateWhere(
+    .{ .published = true },
+    "author_id = $1 AND published = $2",
+    .{ user.id, false },
+);
+const removed_rows = try q.deleteWhere("published = $1", .{false});`
 					}
 				]
 			},
@@ -96,7 +224,7 @@ const posts = try korent.Model(Post)
 				id: 'indexes',
 				heading: 'Composite, Partial & Functional Indexes',
 				paragraphs: [
-					'Add `.index = true` on individual fields, or declare `pub const indexes` on your model struct for composite, unique, partial (`WHERE`), or functional PostgreSQL indexes.'
+					'Add `.index = true` on individual fields, or declare `pub const indexes` on your model struct for composite, unique, partial (`WHERE`), or functional/expression indexes. All column names are checked at compile time.'
 				],
 				code: [
 					{
@@ -111,49 +239,74 @@ const posts = try korent.Model(Post)
             .where = "deleted_at IS NULL",
         },
         .{
-            .expressions = &.{"lower(title)"},
+            .name = "idx_workspace_docs_lower_title",
+            .expressions = &.{ "tenant_id", "LOWER(title)" },
         },
     };
 
-    id: m.UuidField(.{ .primary_key = true }),
+    id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
     tenant_id: m.UuidField(.{ .index = true }),
     slug: m.CharField(.{ .max_len = 120 }),
     title: m.CharField(.{ .max_len = 200 }),
-    priority: m.SmallIntField(.{ .default = 0 }),
+    priority: m.IntField(.{ .type = i16, .default = 0 }),
     deleted_at: ?m.TimestampField(.{}) = null,
 };`
+					}
+				],
+				callouts: [
+					{
+						kind: 'warning',
+						title: 'Explicit `.name` required for expression-only indexes',
+						body: 'Indexes with `.columns` auto-generate a name (`idx_<table>_<cols>` or `uq_<table>_<cols>`). Functional indexes with only `.expressions` require an explicit `.name` field.'
 					}
 				]
 			},
 			{
-				id: 'pagination-bulk-tx',
-				heading: 'Pagination, Upserts, Bulk Writes & Transactions',
+				id: 'migrations-and-transactions',
+				heading: 'Migrations (`autoMigration` & `Blueprint`) & Transactions',
 				paragraphs: [
-					'`korent.Query(T)` provides fluent filtering, sorting, offset pagination (`korent.Page(T)`), and bulk `count`, `updateWhere`, and `deleteWhere`. Wrap multi-statement writes in `korent.transaction` for automatic commit/rollback.'
+					'Korent tracks applied migrations in `_korent_migrations` inside a transaction and acquires a PostgreSQL advisory lock so concurrent deploys never race. Use `korent.autoMigration(version, name, .{ ModelA, ModelB })` to sync models automatically, or write manual `korent.Migration` callbacks using `Schema` and `Blueprint` for incremental `ALTER TABLE` changes.',
+					'Wrap multi-statement writes in `korent.transaction(db, state, callback)` for automatic commit on success and automatic rollback on any error.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Paginated queries, bulk operations, upserts, and transactions',
-						code: `// Paginated query
-const page = try korent.Query(Post)
-    .where("published", true)
-    .orderBy("created_at", .desc)
-    .paginate(ctx.db, 1, 20);
+						title: 'Auto-migrations, imperative Blueprint migrations, and atomic transactions',
+						code: `fn addArchivedColumn(s: *korent.Schema) !void {
+    try s.alter("posts", struct {
+        fn build(bp: *korent.Blueprint) !void {
+            _ = (try bp.boolean("archived")).default("false");
+        }
+    }.build);
+    try s.createIndex("posts", "idx_posts_archived", &.{"archived"}, false);
+}
 
-// Bulk count, update, delete
-const draft_count = try korent.Query(Post).where("published", false).count(ctx.db);
-_ = try korent.Query(Post).where("author_id", user_id).updateWhere(ctx.db, .{ .published = true });
-_ = try korent.Query(Post).where("published", false).deleteWhere(ctx.db);
+fn dropArchivedColumn(s: *korent.Schema) !void {
+    try s.dropIndex("idx_posts_archived");
+    try s.dropColumn("posts", "archived");
+}
 
-// Upsert on conflict columns
-_ = try korent.Model(User).upsert(ctx.db, new_user, &.{"email"});
+// Register in Config:
+.migrations = korent.Migrations(.{
+    korent.autoMigration(1, "initial_schema", .{ User, Post }),
+    korent.Migration{
+        .version = 2,
+        .name = "add_posts_archived",
+        .up = addArchivedColumn,
+        .down = dropArchivedColumn,
+    },
+}),
 
-// Atomic transaction
-try korent.transaction(ctx.db, struct {
-    pub fn run(tx: korent.RequestDatabase) !void {
-        _ = try korent.Model(User).create(tx, ...);
-        _ = try korent.Model(Post).create(tx, ...);
+// Atomic transaction:
+const TxPayload = struct { email: []const u8, title: []const u8 };
+try korent.transaction(ctx.db.?.database, TxPayload{
+    .email = "ada@example.com",
+    .title = "Hello",
+}, struct {
+    fn run(tx: korent.Db, data: TxPayload) !void {
+        _ = try korent.Model(User).createWithAllocator(tx, allocator, .{ ... });
+        _ = try korent.Model(Post).createWithAllocator(tx, allocator, .{ ... });
+        _ = data;
     }
 }.run);`
 					}
