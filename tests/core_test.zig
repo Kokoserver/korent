@@ -619,3 +619,528 @@ test "korent.http.Client performs real loopback POST JSON request with Bearer au
     try std.testing.expect(parsed.value.ok);
     try std.testing.expectEqualStrings("r_1", parsed.value.ref);
 }
+
+test "Context.redirect helpers set Location header and expected 3xx status codes" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var eng = korent.Kora.init(allocator);
+    defer eng.deinit();
+    try eng.addRoute("users.show", "/users/:id");
+
+    // 1. Default 302 redirect
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var ctx = korent.Context{ .req = ht.req, .res = ht.res, .arena = ht.arena, .io = io };
+        ctx.redirect("/login");
+        try std.testing.expectEqual(@as(u16, 302), ht.res.status);
+        try std.testing.expectEqualStrings("/login", ht.res.headers.get("Location").?);
+        try std.testing.expectEqualStrings("", ht.res.body);
+    }
+
+    // 2. Explicit status (307), permanent (301), and See Other (303)
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var ctx = korent.Context{ .req = ht.req, .res = ht.res, .arena = ht.arena, .io = io };
+        ctx.redirectStatus(307, "/v2/items");
+        try std.testing.expectEqual(@as(u16, 307), ht.res.status);
+        try std.testing.expectEqualStrings("/v2/items", ht.res.headers.get("Location").?);
+    }
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var ctx = korent.Context{ .req = ht.req, .res = ht.res, .arena = ht.arena, .io = io };
+        ctx.redirectPermanent("https://korent.dev");
+        try std.testing.expectEqual(@as(u16, 301), ht.res.status);
+        try std.testing.expectEqualStrings("https://korent.dev", ht.res.headers.get("Location").?);
+    }
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var ctx = korent.Context{ .req = ht.req, .res = ht.res, .arena = ht.arena, .io = io };
+        ctx.redirectSeeOther("/dashboard");
+        try std.testing.expectEqual(@as(u16, 303), ht.res.status);
+        try std.testing.expectEqualStrings("/dashboard", ht.res.headers.get("Location").?);
+    }
+
+    // 3. Named-route redirect via redirectTo
+    {
+        var ht = httpz.testing.init(.{});
+        defer ht.deinit();
+        var ctx = korent.Context{
+            .req = ht.req,
+            .res = ht.res,
+            .arena = ht.arena,
+            .io = io,
+            .templates = &eng,
+        };
+        try ctx.redirectTo("users.show", .{ .id = 42, .tab = "profile" });
+        try std.testing.expectEqual(@as(u16, 302), ht.res.status);
+        try std.testing.expectEqualStrings("/users/42?tab=profile", ht.res.headers.get("Location").?);
+    }
+}
+
+test "Form(T) extractor decodes URL-encoded bodies and runs validation" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const LoginForm = struct {
+        email: korent.validation.EmailField,
+        note: korent.validation.StringField(.{ .min_len = 2 }),
+        remember: korent.validation.BooleanField = .{ .value = false },
+    };
+
+    const H = struct {
+        fn submit(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
+            try ctx.ok(.{
+                .email = form.data.email.value,
+                .note = form.data.note.value,
+                .remember = form.data.remember.value,
+            });
+        }
+    };
+
+    const route = korent.Post("/login", H.submit);
+    var client = korent.TestClient.init(allocator, .{ .io = io });
+
+    // Valid URL-encoded form with '+' and '%40' percent-encoding
+    const ok_res = try client.call(route, .{
+        .body = "email=ada%40korent.dev&note=hello+zig%21&remember=true",
+    });
+    defer allocator.free(ok_res.body);
+    try std.testing.expectEqual(@as(u16, 200), ok_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "\"email\":\"ada@korent.dev\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "\"note\":\"hello zig!\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "\"remember\":true") != null);
+
+    // Validation failure returns 422
+    const invalid_res = try client.call(route, .{
+        .body = "email=not-an-email&note=ok",
+    });
+    defer allocator.free(invalid_res.body);
+    try std.testing.expectEqual(@as(u16, 422), invalid_res.status);
+
+    // Missing required field returns 400
+    const missing_res = try client.call(route, .{
+        .body = "email=ada%40korent.dev",
+    });
+    defer allocator.free(missing_res.body);
+    try std.testing.expectEqual(@as(u16, 400), missing_res.status);
+}
+
+test "TestClient.request matches Include routes, params, headers, custom 404/500, and Metrics" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const H = struct {
+        fn showUser(ctx: *korent.Context, id: u64) !void {
+            try ctx.ok(.{ .id = id });
+        }
+        fn goHome(ctx: *korent.Context) !void {
+            ctx.redirect("/home");
+        }
+        fn boom(_: *korent.Context) !void {
+            return error.Exploded;
+        }
+        fn custom404(ctx: *korent.Context) !void {
+            ctx.htmlStatus(404, "<h1>Custom 404</h1>");
+        }
+        fn custom500(ctx: *korent.Context, _: anyerror) void {
+            ctx.htmlStatus(500, "<h1>Custom 500</h1>");
+        }
+    };
+
+    const api_routes = comptime korent.Routes(.{
+        korent.Get("/users/:id", H.showUser),
+        korent.Get("/go", H.goHome),
+        korent.Get("/boom", H.boom),
+    });
+    const routes = comptime korent.Routes(.{
+        korent.Include("/api/v1", api_routes),
+    });
+
+    var metrics = korent.Metrics{};
+    var client = korent.TestClient.init(allocator, .{
+        .io = io,
+        .not_found_handler = H.custom404,
+        .error_handler = H.custom500,
+        .metrics = &metrics,
+    });
+
+    const r1 = try client.request(routes, .GET, "/api/v1/users/99", .{});
+    defer r1.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 200), r1.status);
+    try std.testing.expectEqualStrings("{\"id\":99}", r1.body);
+    try std.testing.expect(r1.header("X-Request-ID") != null);
+
+    const r2 = try client.request(routes, .GET, "/api/v1/go", .{});
+    defer r2.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 302), r2.status);
+    try std.testing.expectEqualStrings("/home", r2.header("Location").?);
+
+    const r404 = try client.request(routes, .GET, "/does-not-exist", .{});
+    defer r404.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 404), r404.status);
+    try std.testing.expectEqualStrings("<h1>Custom 404</h1>", r404.body);
+
+    const r500 = try client.request(routes, .GET, "/api/v1/boom", .{});
+    defer r500.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 500), r500.status);
+    try std.testing.expectEqualStrings("<h1>Custom 500</h1>", r500.body);
+
+    const prom = try metrics.formatPrometheus(allocator);
+    defer allocator.free(prom);
+    try std.testing.expect(std.mem.indexOf(u8, prom, "korent_http_requests_total 3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prom, "korent_http_responses_total{class=\"2xx\"} 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prom, "korent_http_responses_total{class=\"3xx\"} 1") != null);
+}
+
+test "MemoryRateLimiter enforces fixed-window limits and trust_proxy X-Forwarded-For" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var limiter = korent.MemoryRateLimiter.init(io, allocator, 64);
+    defer limiter.deinit();
+
+    // Deterministic window reset test
+    try std.testing.expectEqual(@as(u64, 1), try limiter.hitAt("rl:1.2.3.4", 60, 1000));
+    try std.testing.expectEqual(@as(u64, 2), try limiter.hitAt("rl:1.2.3.4", 60, 1030));
+    try std.testing.expectEqual(@as(u64, 1), try limiter.hitAt("rl:1.2.3.4", 60, 1060));
+
+    // Integration with Handler + trust_proxy
+    const H = struct {
+        fn ping(ctx: *korent.Context) !void {
+            try ctx.ok(.{ .ok = true });
+        }
+    };
+    const route = korent.Get("/ping", H.ping);
+    var client = korent.TestClient.init(allocator, .{
+        .io = io,
+        .rate_limit = .{ .max_requests = 2, .window_seconds = 60, .trust_proxy = true },
+        .rate_limiter = &limiter,
+    });
+
+    const a1 = try client.call(route, .{ .headers = &.{.{ "x-forwarded-for", "203.0.113.10, 10.0.0.1" }} });
+    defer allocator.free(a1.body);
+    try std.testing.expectEqual(@as(u16, 200), a1.status);
+
+    const a2 = try client.call(route, .{ .headers = &.{.{ "x-forwarded-for", "203.0.113.10" }} });
+    defer allocator.free(a2.body);
+    try std.testing.expectEqual(@as(u16, 200), a2.status);
+
+    const a3 = try client.call(route, .{ .headers = &.{.{ "x-forwarded-for", "203.0.113.10" }} });
+    defer allocator.free(a3.body);
+    try std.testing.expectEqual(@as(u16, 429), a3.status);
+
+    // Different client IP via X-Forwarded-For gets its own bucket
+    const b1 = try client.call(route, .{ .headers = &.{.{ "x-forwarded-for", "203.0.113.99" }} });
+    defer allocator.free(b1.body);
+    try std.testing.expectEqual(@as(u16, 200), b1.status);
+}
+
+test "Context.sendFile and download serve files and sanitize Content-Disposition" {
+    const io = std.testing.io;
+
+    const test_dir = ".zig-cache/korent_download_test";
+    const file_path = test_dir ++ "/report.txt";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = "hello report" });
+    defer std.Io.Dir.cwd().deleteFile(io, file_path) catch {};
+
+    var ht = httpz.testing.init(.{});
+    defer ht.deinit();
+    var ctx = korent.Context{ .req = ht.req, .res = ht.res, .arena = ht.arena, .io = io };
+
+    try ctx.download(file_path, "q1\"\r\n/report.txt");
+    try std.testing.expectEqual(@as(u16, 200), ht.res.status);
+    try std.testing.expectEqualStrings("hello report", ht.res.body);
+    try std.testing.expectEqualStrings("attachment; filename=\"q1report.txt\"", ht.res.headers.get("Content-Disposition").?);
+}
+
+test "Query(T) typed whereEq/whereGt filters build parameterized SQL" {
+    const allocator = std.testing.allocator;
+    const User = struct {
+        pub const table_name = "users";
+        pub const hidden = .{"password_hash"};
+        id: i64,
+        email: []const u8,
+        age: i32,
+        password_hash: []const u8,
+    };
+
+    const Q = korent.Query(User);
+    const q = (Q{ .allocator = allocator })
+        .whereEq(.email, "ada@korent.dev")
+        .whereGt(.age, 18)
+        .orderBy(.id, .desc)
+        .limit(10);
+
+    const sql = try q.buildFilteredSql();
+    defer allocator.free(sql);
+    try std.testing.expectEqualStrings(
+        "SELECT id, email, age FROM users WHERE email = $1 AND age > $2 ORDER BY id DESC LIMIT 10",
+        sql,
+    );
+}
+
+test "Laravel-style error negotiation renders HTML debug/prod/Kora pages for browsers and JSON for APIs" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const H = struct {
+        fn secret(ctx: *korent.Context) !void {
+            return ctx.abort(403, "Admins only");
+        }
+        fn explode(_: *korent.Context) !void {
+            return error.DatabaseDown;
+        }
+    };
+
+    const routes = comptime korent.Routes(.{
+        korent.Get("/secret", H.secret),
+        korent.Get("/explode", H.explode),
+    });
+
+    // 1. Browser in debug mode gets Ignition-style HTML with redacted Authorization
+    var debug_client = korent.TestClient.init(allocator, .{ .io = io, .debug = true });
+    const dbg_res = try debug_client.request(routes, .GET, "/explode", .{
+        .headers = &.{
+            .{ "accept", "text/html" },
+            .{ "authorization", "Bearer super-secret-token" },
+        },
+    });
+    defer dbg_res.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 500), dbg_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, dbg_res.body, "DatabaseDown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, dbg_res.body, "[REDACTED]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, dbg_res.body, "super-secret-token") == null);
+
+    // 2. API client gets JSON from ctx.abort(403, ...)
+    const api_res = try debug_client.request(routes, .GET, "/secret", .{
+        .headers = &.{.{ "accept", "application/json" }},
+    });
+    defer api_res.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 403), api_res.status);
+    try std.testing.expectEqualStrings("{\"detail\":\"Admins only\"}", api_res.body);
+
+    // 3. Browser with custom Kora `errors/404.kora.html` template renders it automatically
+    var eng = korent.Kora.init(allocator);
+    defer eng.deinit();
+    try eng.addTemplate("errors/404.kora.html", "<p>Missing { path }: { status }</p>");
+
+    var prod_client = korent.TestClient.init(allocator, .{ .io = io, .debug = false, .templates = &eng });
+    const kora_404 = try prod_client.request(routes, .GET, "/nope", .{
+        .headers = &.{.{ "accept", "text/html" }},
+    });
+    defer kora_404.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 404), kora_404.status);
+    try std.testing.expectEqualStrings("<p>Missing /nope: 404</p>", kora_404.body);
+}
+
+test "Signed FlashBag cookie round-trip, tamper rejection, and Kora auto-injection" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const secret = "0123456789abcdef0123456789abcdef";
+
+    const bag = korent.FlashBag{
+        .messages = &.{.{ .key = "success", .value = "Saved!" }},
+        .errors = &.{.{ .key = "email", .value = "Invalid email" }},
+        .old = &.{.{ .key = "email", .value = "bad@" }},
+    };
+    const encoded = try korent.flash.encode(allocator, bag, secret);
+    defer allocator.free(encoded);
+
+    // Tampered cookie is rejected (returns empty bag)
+    const tampered = try allocator.dupe(u8, encoded);
+    defer allocator.free(tampered);
+    tampered[0] = if (tampered[0] == 'a') 'b' else 'a';
+    const bad_bag = korent.flash.decode(allocator, tampered, secret);
+    try std.testing.expect(bad_bag.isEmpty());
+
+    // Valid cookie is automatically injected into Kora templates as {flash}, {errors}, {old}
+    var eng = korent.Kora.init(allocator);
+    defer eng.deinit();
+    try eng.addTemplate("form.kora", "{ flash.success }|{ errors.email }|{ old.email }");
+
+    const cookie_hdr = try std.fmt.allocPrint(allocator, "{s}={s}", .{ korent.flash.cookie_name, encoded });
+    defer allocator.free(cookie_hdr);
+
+    var ht = httpz.testing.init(.{});
+    defer ht.deinit();
+    ht.header("cookie", cookie_hdr);
+
+    var ctx = korent.Context{
+        .req = ht.req,
+        .res = ht.res,
+        .arena = ht.arena,
+        .io = io,
+        .auth = .{ .jwt_secret = secret },
+        .templates = &eng,
+    };
+    try ctx.render("form.kora", .{});
+    try std.testing.expectEqualStrings("Saved!|Invalid email|bad@", ht.res.body);
+    try std.testing.expect(std.mem.indexOf(u8, ht.res.headers.get("Set-Cookie").?, "Max-Age=0") != null);
+}
+
+test "korent.utils slugify, truncate, maskEmail, random tokens, and safe redirects" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const slug = try korent.utils.slugify(allocator, "  Hello, Zig World! 2026  ");
+    defer allocator.free(slug);
+    try std.testing.expectEqualStrings("hello-zig-world-2026", slug);
+
+    const trunc = try korent.utils.truncate(allocator, "Korent Framework", 10);
+    defer allocator.free(trunc);
+    try std.testing.expectEqualStrings("Korent ...", trunc);
+
+    const masked = try korent.utils.maskEmail(allocator, "ada@korent.dev");
+    defer allocator.free(masked);
+    try std.testing.expectEqualStrings("a**@korent.dev", masked);
+
+    const hex_tok = try korent.utils.randomHex(io, allocator, 16);
+    defer allocator.free(hex_tok);
+    try std.testing.expectEqual(@as(usize, 32), hex_tok.len);
+
+    const b64_tok = try korent.utils.randomToken(io, allocator, 24);
+    defer allocator.free(b64_tok);
+    try std.testing.expectEqual(@as(usize, 32), b64_tok.len);
+
+    try std.testing.expect(korent.utils.isSafeRedirectUrl("/dashboard?tab=1"));
+    try std.testing.expect(!korent.utils.isSafeRedirectUrl("//evil.com/phish"));
+    try std.testing.expect(!korent.utils.isSafeRedirectUrl("https://evil.com"));
+}
+
+test "Static serves weak ETag and returns 304 Not Modified on matching If-None-Match" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const test_dir = ".zig-cache/korent_etag_test";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = test_dir ++ "/app.js", .data = "console.log(1);" });
+    defer std.Io.Dir.cwd().deleteFile(io, test_dir ++ "/app.js") catch {};
+
+    const routes = comptime korent.Routes(.{
+        korent.Static("/assets", test_dir),
+    });
+    var client = korent.TestClient.init(allocator, .{ .io = io });
+
+    const first = try client.request(routes, .GET, "/assets/app.js", .{});
+    defer first.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 200), first.status);
+    const etag = first.header("ETag").?;
+    try std.testing.expect(std.mem.startsWith(u8, etag, "W/\""));
+
+    const second = try client.request(routes, .GET, "/assets/app.js", .{
+        .headers = &.{.{ "if-none-match", etag }},
+    });
+    defer second.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 304), second.status);
+    try std.testing.expectEqualStrings("", second.body);
+}
+
+test "korent.str provides ergonomic comparisons, slicing, and transformations" {
+    const allocator = std.testing.allocator;
+    const s = korent.str;
+
+    try std.testing.expect(s.eql("zig", "zig"));
+    try std.testing.expect(s.equal("zig", "zig"));
+    try std.testing.expect(!s.eql("zig", "Zig"));
+    try std.testing.expect(s.eqlIgnoreCase("Korent", "korent"));
+    try std.testing.expect(s.isEmpty(""));
+    try std.testing.expect(s.isBlank(" \t\r\n "));
+    try std.testing.expect(!s.isBlank(" a "));
+
+    try std.testing.expect(s.startsWith("/api/v1/users", "/api/"));
+    try std.testing.expect(s.endsWith("photo.png", ".png"));
+    try std.testing.expect(s.contains("hello world", "world"));
+    try std.testing.expect(s.containsIgnoreCase("Hello Korent", "korent"));
+    try std.testing.expectEqual(@as(?usize, 6), s.indexOf("hello world", "world"));
+    try std.testing.expectEqual(@as(usize, 2), s.count("a-b-a", "a"));
+
+    try std.testing.expectEqualStrings("hi", s.trim("  hi\n"));
+    try std.testing.expectEqualStrings("users", s.stripPrefix("/api/users", "/api/"));
+    try std.testing.expectEqualStrings("index", s.stripSuffix("index.html", ".html"));
+    try std.testing.expectEqualStrings("ada", s.before("ada@korent.dev", "@").?);
+    try std.testing.expectEqualStrings("korent.dev", s.after("ada@korent.dev", "@").?);
+
+    const low = try s.lower(allocator, "KoReNt");
+    defer allocator.free(low);
+    try std.testing.expectEqualStrings("korent", low);
+
+    const up = try s.upper(allocator, "korent");
+    defer allocator.free(up);
+    try std.testing.expectEqualStrings("KORENT", up);
+
+    const cap = try s.capitalize(allocator, "hELLO");
+    defer allocator.free(cap);
+    try std.testing.expectEqualStrings("Hello", cap);
+
+    const rep = try s.replace(allocator, "a_b_c", "_", "-");
+    defer allocator.free(rep);
+    try std.testing.expectEqualStrings("a-b-c", rep);
+
+    const joined = try s.join(allocator, ", ", &.{ "zig", "http", "db" });
+    defer allocator.free(joined);
+    try std.testing.expectEqualStrings("zig, http, db", joined);
+
+    const parts = try s.split(allocator, "a,b,c", ",");
+    defer allocator.free(parts);
+    try std.testing.expectEqual(@as(usize, 3), parts.len);
+    try std.testing.expectEqualStrings("b", parts[1]);
+
+    const rep_str = try s.repeat(allocator, "ha", 3);
+    defer allocator.free(rep_str);
+    try std.testing.expectEqualStrings("hahaha", rep_str);
+}
+
+test "korent.date parses ISO-8601, formats UTC, performs arithmetic, and diffForHumans" {
+    const allocator = std.testing.allocator;
+    const DateTime = korent.DateTime;
+
+    // 1. Parse ISO-8601 with Z, timezone offset, and leap year validation
+    const dt = try DateTime.parseIso8601("2026-12-09T10:45:43Z");
+    try std.testing.expectEqual(@as(i32, 2026), dt.year);
+    try std.testing.expectEqual(@as(u8, 12), dt.month);
+    try std.testing.expectEqual(@as(u8, 9), dt.day);
+    try std.testing.expectEqual(korent.date.Weekday.wednesday, dt.weekday());
+
+    var iso_buf: [20]u8 = undefined;
+    try std.testing.expectEqualStrings("2026-12-09T10:45:43Z", dt.formatIso8601Buf(&iso_buf));
+
+    const shifted = try DateTime.parseIso8601("2026-12-09T11:45:43+01:00");
+    try std.testing.expectEqual(dt.toTimestamp(), shifted.toTimestamp());
+
+    try std.testing.expectError(error.InvalidDate, DateTime.parseDate("2025-02-29"));
+    const leap = try DateTime.parseDate("2024-02-29");
+    try std.testing.expectEqual(@as(u8, 29), leap.day);
+
+    // 2. Round-trip timestamp & Carbon-style arithmetic
+    const next_week = dt.addDays(7);
+    try std.testing.expectEqual(@as(u8, 16), next_week.day);
+    try std.testing.expect(dt.isBefore(next_week));
+    try std.testing.expectEqual(@as(i64, 7 * 86400), next_week.diffSeconds(dt));
+
+    // 3. JSON round-trip
+    const json = try std.json.Stringify.valueAlloc(allocator, dt, .{});
+    defer allocator.free(json);
+    try std.testing.expectEqualStrings("\"2026-12-09T10:45:43Z\"", json);
+    const parsed = try std.json.parseFromSlice(DateTime, allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(dt.toTimestamp(), parsed.value.toTimestamp());
+
+    // 4. diffForHumans
+    const h1 = try korent.date.diffForHumans(allocator, 1000, 1005);
+    defer allocator.free(h1);
+    try std.testing.expectEqualStrings("just now", h1);
+
+    const h2 = try korent.date.diffForHumans(allocator, 1000, 1300);
+    defer allocator.free(h2);
+    try std.testing.expectEqualStrings("5 minutes ago", h2);
+
+    const h3 = try korent.date.diffForHumans(allocator, 1000 + 2 * 86400, 1000);
+    defer allocator.free(h3);
+    try std.testing.expectEqualStrings("in 2 days", h3);
+}
