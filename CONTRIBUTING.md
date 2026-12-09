@@ -10,13 +10,13 @@ Thanks for contributing to Korent!
 ## Project Layout
 
 - `src/root.zig` — Public API facade re-exporting all subsystems.
-- `src/core/` — Config, comptime router & extractors (`router.zig`), request context (`context.zig`), middleware pipeline (`middleware.zig`), server bootstrap (`server.zig`), CLI, `.env` loader, JSON logger, static asset routes (`static.zig`), HTTP status constants.
+- `src/core/` — Config, shared encoding/lookup helpers (`encoding.zig`), comptime router & extractors (`router.zig`, `router_meta.zig`), request context (`context.zig`), middleware pipeline (`middleware.zig`), server bootstrap (`server.zig`), CLI, `.env` loader, JSON logger, static asset routes (`static.zig`), HTTP status constants.
 - `src/auth/` — Argon2id password hashing (`password.zig`), HS256 JWT (`jwt.zig`), and OAuth2 helpers (`oauth2.zig`).
 - `src/cache/` — Unified `Cache` interface over bounded in-memory `MemoryCache` and Redis.
-- `src/db/` — `pg.zig` pool (`pool.zig`), driver-agnostic `Database` vtable (`database.zig`), comptime `Model(T)` ORM (`model.zig`), `Query(T)` builder (`query.zig`), `Schema`/`Blueprint` (`schema.zig`), and transactional migrations (`migrate.zig`).
-- `src/template/` — **Kora** HTML template engine (`lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` / `expr.zig` / `value.zig`).
+- `src/db/` — `pg.zig` pool (`pool.zig`), driver-agnostic `Database` vtable (`database.zig`), comptime projection & column-list builders (`projection.zig`), comptime `Model(T)` ORM (`model.zig`), `Query(T)` builder (`query.zig`), `Schema`/`Blueprint` (`schema.zig`), and transactional migrations (`migrate.zig`).
+- `src/template/` — **Kora** HTML template engine (`lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` / `expr.zig` / `filters.zig` / `value.zig`).
 - `src/validation/` — Comptime field, array, and object validators (`fields.zig`).
-- `src/docs/` — OpenAPI 3.1 generator (`openapi.zig`), TypeScript client generator (`tsgen.zig`), Valibot schema generator (`valibot.zig`), and embedded Scalar UI.
+- `src/docs/` — Shared docgen helpers (`common.zig`), OpenAPI 3.1 generator (`openapi.zig`), TypeScript client generator (`tsgen.zig`), Valibot schema generator (`valibot.zig`), and embedded Scalar UI.
 - `src/storage/` — `LocalBackend`, pure-Zig SigV4 `S3Backend`, and unified `Storage`.
 - `src/jobs/` — Pure-Zig RESP2 Redis client (`redis.zig`) and `JobQueue` worker (`queue.zig`).
 - `src/realtime/` — WebSocket `Hub`/`Client` (`websocket.zig`), SSE (`sse.zig`), and LiveKit (`livekit.zig`).
@@ -33,9 +33,20 @@ Understanding how a request flows through Korent makes it much easier to contrib
 2. **Comptime route wrapping (`src/core/router.zig`)**: Every `Get`/`Post`/`Put`/`Patch`/`Delete` inspects the handler's signature at comptime twice:
    - `wrap()` emits the runtime `ActionFn` (extractors, validation, error mapping, JSON serialization).
    - `extractMeta()` emits `RouteMeta` for OpenAPI, `gen:ts`, and `gen:valibot`.
-3. **Memory ownership**:
-   - **Per-request**: `ctx.arena` (`req.arena`) is freed automatically after each response. Never store slices allocated from `ctx.arena` in long-lived state (`AppState`, `MemoryCache`, `WsHub`).
+3. **Memory ownership & critical invariants**:
+   - **Per-request**: `ctx.arena` (`req.arena`) is freed automatically after each response. Never store slices allocated from `ctx.arena` in long-lived state (`AppState`, `MemoryCache`, `WsHub`). Use `jwt.verifyLeaky` on arena-backed request handlers so parsed claim strings don't require extra heap churn.
    - **Long-lived**: Subsystems initialized at startup (`Engine`, `MemoryCache`, `WsHub`, `PgDriver`) own their allocations and release them in `deinit()`.
+   - **Concurrency & locking**: `MemoryCache` protects its entries with `std.Io.RwLock` (shared reads, exclusive writes with TOCTOU expired-entry recheck after upgrade). `WsHub` enforces lock order `Hub.mutex` -> `Room.mutex` and holds `Room.mutex` across broadcasts so `leave` cannot free a `*WsConn` mid-write. `redis.Client` serializes on `mutex` and resets `stream = null` on any partial-frame error to prevent RESP desynchronization.
+   - **Hidden fields & immutability**: Both JSON (`PublicView`) and Kora (`Value.fromPublic`) strip `pub const hidden` and `projection.hidden_fields_marker` fields recursively. Chained `Route` builders (`.name().tag().returns()`) must forward every `RouteMeta` field.
+   - **Stack fast paths**: `validation.validateStruct` allocates zero heap memory on valid structs; `Query` caps structured `.whereEq`/filter chains at 16 filters (`error.TooManyQueryFilters`).
+
+## Zig 0.16.0 Language & Stdlib References
+
+- Language Reference: https://ziglang.org/documentation/0.16.0/
+- Standard Library Docs: https://ziglang.org/documentation/0.16.0/std/
+- `comptime` & `@Type` / `@typeInfo`: https://ziglang.org/documentation/0.16.0/#comptime
+- `std.heap.stackFallback` & `ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.stackFallback
+- `std.Io.RwLock`, `Mutex`, and Networking: https://ziglang.org/documentation/0.16.0/std/#std.Io
 
 ## Performance Guidelines for Contributors
 
