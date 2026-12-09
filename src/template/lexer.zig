@@ -1,3 +1,13 @@
+//! Single-pass Kora template markup lexer.
+//!
+//! Performance & complexity notes:
+//! - Tracks `line_start` incrementally while scanning forward, eliminating O(N^2) backward
+//!   newline scans on minified single-line templates.
+//! - Caches lookahead marker tokens in `pending` so emitting preceding `.text` does not
+//!   re-scan the same directive/tag/comment a second time.
+//! - Zero heap allocations: all emitted `Token.content` / `Token.name` fields are slices
+//!   into `source`.
+
 const std = @import("std");
 
 pub const Error = error{
@@ -31,24 +41,32 @@ pub const Token = struct {
     name: []const u8 = "",
     self_closing: bool = false,
     line_only: bool = false,
-    line_start: usize = 0,
 };
 
 pub const Lexer = struct {
     source: []const u8,
     pos: usize = 0,
+    line_start: usize = 0,
     named_slot_depth: usize = 0,
+    pending: ?Token = null,
 
     pub fn init(source: []const u8) Lexer {
         return .{ .source = source };
     }
 
     pub fn next(self: *Lexer) Error!?Token {
+        if (self.pending) |tok| {
+            self.pending = null;
+            self.applyTokenState(tok);
+            self.advanceTo(tok.end);
+            return tok;
+        }
         if (self.pos >= self.source.len) return null;
 
         var i = self.pos;
+        var cur_line_start = self.line_start;
         while (i < self.source.len) : (i += 1) {
-            if (try self.markerAt(i)) |token| {
+            if (try self.markerAt(i, cur_line_start)) |token| {
                 if (i > self.pos) {
                     const text = Token{
                         .kind = .text,
@@ -56,12 +74,17 @@ pub const Lexer = struct {
                         .end = i,
                         .content = self.source[self.pos..i],
                     };
+                    self.pending = token;
                     self.pos = i;
+                    self.line_start = cur_line_start;
                     return text;
                 }
                 self.applyTokenState(token);
-                self.pos = token.end;
+                self.advanceTo(token.end);
                 return token;
+            }
+            if (self.source[i] == '\n') {
+                cur_line_start = i + 1;
             }
         }
 
@@ -72,12 +95,19 @@ pub const Lexer = struct {
             .content = self.source[self.pos..],
         };
         self.pos = self.source.len;
+        self.line_start = cur_line_start;
         return text;
     }
 
-    /// Applies stateful token bookkeeping only when the token is actually emitted. `markerAt`
-    /// is also called speculatively while scanning text, so mutating state there would count
-    /// the same marker twice (once for the text it terminates, once when it is re-scanned).
+    fn advanceTo(self: *Lexer, end: usize) void {
+        if (end > self.pos) {
+            if (std.mem.lastIndexOfScalar(u8, self.source[self.pos..end], '\n')) |rel| {
+                self.line_start = self.pos + rel + 1;
+            }
+            self.pos = end;
+        }
+    }
+
     fn applyTokenState(self: *Lexer, token: Token) void {
         switch (token.kind) {
             .named_slot_open => self.named_slot_depth += 1,
@@ -86,72 +116,71 @@ pub const Lexer = struct {
         }
     }
 
-    fn markerAt(self: *Lexer, pos: usize) Error!?Token {
+    fn markerAt(self: *const Lexer, pos: usize, cur_line_start: usize) Error!?Token {
         const source = self.source;
         if (pos >= source.len) return null;
 
-        if (source[pos] == '{') {
-            if (pos + 1 < source.len and source[pos + 1] == '{') return .{ .kind = .escaped_open_brace, .start = pos, .end = pos + 2 };
-            if (pos + 1 < source.len and source[pos + 1] == '!') {
-                const close = findRawClose(source, pos + 2) orelse return error.UnclosedInterpolation;
+        switch (source[pos]) {
+            '{' => {
+                if (pos + 1 < source.len and source[pos + 1] == '{') return .{ .kind = .escaped_open_brace, .start = pos, .end = pos + 2 };
+                if (pos + 1 < source.len and source[pos + 1] == '!') {
+                    const close = findRawClose(source, pos + 2) orelse return error.UnclosedInterpolation;
+                    return .{
+                        .kind = .raw_output,
+                        .start = pos,
+                        .end = close + 2,
+                        .content = source[pos + 2 .. close],
+                    };
+                }
+                const close = findBraceClose(source, pos + 1) orelse return error.UnclosedInterpolation;
                 return .{
-                    .kind = .raw_output,
+                    .kind = .output,
                     .start = pos,
-                    .end = close + 2,
-                    .content = source[pos + 2 .. close],
+                    .end = close + 1,
+                    .content = source[pos + 1 .. close],
                 };
-            }
-            const close = findBraceClose(source, pos + 1) orelse return error.UnclosedInterpolation;
-            return .{
-                .kind = .output,
-                .start = pos,
-                .end = close + 1,
-                .content = source[pos + 1 .. close],
-            };
-        }
-        if (source[pos] == '}') {
-            if (pos + 1 < source.len and source[pos + 1] == '}') return .{ .kind = .escaped_close_brace, .start = pos, .end = pos + 2 };
-            const line_start = lineStart(source, pos);
-            const line_end = lineEnd(source, pos + 1);
-            const line_only = isWhitespace(source[line_start..pos]) and isWhitespace(source[pos + 1 .. line_end]);
-            return .{
-                .kind = .block_close,
-                .start = pos,
-                .end = if (line_only and line_end < source.len) line_end + 1 else pos + 1,
-                .line_only = line_only,
-                .line_start = line_start,
-            };
-        }
-        if (source[pos] == '@') {
-            if (pos + 1 < source.len and source[pos + 1] == '@') return .{ .kind = .escaped_at, .start = pos, .end = pos + 2 };
-            if (pos + 1 < source.len and source[pos + 1] == '*') {
-                const close = std.mem.indexOfPos(u8, source, pos + 2, "*@") orelse return error.UnclosedComment;
-                const line_start = lineStart(source, pos);
-                const line_end = lineEnd(source, close + 2);
-                const line_only = isWhitespace(source[line_start..pos]) and isWhitespace(source[close + 2 .. line_end]);
+            },
+            '}' => {
+                if (pos + 1 < source.len and source[pos + 1] == '}') return .{ .kind = .escaped_close_brace, .start = pos, .end = pos + 2 };
+                const line_end = lineEnd(source, pos + 1);
+                const line_only = isWhitespace(source[cur_line_start..pos]) and isWhitespace(source[pos + 1 .. line_end]);
                 return .{
-                    .kind = .comment,
+                    .kind = .block_close,
                     .start = pos,
-                    .end = if (line_only and line_end < source.len) line_end + 1 else close + 2,
-                    .content = source[pos + 2 .. close],
+                    .end = if (line_only and line_end < source.len) line_end + 1 else pos + 1,
                     .line_only = line_only,
-                    .line_start = line_start,
                 };
-            }
-            if (directiveAt(source, pos)) |token| return token;
-        }
-        if (source[pos] == '<') {
-            if (htmlTagAt(source, pos)) |token| {
-                // A stray `</template>` with no matching `<template slot="...">` is plain text.
-                if (token.kind == .named_slot_close and self.named_slot_depth == 0) return null;
-                return token;
-            }
+            },
+            '@' => {
+                if (pos + 1 < source.len and source[pos + 1] == '@') return .{ .kind = .escaped_at, .start = pos, .end = pos + 2 };
+                if (pos + 1 < source.len and source[pos + 1] == '*') {
+                    const close = std.mem.indexOfPos(u8, source, pos + 2, "*@") orelse return error.UnclosedComment;
+                    const line_end = lineEnd(source, close + 2);
+                    const line_only = isWhitespace(source[cur_line_start..pos]) and isWhitespace(source[close + 2 .. line_end]);
+                    return .{
+                        .kind = .comment,
+                        .start = pos,
+                        .end = if (line_only and line_end < source.len) line_end + 1 else close + 2,
+                        .content = source[pos + 2 .. close],
+                        .line_only = line_only,
+                    };
+                }
+                if (directiveAt(source, pos, cur_line_start)) |token| return token;
+            },
+            '<' => {
+                if (htmlTagAt(source, pos)) |token| {
+                    // A stray `</template>` with no matching `<template slot="...">` is plain text.
+                    if (token.kind == .named_slot_close and self.named_slot_depth == 0) return null;
+                    return token;
+                }
+            },
+            else => {},
         }
         return null;
     }
 };
 
-fn directiveAt(source: []const u8, start: usize) ?Token {
+fn directiveAt(source: []const u8, start: usize, line_start: usize) ?Token {
     const rest = source[start + 1 ..];
     if (start > 0 and isIdentifierChar(source[start - 1])) return null;
     const names = [_][]const u8{ "else", "props", "include", "with", "for", "set", "if", "raw" };
@@ -170,7 +199,6 @@ fn directiveAt(source: []const u8, start: usize) ?Token {
     if (isLineDirective(name)) {
         const line_end = std.mem.indexOfScalarPos(u8, source, keyword_end, '\n') orelse source.len;
         const content_end = if (line_end > keyword_end and source[line_end - 1] == '\r') line_end - 1 else line_end;
-        const line_start = lineStart(source, start);
         const line_only = isWhitespace(source[line_start..start]) and isWhitespace(source[content_end..line_end]);
         return .{
             .kind = .directive,
@@ -179,13 +207,12 @@ fn directiveAt(source: []const u8, start: usize) ?Token {
             .content = std.mem.trim(u8, source[content_start..content_end], " \t\r\n"),
             .name = name,
             .line_only = line_only,
-            .line_start = line_start,
         };
     }
 
     const open = findDirectiveBodyOpen(source, keyword_end, name) orelse return null;
-    const line_only = controlDirectiveLineOnly(source, start, open + 1);
     const line_end = lineEnd(source, open + 1);
+    const line_only = isWhitespace(source[line_start..start]) and isWhitespace(source[open + 1 .. line_end]);
     return .{
         .kind = .directive,
         .start = start,
@@ -193,7 +220,6 @@ fn directiveAt(source: []const u8, start: usize) ?Token {
         .content = std.mem.trim(u8, source[content_start..open], " \t\r\n"),
         .name = name,
         .line_only = line_only,
-        .line_start = lineStart(source, start),
     };
 }
 
@@ -239,12 +265,6 @@ fn findDirectiveBodyOpen(source: []const u8, from: usize, name: []const u8) ?usi
         }
     }
     return null;
-}
-
-fn controlDirectiveLineOnly(source: []const u8, start: usize, end: usize) bool {
-    const line_start = lineStart(source, start);
-    const line_end = lineEnd(source, end);
-    return isWhitespace(source[line_start..start]) and isWhitespace(source[end..line_end]);
 }
 
 fn htmlTagAt(source: []const u8, start: usize) ?Token {
@@ -419,11 +439,6 @@ fn isWhitespace(text: []const u8) bool {
         if (!std.ascii.isWhitespace(c)) return false;
     }
     return true;
-}
-
-fn lineStart(source: []const u8, pos: usize) usize {
-    if (std.mem.lastIndexOfScalar(u8, source[0..pos], '\n')) |idx| return idx + 1;
-    return 0;
 }
 
 fn lineEnd(source: []const u8, pos: usize) usize {
