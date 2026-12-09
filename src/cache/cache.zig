@@ -2,16 +2,25 @@
 //! in-memory TTL cache (`MemoryCache`) and Redis (`redis.Client`) behind one API.
 //! Includes typed JSON helpers (`getJson`, `setJson`, `getOrSet`).
 //!
-//! Contributor notes:
-//! - **Concurrency**: `MemoryCache` guards its hash map with `std.Io.Mutex`. All values
-//!   returned by `get` are duplicated into `out_allocator` (typically `ctx.arena`) so
-//!   callers never hold references into cache-owned memory after the lock is released.
-//! - **Expiration & Bounding**: Expiry is checked lazily on `get` using monotonic clock
-//!   seconds (`std.Io.Clock.awake`). When `entries.count() >= max_entries`, `setAt` first
-//!   sweeps up to 32 expired entries before evicting a single live entry, keeping memory
-//!   strictly bounded without O(N) full-table scans on every write.
-//! - **In-place updates**: Overwriting an existing key with a value of the same byte length
-//!   copies directly into the existing buffer with zero heap allocations.
+//! Zig 0.16.0 learning references:
+//! - Reader/writer locks (`std.Io.RwLock`): concurrent shared readers, exclusive writers
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//! - Monotonic clock (`std.Io.Clock.awake`): immune to NTP wall-clock jumps
+//! - `errdefer` cleanup: https://ziglang.org/documentation/0.16.0/#errdefer
+//!
+//! Assumptions & invariants:
+//! - **Concurrency**: `MemoryCache` guards its hash map with `std.Io.RwLock` so concurrent
+//!   cache reads (`get` / `getAt`) run in parallel without blocking each other. Values are
+//!   duplicated into `out_allocator` (typically `ctx.arena`) before releasing the lock so
+//!   callers never hold pointers into cache-owned memory.
+//! - **Lock-upgrade TOCTOU safety**: When `getAt` sees an expired entry under a shared lock,
+//!   it releases the shared lock, acquires the exclusive lock, and re-checks both key presence
+//!   and expiration before deleting (in case a concurrent writer refreshed the key).
+//! - **Expiration & Bounding**: Expiry uses monotonic seconds (`std.Io.Clock.awake`). When
+//!   `entries.count() >= max_entries`, `setAt` sweeps up to 32 expired entries before evicting
+//!   one entry, keeping memory strictly bounded without O(N) full scans on every write.
+//! - **In-place buffer reuse**: Overwriting an existing key with `value.len <= existing.buf.len`
+//!   reuses the existing backing buffer in place with zero heap allocations.
 
 const std = @import("std");
 const redis = @import("../jobs/redis.zig");
@@ -21,11 +30,12 @@ pub const MemoryCache = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     max_entries: usize,
-    mutex: std.Io.Mutex = .init,
+    rwlock: std.Io.RwLock = .init,
     entries: std.StringHashMapUnmanaged(Entry) = .empty,
 
     const Entry = struct {
-        value: []u8,
+        buf: []u8,
+        len: usize,
         expires_at: i64, // monotonic seconds; 0 = no expiry
     };
 
@@ -43,20 +53,20 @@ pub const MemoryCache = struct {
     }
 
     pub fn clear(self: *MemoryCache) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        self.rwlock.lockUncancelable(self.io);
+        defer self.rwlock.unlock(self.io);
 
         var it = self.entries.iterator();
         while (it.next()) |kv| {
             self.allocator.free(kv.key_ptr.*);
-            self.allocator.free(kv.value_ptr.value);
+            self.allocator.free(kv.value_ptr.buf);
         }
         self.entries.clearRetainingCapacity();
     }
 
     pub fn len(self: *MemoryCache) usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        self.rwlock.lockSharedUncancelable(self.io);
+        defer self.rwlock.unlockShared(self.io);
         return self.entries.count();
     }
 
@@ -66,20 +76,32 @@ pub const MemoryCache = struct {
     }
 
     /// Reads `key` using an explicit monotonic timestamp `now_sec` (useful for deterministic tests).
-    /// Lazily removes expired entries and duplicates hits into `out_allocator`.
+    /// Uses a shared read lock on hits and upgrades safely to an exclusive lock only to evict expired entries.
     pub fn getAt(self: *MemoryCache, out_allocator: std.mem.Allocator, key: []const u8, now_sec: i64) !?[]u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        self.rwlock.lockSharedUncancelable(self.io);
+        var shared_locked = true;
+        defer if (shared_locked) self.rwlock.unlockShared(self.io);
 
         const entry = self.entries.getPtr(key) orelse return null;
         if (entry.expires_at > 0 and entry.expires_at <= now_sec) {
-            if (self.entries.fetchRemove(key)) |removed| {
-                self.allocator.free(removed.key);
-                self.allocator.free(removed.value.value);
+            // Upgrade from shared read lock to exclusive write lock, then re-check to prevent TOCTOU races.
+            shared_locked = false;
+            self.rwlock.unlockShared(self.io);
+
+            self.rwlock.lockUncancelable(self.io);
+            defer self.rwlock.unlock(self.io);
+
+            const recheck = self.entries.getPtr(key) orelse return null;
+            if (recheck.expires_at > 0 and recheck.expires_at <= now_sec) {
+                if (self.entries.fetchRemove(key)) |removed| {
+                    self.allocator.free(removed.key);
+                    self.allocator.free(removed.value.buf);
+                }
+                return null;
             }
-            return null;
+            return try out_allocator.dupe(u8, recheck.buf[0..recheck.len]);
         }
-        return try out_allocator.dupe(u8, entry.value);
+        return try out_allocator.dupe(u8, entry.buf[0..entry.len]);
     }
 
     pub fn set(self: *MemoryCache, key: []const u8, value: []const u8, ttl_seconds: u64) !void {
@@ -89,21 +111,23 @@ pub const MemoryCache = struct {
 
     /// Inserts or updates `key` with `value` and TTL in seconds (`0` = no expiry).
     pub fn setAt(self: *MemoryCache, key: []const u8, value: []const u8, ttl_seconds: u64, now_sec: i64) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        self.rwlock.lockUncancelable(self.io);
+        defer self.rwlock.unlock(self.io);
 
-        const expires_at: i64 = if (ttl_seconds == 0) 0 else now_sec + @as(i64, @intCast(ttl_seconds));
+        const clamped_ttl: i64 = @intCast(@min(ttl_seconds, @as(u64, std.math.maxInt(i64))));
+        const expires_at: i64 = if (ttl_seconds == 0) 0 else now_sec +| clamped_ttl;
 
         if (self.entries.getPtr(key)) |existing| {
-            // Fast path: reuse existing allocation in-place when lengths match.
-            if (existing.value.len == value.len) {
-                @memcpy(existing.value, value);
+            // Fast path: reuse existing capacity in-place whenever the new value fits.
+            if (value.len <= existing.buf.len) {
+                @memcpy(existing.buf[0..value.len], value);
+                existing.len = value.len;
                 existing.expires_at = expires_at;
                 return;
             }
-            const new_val = try self.allocator.dupe(u8, value);
-            self.allocator.free(existing.value);
-            existing.* = .{ .value = new_val, .expires_at = expires_at };
+            const new_buf = try self.allocator.dupe(u8, value);
+            self.allocator.free(existing.buf);
+            existing.* = .{ .buf = new_buf, .len = value.len, .expires_at = expires_at };
             return;
         }
 
@@ -114,10 +138,10 @@ pub const MemoryCache = struct {
                 var it = self.entries.iterator();
                 if (it.next()) |victim| {
                     const vkey = victim.key_ptr.*;
-                    if (self.entries.fetchRemove(vkey)) |removed| {
-                        self.allocator.free(removed.key);
-                        self.allocator.free(removed.value.value);
-                    }
+                    const vbuf = victim.value_ptr.buf;
+                    self.entries.removeByPtr(victim.key_ptr);
+                    self.allocator.free(vkey);
+                    self.allocator.free(vbuf);
                 }
             }
         }
@@ -128,18 +152,19 @@ pub const MemoryCache = struct {
         errdefer self.allocator.free(val_copy);
 
         try self.entries.put(self.allocator, key_copy, .{
-            .value = val_copy,
+            .buf = val_copy,
+            .len = value.len,
             .expires_at = expires_at,
         });
     }
 
     pub fn del(self: *MemoryCache, key: []const u8) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        self.rwlock.lockUncancelable(self.io);
+        defer self.rwlock.unlock(self.io);
 
         if (self.entries.fetchRemove(key)) |removed| {
             self.allocator.free(removed.key);
-            self.allocator.free(removed.value.value);
+            self.allocator.free(removed.value.buf);
         }
     }
 
@@ -158,7 +183,7 @@ pub const MemoryCache = struct {
         for (to_remove[0..count]) |k| {
             if (self.entries.fetchRemove(k)) |removed| {
                 self.allocator.free(removed.key);
-                self.allocator.free(removed.value.value);
+                self.allocator.free(removed.value.buf);
             }
         }
     }
@@ -177,7 +202,7 @@ pub const Cache = union(enum) {
         };
     }
 
-    /// Stores a raw string value with a TTL in seconds (`0` = no expiry on memory, 1s minimum on Redis).
+    /// Stores a raw string value with a TTL in seconds (`0` = no expiry on memory, no EX on Redis).
     pub fn set(self: Cache, allocator: std.mem.Allocator, key: []const u8, value: []const u8, ttl_seconds: u64) !void {
         switch (self) {
             .memory => |m| try m.set(key, value, ttl_seconds),
@@ -200,6 +225,7 @@ pub const Cache = union(enum) {
     }
 
     /// Reads and JSON-deserializes a cached value of type `T` (ideal with `ctx.arena`).
+    /// Assumption: `allocator` should be an arena because `parseFromSliceLeaky` is used.
     pub fn getJson(self: Cache, comptime T: type, allocator: std.mem.Allocator, key: []const u8) !?T {
         const raw = (try self.get(allocator, key)) orelse return null;
         return std.json.parseFromSliceLeaky(T, allocator, raw, .{

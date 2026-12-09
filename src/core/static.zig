@@ -1,12 +1,19 @@
 //! Static asset route builder with O(1) MIME-type lookup, caching headers,
 //! and directory traversal protection.
 //!
-//! Contributor notes:
-//! - Both `Static` and `StaticSpa` validate wildcard paths through `isSafeRelativePath`
-//!   before joining with `root_dir` to block `..`, NUL bytes, backslashes, drive letters,
-//!   and leading slashes in a single pass.
-//! - `mimeType` uses a comptime `std.StaticStringMap` keyed by lowercase file extension
-//!   instead of chained `endsWith` scans.
+//! Zig 0.16.0 learning references:
+//! - Slices and pointer/index bounds checking: https://ziglang.org/documentation/0.16.0/#Slices
+//! - Tagged error unions & `switch`: https://ziglang.org/documentation/0.16.0/#Errors
+//!
+//! Assumptions & invariants:
+//! - `Static` and `StaticSpa` read files directly from `root_dir` relative to the current
+//!   working directory (`std.Io.Dir.cwd()`) on each request, capped at 20 MiB (`5 MiB` for
+//!   SPA `index.html` fallback).
+//! - Both routes guard the wildcard `filepath` parameter with `isSafeRelativePath` to block
+//!   `..`, NUL bytes, backslashes, drive-letter colons, and leading `/` before joining paths.
+//!   Note: `isSafeRelativePath` is lexical; symlinks inside `root_dir` are still followed by the OS.
+//! - Weak ETags (`W/"<hex>"`) use non-cryptographic 64-bit `Wyhash` over the file contents
+//!   for fast conditional `304 Not Modified` responses.
 
 const std = @import("std");
 const httpz = @import("httpz");
@@ -29,24 +36,6 @@ fn isSafeRelativePath(rel: []const u8) bool {
     }
     return true;
 }
-
-const mime_map = std.StaticStringMap(httpz.ContentType).initComptime(.{
-    .{ ".html", .HTML },
-    .{ ".css", .CSS },
-    .{ ".js", .JS },
-    .{ ".mjs", .JS },
-    .{ ".json", .JSON },
-    .{ ".wasm", .WASM },
-    .{ ".png", .PNG },
-    .{ ".jpg", .JPG },
-    .{ ".jpeg", .JPG },
-    .{ ".webp", .WEBP },
-    .{ ".svg", .SVG },
-    .{ ".ico", .ICO },
-    .{ ".woff2", .WOFF2 },
-    .{ ".txt", .TEXT },
-    .{ ".xml", .XML },
-});
 
 /// Creates a `GET <url_prefix>/*filepath` route serving files from `root_dir`.
 pub fn Static(comptime url_prefix: []const u8, comptime root_dir: []const u8) router_mod.Route {
@@ -74,10 +63,10 @@ pub fn Static(comptime url_prefix: []const u8, comptime root_dir: []const u8) ro
                 else => return err,
             };
 
-            // Step 4: Set weak ETag and return 304 Not Modified when If-None-Match matches.
-            var etag_buf: [24]u8 = undefined;
-            const etag = computeWeakEtag(data, &etag_buf);
-            res.header("ETag", try req.arena.dupe(u8, etag));
+            // Step 4: Format weak ETag directly into an arena buffer and check If-None-Match.
+            const etag_buf = try req.arena.create([24]u8);
+            const etag = computeWeakEtag(data, etag_buf);
+            res.header("ETag", etag);
             res.header("Cache-Control", "public, max-age=86400");
             if (req.header("if-none-match")) |inm| {
                 if (std.mem.eql(u8, std.mem.trim(u8, inm, " \t"), etag)) {
@@ -154,9 +143,66 @@ pub fn computeWeakEtag(data: []const u8, buf: *[24]u8) []const u8 {
     return std.fmt.bufPrint(buf, "W/\"{x}\"", .{hash}) catch "W/\"0\"";
 }
 
-/// Maps common file extensions to `httpz.ContentType` via a comptime static map.
+/// Maps common file extensions to `httpz.ContentType` via a backward scan + length dispatch.
+/// Case-insensitive for ASCII extensions; returns `.BINARY` for unknown or missing extensions.
 pub fn mimeType(path: []const u8) httpz.ContentType {
-    const ext = std.fs.path.extension(path);
-    if (ext.len == 0) return .BINARY;
-    return mime_map.get(ext) orelse .BINARY;
+    // Scan backwards at most 6 bytes (longest known extension `.woff2` is 6 chars).
+    var i: usize = path.len;
+    const min_idx: usize = if (path.len > 6) path.len - 6 else 0;
+    var dot_idx: ?usize = null;
+    while (i > min_idx) {
+        i -= 1;
+        const c = path[i];
+        if (c == '.') {
+            dot_idx = i;
+            break;
+        }
+        if (c == '/' or c == '\\') return .BINARY;
+    }
+    const start = dot_idx orelse return .BINARY;
+    const raw_ext = path[start..];
+    if (raw_ext.len < 3 or raw_ext.len > 6) return .BINARY;
+
+    // Normalize extension to lowercase on the stack so `.PNG` / `.HTML` match in O(1).
+    var lower_buf: [6]u8 = undefined;
+    for (raw_ext, 0..) |c, idx| {
+        lower_buf[idx] = std.ascii.toLower(c);
+    }
+    const ext = lower_buf[0..raw_ext.len];
+
+    return switch (ext.len) {
+        3 => if (std.mem.eql(u8, ext, ".js")) .JS else .BINARY,
+        4 => if (std.mem.eql(u8, ext, ".css"))
+            .CSS
+        else if (std.mem.eql(u8, ext, ".mjs"))
+            .JS
+        else if (std.mem.eql(u8, ext, ".png"))
+            .PNG
+        else if (std.mem.eql(u8, ext, ".jpg"))
+            .JPG
+        else if (std.mem.eql(u8, ext, ".svg"))
+            .SVG
+        else if (std.mem.eql(u8, ext, ".ico"))
+            .ICO
+        else if (std.mem.eql(u8, ext, ".txt"))
+            .TEXT
+        else if (std.mem.eql(u8, ext, ".xml"))
+            .XML
+        else
+            .BINARY,
+        5 => if (std.mem.eql(u8, ext, ".html"))
+            .HTML
+        else if (std.mem.eql(u8, ext, ".json"))
+            .JSON
+        else if (std.mem.eql(u8, ext, ".wasm"))
+            .WASM
+        else if (std.mem.eql(u8, ext, ".jpeg"))
+            .JPG
+        else if (std.mem.eql(u8, ext, ".webp"))
+            .WEBP
+        else
+            .BINARY,
+        6 => if (std.mem.eql(u8, ext, ".woff2")) .WOFF2 else .BINARY,
+        else => .BINARY,
+    };
 }

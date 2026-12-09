@@ -1,4 +1,14 @@
 //! Zero-dependency RFC 7578 `multipart/form-data` parser for browser `FormData` file uploads.
+//!
+//! Zig 0.16.0 learning references:
+//! - Slices & zero-copy parsing: https://ziglang.org/documentation/0.16.0/#Slices
+//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
+//!
+//! Assumptions & invariants:
+//! - Returned `Field.name`, `Field.value`, and `MultipartFile` slices borrow directly from
+//!   `content_type` and `body` (zero copy), so callers must keep `body` alive (e.g. `req.body()`).
+//! - RFC 2046 limits multipart boundaries to 70 bytes; boundaries up to 128 bytes use a stack
+//!   delimiter buffer with heap fallback for non-standard larger boundaries.
 
 const std = @import("std");
 
@@ -164,11 +174,23 @@ pub fn parseWithOptions(
     opts: ParseOptions,
 ) ParseError!MultipartForm {
     const boundary = try extractBoundary(content_type);
-    const delim = try std.fmt.allocPrint(allocator, "--{s}", .{boundary});
-    defer allocator.free(delim);
+    var stack_delim: [130]u8 = undefined;
+    const heap_delim = if (boundary.len + 2 > stack_delim.len)
+        try std.fmt.allocPrint(allocator, "--{s}", .{boundary})
+    else
+        null;
+    defer if (heap_delim) |d| allocator.free(d);
+    const delim: []const u8 = if (heap_delim) |d| d else blk: {
+        stack_delim[0] = '-';
+        stack_delim[1] = '-';
+        @memcpy(stack_delim[2 .. 2 + boundary.len], boundary);
+        break :blk stack_delim[0 .. 2 + boundary.len];
+    };
 
     var fields_list: std.ArrayList(Field) = .empty;
+    errdefer fields_list.deinit(allocator);
     var files_list: std.ArrayList(MultipartFile) = .empty;
+    errdefer files_list.deinit(allocator);
 
     var pos: usize = std.mem.indexOf(u8, body, delim) orelse return error.MalformedMultipart;
     pos += delim.len;

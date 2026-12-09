@@ -1,8 +1,29 @@
 //! Comptime-typed validation fields and recursive struct validator.
 //! Supports strings, emails, URLs, slugs, passwords, phones, ISO dates, choices,
 //! booleans, bounded integers/floats, arrays, dynamic JSON objects, optionals, and cross-field rules.
+//!
+//! Zig 0.16.0 learning references:
+//! - Compile-time type reflection (`@typeInfo`, `@hasDecl`, `@hasField`):
+//!   https://ziglang.org/documentation/0.16.0/#Type-Reflection
+//! - Compile-time generics (`fn(comptime opts: ...) type`):
+//!   https://ziglang.org/documentation/0.16.0/#comptime
+//! - `inline for` over struct fields: https://ziglang.org/documentation/0.16.0/#inline-for
+//!
+//! Assumptions & invariants:
+//! - **Zero-allocation valid path**: `validateStruct` tracks nested field/array paths on the
+//!   call stack via linked `PathNode` frames and only allocates a formatted path string
+//!   (e.g. `"items[2].email"`) when a field actually fails validation.
+//! - **Allocator lifetime**: Error path strings appended to `errors` are allocated with
+//!   `allocator` (typically `req.arena`); top-level field names when `prefix.len == 0`
+//!   return static comptime field-name slices directly without allocating.
+//! - **ASCII & calendar simplifications**:
+//!   - `StringField`, `SlugField`, `PasswordField`, `EmailField`, `PhoneField` validate ASCII bytes.
+//!   - `DateField` validates `YYYY-MM-DD` syntax with `month` in `1..12` and `day` in `1..31`
+//!     (use `korent.DateTime.parseDate` if strict per-month/leap-year calendar checks are needed).
+//!   - `ArrayField.unique` uses pairwise O(N^2) comparison; intended for typical request arrays.
 
 const std = @import("std");
+const encoding = @import("../core/encoding.zig");
 
 pub const FieldError = struct {
     field: []const u8,
@@ -82,7 +103,7 @@ pub const EmailField = struct {
     pub fn validate(self: @This()) ?[]const u8 {
         if (self.value.len < 3 or self.value.len > 254) return "Invalid email address";
         for (self.value) |c| {
-            if (std.ascii.isWhitespace(c)) return "Invalid email address";
+            if (c <= 0x20 or c == 0x7f or std.ascii.isWhitespace(c)) return "Invalid email address";
         }
         const at = std.mem.indexOfScalar(u8, self.value, '@') orelse return "Invalid email address";
         if (at == 0 or at == self.value.len - 1) return "Invalid email address";
@@ -119,7 +140,7 @@ pub const UrlField = struct {
 
         if (rest.len == 0 or rest[0] == '/' or rest[0] == '.') return "URL must include a valid host";
         for (self.value) |c| {
-            if (std.ascii.isWhitespace(c)) return "URL cannot contain whitespace";
+            if (c <= 0x20 or c == 0x7f or std.ascii.isWhitespace(c)) return "URL cannot contain whitespace or control characters";
         }
         return null;
     }
@@ -152,7 +173,7 @@ pub fn SlugField(comptime opts: SlugOpts) type {
         pub fn validate(self: @This()) ?[]const u8 {
             if (self.value.len < opts.min_len) return "Slug is too short";
             if (self.value.len > opts.max_len) return "Slug is too long";
-            if (self.value[0] == '-' or self.value[self.value.len - 1] == '-') {
+            if (self.value.len > 0 and (self.value[0] == '-' or self.value[self.value.len - 1] == '-')) {
                 return "Slug cannot start or end with a hyphen";
             }
             for (self.value) |c| {
@@ -266,16 +287,25 @@ pub const DateField = struct {
     pub const openapi_format: ?[]const u8 = "date";
     value: []const u8,
 
-    /// Validates ISO-8601 `YYYY-MM-DD` format.
+    /// Validates ISO-8601 `YYYY-MM-DD` format and Gregorian calendar day bounds (including leap years).
     pub fn validate(self: @This()) ?[]const u8 {
         if (self.value.len != 10 or self.value[4] != '-' or self.value[7] != '-') {
             return "Date must be in YYYY-MM-DD format";
         }
-        _ = std.fmt.parseInt(u16, self.value[0..4], 10) catch return "Invalid year";
+        for ([_]usize{ 0, 1, 2, 3, 5, 6, 8, 9 }) |idx| {
+            if (!std.ascii.isDigit(self.value[idx])) return "Date digits must be ASCII 0-9";
+        }
+        const year = std.fmt.parseInt(u16, self.value[0..4], 10) catch return "Invalid year";
         const month = std.fmt.parseInt(u8, self.value[5..7], 10) catch return "Invalid month";
         const day = std.fmt.parseInt(u8, self.value[8..10], 10) catch return "Invalid day";
-        if (month < 1 or month > 12) return "Month must be between 01 and 12";
-        if (day < 1 or day > 31) return "Day must be between 01 and 31";
+        const is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0);
+        const max_day: u8 = switch (month) {
+            1, 3, 5, 7, 8, 10, 12 => 31,
+            4, 6, 9, 11 => 30,
+            2 => if (is_leap) 29 else 28,
+            else => return "Month must be between 01 and 12",
+        };
+        if (day < 1 or day > max_day) return "Invalid calendar day for month";
         return null;
     }
 
@@ -569,13 +599,97 @@ pub fn ObjectField(comptime opts: ObjectOpts) type {
 pub const JsonObjectField = ObjectField(.{});
 
 // ============================================================================
-// Recursive Struct Validator (supports nested structs, optionals, slices, arrays, & custom validate)
+// Recursive Struct Validator (Zero-Allocation Fast Path on Valid Inputs)
 // ============================================================================
 
+const PathSegment = union(enum) {
+    field: []const u8,
+    index: usize,
+};
+
+const PathNode = struct {
+    parent: ?*const PathNode = null,
+    seg: PathSegment,
+};
+
+fn materializePath(
+    allocator: std.mem.Allocator,
+    prefix: []const u8,
+    leaf: ?*const PathNode,
+) std.mem.Allocator.Error![]const u8 {
+    const node = leaf orelse return if (prefix.len == 0) "_root" else prefix;
+
+    // Fast path: top-level field with empty prefix returns the comptime field name slice directly.
+    if (prefix.len == 0 and node.parent == null) {
+        if (node.seg == .field) return node.seg.field;
+    }
+
+    var stack_nodes: [32]*const PathNode = undefined;
+    var depth: usize = 0;
+    var heap_nodes: std.ArrayList(*const PathNode) = .empty;
+    defer heap_nodes.deinit(allocator);
+
+    var cur: ?*const PathNode = node;
+    while (cur) |n| {
+        if (depth < stack_nodes.len and heap_nodes.items.len == 0) {
+            stack_nodes[depth] = n;
+            depth += 1;
+        } else {
+            if (heap_nodes.items.len == 0) {
+                try heap_nodes.ensureTotalCapacity(allocator, depth + 8);
+                try heap_nodes.appendSlice(allocator, stack_nodes[0..depth]);
+            }
+            try heap_nodes.append(allocator, n);
+        }
+        cur = n.parent;
+    }
+    const ordered = if (heap_nodes.items.len > 0) heap_nodes.items else stack_nodes[0..depth];
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, prefix.len + ordered.len * 12);
+    if (prefix.len > 0) {
+        try out.appendSlice(allocator, prefix);
+    }
+
+    var idx = ordered.len;
+    while (idx > 0) {
+        idx -= 1;
+        switch (ordered[idx].seg) {
+            .field => |name| {
+                if (out.items.len > 0) try out.append(allocator, '.');
+                try out.appendSlice(allocator, name);
+            },
+            .index => |arr_idx| {
+                var num_buf: [20]u8 = undefined;
+                const num_str = encoding.formatUintBuf(&num_buf, @intCast(arr_idx));
+                try out.append(allocator, '[');
+                try out.appendSlice(allocator, num_str);
+                try out.append(allocator, ']');
+            },
+        }
+    }
+
+    return out.toOwnedSlice(allocator);
+}
+
+/// Validates every field of `value` recursively (including nested structs, optionals,
+/// slices, arrays, and optional struct-level `pub fn validate(self) ?[]const u8`).
+/// Performs zero heap allocations when all fields pass validation.
 pub fn validateStruct(
     allocator: std.mem.Allocator,
     value: anytype,
     prefix: []const u8,
+    errors: *std.ArrayList(FieldError),
+) !void {
+    try validateStructInner(allocator, value, prefix, null, errors);
+}
+
+fn validateStructInner(
+    allocator: std.mem.Allocator,
+    value: anytype,
+    prefix: []const u8,
+    parent_path: ?*const PathNode,
     errors: *std.ArrayList(FieldError),
 ) !void {
     const T = @TypeOf(value);
@@ -583,19 +697,15 @@ pub fn validateStruct(
 
     inline for (fields) |f| {
         const field_val = @field(value, f.name);
-        const path = if (prefix.len == 0)
-            f.name
-        else
-            try std.fmt.allocPrint(allocator, "{s}.{s}", .{ prefix, f.name });
-
-        try validateValue(allocator, field_val, path, errors);
+        const node = PathNode{ .parent = parent_path, .seg = .{ .field = f.name } };
+        try validateValue(allocator, field_val, prefix, &node, errors);
     }
 
     // Optional struct-level cross-field validator: `pub fn validate(self) ?[]const u8`
     if (@hasDecl(T, "validate")) {
         if (value.validate()) |err_msg| {
             try errors.append(allocator, .{
-                .field = if (prefix.len == 0) "_root" else prefix,
+                .field = try materializePath(allocator, prefix, parent_path),
                 .message = err_msg,
             });
         }
@@ -605,44 +715,48 @@ pub fn validateStruct(
 fn validateValue(
     allocator: std.mem.Allocator,
     val: anytype,
-    path: []const u8,
+    prefix: []const u8,
+    path_node: *const PathNode,
     errors: *std.ArrayList(FieldError),
 ) !void {
     const FieldT = @TypeOf(val);
     switch (@typeInfo(FieldT)) {
         .optional => {
             if (val) |inner| {
-                try validateValue(allocator, inner, path, errors);
+                try validateValue(allocator, inner, prefix, path_node, errors);
             }
         },
         .@"struct" => {
             if (@hasDecl(FieldT, "is_validated_field")) {
                 if (val.validate()) |err_msg| {
-                    try errors.append(allocator, .{ .field = path, .message = err_msg });
+                    try errors.append(allocator, .{
+                        .field = try materializePath(allocator, prefix, path_node),
+                        .message = err_msg,
+                    });
                 }
                 if (@hasDecl(FieldT, "is_array_field")) {
                     for (val.items, 0..) |elem, idx| {
-                        const elem_path = try std.fmt.allocPrint(allocator, "{s}[{d}]", .{ path, idx });
-                        try validateValue(allocator, elem, elem_path, errors);
+                        const elem_node = PathNode{ .parent = path_node, .seg = .{ .index = idx } };
+                        try validateValue(allocator, elem, prefix, &elem_node, errors);
                     }
                 }
             } else {
-                try validateStruct(allocator, val, path, errors);
+                try validateStructInner(allocator, val, prefix, path_node, errors);
             }
         },
         .array => |arr| {
             if (arr.child != u8) {
                 for (val, 0..) |elem, idx| {
-                    const elem_path = try std.fmt.allocPrint(allocator, "{s}[{d}]", .{ path, idx });
-                    try validateValue(allocator, elem, elem_path, errors);
+                    const elem_node = PathNode{ .parent = path_node, .seg = .{ .index = idx } };
+                    try validateValue(allocator, elem, prefix, &elem_node, errors);
                 }
             }
         },
         .pointer => |ptr| {
             if (ptr.size == .slice and ptr.child != u8) {
                 for (val, 0..) |elem, idx| {
-                    const elem_path = try std.fmt.allocPrint(allocator, "{s}[{d}]", .{ path, idx });
-                    try validateValue(allocator, elem, elem_path, errors);
+                    const elem_node = PathNode{ .parent = path_node, .seg = .{ .index = idx } };
+                    try validateValue(allocator, elem, prefix, &elem_node, errors);
                 }
             }
         },

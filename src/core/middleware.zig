@@ -1,12 +1,24 @@
 //! Pre-handler HTTP middleware pipeline.
 //! Attaches sanitized `X-Request-ID`, baseline security headers, optional CORS preflight,
-//! optional CSRF protection, and optional Redis-backed rate limiting before any route runs.
+//! optional CSRF protection, and optional Redis/in-memory rate limiting before any route runs.
 //!
-//! Contributor notes:
-//! - `beforeRequest` executes on EVERY request on the hot path, so avoid unnecessary
-//!   allocations (prefer stack buffers and static JSON error slices).
-//! - Middleware functions follow a simple short-circuit contract: return `true` to
-//!   continue to the next middleware/handler, or write the response and return `false`.
+//! Zig 0.16.0 learning references:
+//! - Mutual exclusion (`std.Io.Mutex`): https://ziglang.org/documentation/0.16.0/#toc-Concurrency
+//! - Compile-time closures via `comptime`: https://ziglang.org/documentation/0.16.0/#comptime
+//! - `errdefer` cleanup: https://ziglang.org/documentation/0.16.0/#errdefer
+//!
+//! Assumptions & invariants:
+//! - `beforeRequestWithLimiter` executes on EVERY request on the hot path: fixed error
+//!   payloads use static JSON literals, and rate-limit keys/IPs format onto stack buffers.
+//! - When no valid `X-Request-ID` header is provided, a fresh UUIDv4 is generated using the
+//!   OS CSPRNG (`Uuid.v4(io)`).
+//! - Rate limiting uses a **fixed window** algorithm (allowing up to 2x `max_requests` across
+//!   a window boundary). When `trust_proxy == false`, the socket peer IP is used; only enable
+//!   `trust_proxy = true` behind a trusted reverse proxy that strips/overwrites `X-Forwarded-For`.
+//! - `MemoryRateLimiter` protects its bucket map with a single `std.Io.Mutex`; use Redis for
+//!   multi-instance deployments or high-concurrency rate limiting.
+//! - Middleware functions follow a short-circuit contract: return `true` to continue to the
+//!   next middleware/handler, or write the response and return `false`.
 
 const std = @import("std");
 const httpz = @import("httpz");
@@ -35,6 +47,48 @@ pub fn originMatchesHost(origin_or_referer: []const u8, host_hdr: []const u8) bo
         after_scheme;
     if (authority.len == 0 or host_hdr.len == 0) return false;
     return std.ascii.eqlIgnoreCase(authority, host_hdr);
+}
+
+/// Shared Origin/Referer CSRF verification used by both `beforeRequestWithLimiter` and `csrfProtect`.
+/// Returns `null` when allowed, or an error detail message when blocked.
+fn checkCsrfOriginAndReferer(
+    req: *httpz.Request,
+    allowed_origins: []const []const u8,
+    allow_same_host: bool,
+) ?[]const u8 {
+    const host_hdr = if (allow_same_host) req.header("host") else null;
+
+    if (req.header("origin")) |origin| {
+        for (allowed_origins) |allowed| {
+            if (std.mem.eql(u8, origin, allowed)) return null;
+        }
+        if (host_hdr) |h| {
+            if (originMatchesHost(origin, h)) return null;
+        }
+        return "CSRF origin check failed";
+    }
+
+    if (req.header("referer")) |referer| {
+        for (allowed_origins) |allowed| {
+            if (std.mem.eql(u8, referer, allowed) or
+                (std.mem.startsWith(u8, referer, allowed) and
+                    referer.len > allowed.len and referer[allowed.len] == '/'))
+            {
+                return null;
+            }
+        }
+        if (host_hdr) |h| {
+            if (originMatchesHost(referer, h)) return null;
+        }
+        return "CSRF referer check failed";
+    }
+
+    // If a browser sent a Cookie without Origin/Referer on a mutating request, block it.
+    // Pure non-browser API clients (no Cookie header, e.g. curl with Bearer token) pass through.
+    if (req.header("cookie") != null) {
+        return "Missing Origin header on cookie-authenticated request";
+    }
+    return null;
 }
 
 /// Thread-safe, bounded in-memory fixed-window rate limiter.
@@ -106,9 +160,9 @@ pub const MemoryRateLimiter = struct {
             if (self.buckets.count() >= self.max_keys) {
                 var vit = self.buckets.iterator();
                 if (vit.next()) |victim| {
-                    if (self.buckets.fetchRemove(victim.key_ptr.*)) |removed| {
-                        self.allocator.free(removed.key);
-                    }
+                    const vkey = victim.key_ptr.*;
+                    self.buckets.removeByPtr(victim.key_ptr);
+                    self.allocator.free(vkey);
                 }
             }
         }
@@ -222,7 +276,7 @@ pub fn beforeRequestWithLimiter(
         }
     }
 
-    // Step 3.5: Enforce runtime Origin/Referer CSRF protection when configured.
+    // Step 4: Enforce runtime Origin/Referer CSRF protection when configured.
     if (csrf_cfg) |csrf| {
         if (csrf.enabled) {
             const is_safe_method = switch (req.method) {
@@ -244,53 +298,16 @@ pub fn beforeRequestWithLimiter(
                         cc.allow_origins
                     else
                         &.{};
-                    const host_hdr = req.header("host");
 
-                    if (req.header("origin")) |origin| {
-                        var ok = false;
-                        for (allowed_origins) |allowed| {
-                            if (std.mem.eql(u8, origin, allowed)) {
-                                ok = true;
-                                break;
-                            }
-                        }
-                        if (!ok and csrf.allow_same_host) {
-                            if (host_hdr) |h| {
-                                if (originMatchesHost(origin, h)) ok = true;
-                            }
-                        }
-                        if (!ok) {
-                            res.status = 403;
-                            res.content_type = .JSON;
-                            res.body = "{\"detail\":\"CSRF origin check failed\"}";
-                            return false;
-                        }
-                    } else if (req.header("referer")) |referer| {
-                        var ok = false;
-                        for (allowed_origins) |allowed| {
-                            if (std.mem.eql(u8, referer, allowed) or
-                                (std.mem.startsWith(u8, referer, allowed) and
-                                    referer.len > allowed.len and referer[allowed.len] == '/'))
-                            {
-                                ok = true;
-                                break;
-                            }
-                        }
-                        if (!ok and csrf.allow_same_host) {
-                            if (host_hdr) |h| {
-                                if (originMatchesHost(referer, h)) ok = true;
-                            }
-                        }
-                        if (!ok) {
-                            res.status = 403;
-                            res.content_type = .JSON;
-                            res.body = "{\"detail\":\"CSRF referer check failed\"}";
-                            return false;
-                        }
-                    } else if (req.header("cookie") != null) {
+                    if (checkCsrfOriginAndReferer(req, allowed_origins, csrf.allow_same_host)) |err_detail| {
                         res.status = 403;
                         res.content_type = .JSON;
-                        res.body = "{\"detail\":\"Missing Origin header on cookie-authenticated request\"}";
+                        res.body = if (std.mem.eql(u8, err_detail, "CSRF origin check failed"))
+                            "{\"detail\":\"CSRF origin check failed\"}"
+                        else if (std.mem.eql(u8, err_detail, "CSRF referer check failed"))
+                            "{\"detail\":\"CSRF referer check failed\"}"
+                        else
+                            "{\"detail\":\"Missing Origin header on cookie-authenticated request\"}";
                         return false;
                     }
                 }
@@ -298,7 +315,7 @@ pub fn beforeRequestWithLimiter(
         }
     }
 
-    // Step 4: Enforce fixed-window rate limiting (Redis primary, in-memory fallback).
+    // Step 5: Enforce fixed-window rate limiting (Redis primary, in-memory fallback).
     // Formats the rate-limit key (`rl:<ip>`) on the stack to avoid per-request arena allocations.
     if (rl_cfg) |rl| {
         var ip_buf: [64]u8 = undefined;
@@ -345,31 +362,8 @@ pub fn csrfProtect(comptime allowed_origins: []const []const u8) config.Middlewa
                 else => {},
             }
 
-            if (ctx.header("origin")) |origin| {
-                for (allowed_origins) |allowed| {
-                    if (std.mem.eql(u8, origin, allowed)) return true;
-                }
-                try ctx.forbidden("CSRF origin check failed");
-                return false;
-            }
-
-            if (ctx.header("referer")) |referer| {
-                for (allowed_origins) |allowed| {
-                    if (std.mem.eql(u8, referer, allowed)) return true;
-                    if (std.mem.startsWith(u8, referer, allowed) and
-                        referer.len > allowed.len and referer[allowed.len] == '/')
-                    {
-                        return true;
-                    }
-                }
-                try ctx.forbidden("CSRF referer check failed");
-                return false;
-            }
-
-            // If a browser sent a Cookie without Origin/Referer on a mutating request, block it.
-            // Pure non-browser API clients (no Cookie header, e.g. curl with Bearer token) pass through.
-            if (ctx.header("cookie") != null) {
-                try ctx.forbidden("Missing Origin header on cookie-authenticated request");
+            if (checkCsrfOriginAndReferer(ctx.req, allowed_origins, false)) |err_detail| {
+                try ctx.forbidden(err_detail);
                 return false;
             }
             return true;

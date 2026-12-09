@@ -1,8 +1,19 @@
 //! Pure-Zig OAuth2 / OIDC PKCE helper (`korent.oauth2`) for Google, GitHub, and custom providers.
 //! Generates cryptographic S256 PKCE verifier/challenge pairs, state tokens, authorization URLs,
 //! and exchanges authorization codes for tokens via `std.http.Client`.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.http.Client`: https://ziglang.org/documentation/0.16.0/std/#std.http.Client
+//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//!
+//! Assumptions & invariants:
+//! - `exchangeCode` allocates the returned `TokenResponse` strings into `allocator` with
+//!   `.allocate = .alloc_always` so nothing dangles after the internal HTTP response buffer frees.
+//! - Pass a request-scoped arena (`ctx.arena`) to `exchangeCode` so all parsed fields clean
+//!   up automatically at request end.
 
 const std = @import("std");
+const encoding = @import("../core/encoding.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const b64url = std.base64.url_safe_no_pad;
 
@@ -68,22 +79,22 @@ pub fn authorizationUrl(allocator: std.mem.Allocator, provider: Provider, opts: 
 
     try out.appendSlice(allocator, provider.auth_url);
     try out.appendSlice(allocator, "?response_type=code&client_id=");
-    try appendQueryEncoded(allocator, &out, opts.client_id);
+    try encoding.appendPercentEncoded(allocator, &out, opts.client_id, true);
     try out.appendSlice(allocator, "&redirect_uri=");
-    try appendQueryEncoded(allocator, &out, opts.redirect_uri);
+    try encoding.appendPercentEncoded(allocator, &out, opts.redirect_uri, true);
     try out.appendSlice(allocator, "&state=");
-    try appendQueryEncoded(allocator, &out, opts.state);
+    try encoding.appendPercentEncoded(allocator, &out, opts.state, true);
 
     if (opts.scopes.len > 0) {
         try out.appendSlice(allocator, "&scope=");
         for (opts.scopes, 0..) |sc, i| {
             if (i > 0) try out.appendSlice(allocator, "%20");
-            try appendQueryEncoded(allocator, &out, sc);
+            try encoding.appendPercentEncoded(allocator, &out, sc, true);
         }
     }
     if (opts.code_challenge) |cc| {
         try out.appendSlice(allocator, "&code_challenge=");
-        try appendQueryEncoded(allocator, &out, cc);
+        try encoding.appendPercentEncoded(allocator, &out, cc, true);
         try out.appendSlice(allocator, "&code_challenge_method=S256");
     }
 
@@ -119,18 +130,18 @@ pub fn exchangeCode(
     defer form.deinit(allocator);
 
     try form.appendSlice(allocator, "grant_type=authorization_code&client_id=");
-    try appendQueryEncoded(allocator, &form, opts.client_id);
+    try encoding.appendPercentEncoded(allocator, &form, opts.client_id, true);
     if (opts.client_secret) |sec| {
         try form.appendSlice(allocator, "&client_secret=");
-        try appendQueryEncoded(allocator, &form, sec);
+        try encoding.appendPercentEncoded(allocator, &form, sec, true);
     }
     try form.appendSlice(allocator, "&redirect_uri=");
-    try appendQueryEncoded(allocator, &form, opts.redirect_uri);
+    try encoding.appendPercentEncoded(allocator, &form, opts.redirect_uri, true);
     try form.appendSlice(allocator, "&code=");
-    try appendQueryEncoded(allocator, &form, opts.code);
+    try encoding.appendPercentEncoded(allocator, &form, opts.code, true);
     if (opts.code_verifier) |ver| {
         try form.appendSlice(allocator, "&code_verifier=");
-        try appendQueryEncoded(allocator, &form, ver);
+        try encoding.appendPercentEncoded(allocator, &form, ver, true);
     }
 
     var client = std.http.Client{ .allocator = allocator, .io = io };
@@ -156,17 +167,6 @@ pub fn exchangeCode(
 
     return std.json.parseFromSliceLeaky(TokenResponse, allocator, aw.written(), .{
         .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
     }) catch return error.InvalidOAuthResponse;
-}
-
-fn appendQueryEncoded(allocator: std.mem.Allocator, out: *std.ArrayList(u8), input: []const u8) !void {
-    const hex = "0123456789ABCDEF";
-    for (input) |c| {
-        const is_unreserved = std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~';
-        if (is_unreserved) {
-            try out.append(allocator, c);
-        } else {
-            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0F] });
-        }
-    }
 }

@@ -2,6 +2,10 @@
 //! Provides ergonomic JSON/error response helpers, access to configured services
 //! (DB, Storage, Redis, Jobs, WebSocket Hub), and automatic `pub const hidden` field filtering.
 //!
+//! Zig 0.16.0 learning references:
+//! - Thread-local variables (`threadlocal`): https://ziglang.org/documentation/0.16.0/#Thread-Local-Variables
+//! - Custom JSON serialization (`jsonStringify`): https://ziglang.org/documentation/0.16.0/std/#std.json.Stringify
+//!
 //! Contributor notes:
 //! - **Arena lifetime**: `ctx.arena` is backed by `http.zig`'s per-request arena and is
 //!   reclaimed automatically after the response is flushed. Never store pointers to
@@ -10,12 +14,13 @@
 //!   and downstream handlers/templates (`ctx.user(T)`, `{user}`) without changing the
 //!   `Context` layout. `Handler.dispatch` always resets it via `defer resetRequestUser()`.
 //! - **PublicView**: `wrapPublic` checks at comptime (`needsPublicWrap`) whether a type
-//!   (or any nested struct/slice) declares `pub const hidden`; types without hidden fields
-//!   pass straight through with zero wrapper overhead.
+//!   (or any nested struct/slice) declares `pub const hidden` or `projection.hidden_fields_marker`;
+//!   types without hidden fields pass straight through with zero wrapper overhead.
 
 const std = @import("std");
 const httpz = @import("httpz");
 const db_iface = @import("../db/database.zig");
+const projection = @import("../db/projection.zig");
 const Dict = @import("../types/dict.zig").Dict;
 const config = @import("config.zig");
 const status_mod = @import("status.zig");
@@ -275,7 +280,7 @@ pub const Context = struct {
     pub fn verifyRefreshCookie(self: *Context) !jwt.Claims {
         const auth_cfg = self.auth orelse return error.AuthNotConfigured;
         const token = self.cookie(auth_cfg.refresh_cookie_name) orelse return error.MissingRefreshCookie;
-        const claims = try jwt.verify(self.arena, self.io, auth_cfg.jwt_secret, token);
+        const claims = try jwt.verifyLeaky(self.arena, self.io, auth_cfg.jwt_secret, token);
         if (!std.mem.eql(u8, claims.token_type, "refresh")) return error.InvalidRefreshToken;
         if (self.redis) |rc| {
             if (claims.jti) |jti| {
@@ -748,7 +753,7 @@ pub fn PublicView(comptime T: type) type {
                 .@"struct" => {
                     try jw.beginObject();
                     inline for (@typeInfo(T).@"struct".fields) |f| {
-                        if (comptime !isHiddenField(T, f.name) and !std.mem.eql(u8, f.name, "__korent_hidden_fields")) {
+                        if (comptime !isHiddenField(T, f.name) and !std.mem.eql(u8, f.name, projection.hidden_fields_marker)) {
                             if (!isDynamicHiddenField(self.inner, f.name)) {
                                 try jw.objectField(f.name);
                                 try jw.write(wrapPublic(@field(self.inner, f.name)));
@@ -782,8 +787,8 @@ pub fn PublicView(comptime T: type) type {
 }
 
 fn isDynamicHiddenField(value: anytype, comptime name: []const u8) bool {
-    if (comptime @hasField(@TypeOf(value), "__korent_hidden_fields")) {
-        for (@field(value, "__korent_hidden_fields")) |hidden_name| {
+    if (comptime @hasField(@TypeOf(value), projection.hidden_fields_marker)) {
+        for (@field(value, projection.hidden_fields_marker)) |hidden_name| {
             if (std.mem.eql(u8, hidden_name, name)) return true;
         }
     }
@@ -801,7 +806,7 @@ fn isHiddenField(comptime T: type, comptime name: []const u8) bool {
 fn needsPublicWrap(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .@"struct" => blk: {
-            if (@hasDecl(T, "hidden") or @hasField(T, "__korent_hidden_fields")) break :blk true;
+            if (@hasDecl(T, "hidden") or @hasField(T, projection.hidden_fields_marker)) break :blk true;
             inline for (@typeInfo(T).@"struct".fields) |field| {
                 if (needsPublicWrap(field.type)) break :blk true;
             }
