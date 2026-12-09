@@ -12,22 +12,35 @@
 //!   - Built-in filters: `title`, `capitalize`, `lower`, `upper`, `trim`, `urlencode`, `escape`/`e`, `safe`,
 //!     `default`/`d`, `length`/`count`, `join`, `replace`, `truncate`, `first`, `last`, `reverse`, `abs`, `int`, `string`, `json`
 //!
-//! Contributor notes (Architecture):
-//! - Pipeline: `lexer.zig` (tokenizes template markup) -> `parser.zig` (builds `ast.zig` tree)
-//!   -> `engine.zig` (walks AST, manages lexical scopes & component slots) + `expr.zig`
-//!   (evaluates expressions, filters, and helpers) + `value.zig` (dynamic `Value` & escaping).
-//! - Memory model: Every render creates a temporary `std.heap.ArenaAllocator` for AST nodes,
-//!   scopes, and intermediate strings, then duplicates only the final rendered HTML into
-//!   `out_allocator` before tearing down the arena in one shot.
-//! - Scoping: `Scope.isolated = true` marks a component boundary so components only see
-//!   globals, request defaults, and explicitly passed `@props(...)`. `@for` loops reuse a
-//!   single `Scope` hash map across iterations via `clearRetainingCapacity()`.
+//! Zig 0.16.0 learning references:
+//! - `std.heap.ArenaAllocator` & `std.heap.stackFallback`:
+//!   https://ziglang.org/documentation/0.16.0/#Memory
+//! - `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
+//! - Function pointers & `*anyopaque` callbacks: https://ziglang.org/documentation/0.16.0/#Pointers
+//!
+//! Architecture & assumptions:
+//! - **Pipeline**: `lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` (`RenderState`)
+//!   + `expr.zig` + `filters.zig` + `value.zig`.
+//! - **Thread-safety (freeze-before-serve)**: `Engine` has no internal locks. All
+//!   `addTemplate`, `precompile`, `addGlobal`, `addHelper`, and `addRoute` calls must finish
+//!   during startup before worker threads invoke `render*` or `urlFor`.
+//! - **Borrowed slices**: `addTemplate`, `addGlobal`, and `addHelper` store caller slices
+//!   without copying; those slices (e.g. `@embedFile` literals) must outlive `Engine`.
+//!   `precompile` loads filesystem sources into `Engine.ast_arena`.
+//! - **Memory model**: Each render uses a stack-backed `ArenaAllocator` (`stackFallback(4096, out_allocator)`)
+//!   for AST/scope/expression scratch work while writing the rendered HTML directly into an
+//!   `out_allocator`-backed `ArrayList` (eliminating a second full-page copy).
+//! - **Scoping**: Small scopes (<= 8 bindings, including all `@for` loops) stay inline on the
+//!   `Scope` struct without hash-map allocations. `Scope.isolated = true` marks a component
+//!   boundary; lookup falls back directly to `defaults` and `Engine.globals` without cloning
+//!   them into every scope.
 
 const std = @import("std");
 const val_mod = @import("value.zig");
 const expr_mod = @import("expr.zig");
 const ast_mod = @import("ast.zig");
 const parser_mod = @import("parser.zig");
+const encoding = @import("../core/encoding.zig");
 
 pub const Value = val_mod.Value;
 pub const Field = val_mod.Field;
@@ -149,13 +162,17 @@ pub const Engine = struct {
     /// and pre-parses its AST so repeated renders skip lexing and parsing entirely.
     pub fn addTemplate(self: *Engine, name: []const u8, source: []const u8) std.mem.Allocator.Error!void {
         try self.embedded.put(self.allocator, name, source);
-        // Best-effort precompile: syntax errors are deferred to render time so tests
+        // Best-effort precompile: template syntax errors are deferred to render time so tests
         // registering intentionally invalid templates still observe parse errors on render.
+        // OutOfMemory is always propagated.
         const ast_alloc = try self.ensureAstArena();
         if (parser_mod.parse(ast_alloc, source)) |doc| {
             try self.compiled.put(self.allocator, name, doc);
-        } else |_| {
-            _ = self.compiled.remove(name);
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                _ = self.compiled.remove(name);
+            },
         }
     }
 
@@ -182,15 +199,20 @@ pub const Engine = struct {
     /// Registers a named route pattern for `url_for("users.show", user_id=...)` in templates and `ctx.urlFor(...)`.
     pub fn addRoute(self: *Engine, route_name: []const u8, pattern: []const u8) std.mem.Allocator.Error!void {
         const name_copy = try self.allocator.dupe(u8, route_name);
+        errdefer self.allocator.free(name_copy);
         try self.owned_route_bufs.append(self.allocator, name_copy);
+
         const pat_copy = try self.allocator.dupe(u8, pattern);
+        errdefer self.allocator.free(pat_copy);
         try self.owned_route_bufs.append(self.allocator, pat_copy);
+
         try self.routes.put(self.allocator, name_copy, pat_copy);
     }
 
     /// Resolves a named route into a concrete URL path (substituting `:param` segments and appending extra params as query strings).
     pub fn urlFor(self: *const Engine, out_allocator: std.mem.Allocator, route_name: []const u8, params: anytype) Error![]u8 {
-        var arena_state = std.heap.ArenaAllocator.init(out_allocator);
+        var sfa = std.heap.stackFallback(1024, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
@@ -223,12 +245,15 @@ pub const Engine = struct {
         defaults: []const Field,
         context: anytype,
     ) Error![]u8 {
-        var arena_state = std.heap.ArenaAllocator.init(out_allocator);
+        try validateTemplateName(name);
+
+        var sfa = std.heap.stackFallback(4096, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
         if (self.lookupCompiled(name)) |doc| {
-            return self.renderDocumentInto(arena, out_allocator, doc, 256, defaults, context);
+            return self.renderDocumentInto(arena, out_allocator, doc, doc.source_len, defaults, context);
         }
         const source = try self.loadSource(arena, name);
         return self.renderSourceInto(arena, out_allocator, source, defaults, context);
@@ -275,12 +300,13 @@ pub const Engine = struct {
         context: anytype,
     ) Error![]u8 {
         const root_val = try Value.from(arena, context);
-        var state = try RenderState.init(arena, self, defaults, root_val);
+        var state = try RenderState.init(arena, out_allocator, self, defaults, root_val);
 
         var out: std.ArrayList(u8) = .empty;
-        try out.ensureTotalCapacity(arena, initial_cap);
+        errdefer out.deinit(out_allocator);
+        try out.ensureTotalCapacity(out_allocator, @max(initial_cap, 256));
         try state.renderParsedDocument(document, &out);
-        return out_allocator.dupe(u8, out.items);
+        return out.toOwnedSlice(out_allocator);
     }
 
     /// Renders an inline template `source` with full access to the engine's components and includes.
@@ -289,7 +315,8 @@ pub const Engine = struct {
     }
 
     pub fn renderStringWithAllocator(self: *const Engine, out_allocator: std.mem.Allocator, source: []const u8, context: anytype) Error![]u8 {
-        var arena_state = std.heap.ArenaAllocator.init(out_allocator);
+        var sfa = std.heap.stackFallback(4096, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
@@ -305,13 +332,13 @@ pub const Engine = struct {
         context: anytype,
     ) Error![]u8 {
         const root_val = try Value.from(arena, context);
-        var state = try RenderState.init(arena, self, defaults, root_val);
+        var state = try RenderState.init(arena, out_allocator, self, defaults, root_val);
 
         var out: std.ArrayList(u8) = .empty;
-        // Pre-reserve source length as a lower-bound heuristic to avoid early growth reallocs.
-        try out.ensureTotalCapacity(arena, source.len);
+        errdefer out.deinit(out_allocator);
+        try out.ensureTotalCapacity(out_allocator, @max(source.len, 64));
         try state.renderDocument(source, &out);
-        return out_allocator.dupe(u8, out.items);
+        return out.toOwnedSlice(out_allocator);
     }
 
     /// Loads a template by name, allowing `.kora.html` files to be referenced either by their
@@ -373,8 +400,9 @@ fn readFromDir(io: std.Io, arena: std.mem.Allocator, root_dir: []const u8, name:
     const full_path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, root_dir, "/\\"), name });
     if (std.Io.Dir.cwd().readFileAlloc(io, full_path, arena, .limited(4 * 1024 * 1024))) |data| {
         return data;
-    } else |_| {
-        return null;
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
     }
 }
 
@@ -393,10 +421,53 @@ fn validateTemplateName(name: []const u8) Error!void {
 // Internal Render State
 // ============================================================================
 
+/// Lexical variable scope with an 8-entry inline fast path so loop/block/small-page
+/// scopes never allocate or hash into a `StringHashMapUnmanaged`.
 const Scope = struct {
-    vars: std.StringHashMapUnmanaged(Value) = .empty,
-    /// When `true` (root or component body), variable lookup stops here.
+    const inline_cap = 8;
+
+    inline_entries: [inline_cap]Field = undefined,
+    inline_len: u8 = 0,
+    overflow: std.StringHashMapUnmanaged(Value) = .empty,
+    /// When `true` (root or component body), variable lookup stops here before falling
+    /// back to `defaults` and `Engine.globals`.
     isolated: bool = false,
+
+    fn get(self: *const Scope, name: []const u8) ?Value {
+        for (self.inline_entries[0..self.inline_len]) |entry| {
+            if (std.mem.eql(u8, entry.key, name)) return entry.value;
+        }
+        if (self.overflow.count() > 0) {
+            return self.overflow.get(name);
+        }
+        return null;
+    }
+
+    fn contains(self: *const Scope, name: []const u8) bool {
+        return self.get(name) != null;
+    }
+
+    fn put(self: *Scope, arena: std.mem.Allocator, name: []const u8, value: Value) std.mem.Allocator.Error!void {
+        for (self.inline_entries[0..self.inline_len]) |*entry| {
+            if (std.mem.eql(u8, entry.key, name)) {
+                entry.value = value;
+                return;
+            }
+        }
+        if (self.inline_len < inline_cap) {
+            self.inline_entries[self.inline_len] = .{ .key = name, .value = value };
+            self.inline_len += 1;
+            return;
+        }
+        try self.overflow.put(arena, name, value);
+    }
+
+    fn clearRetainingCapacity(self: *Scope) void {
+        self.inline_len = 0;
+        if (self.overflow.count() > 0) {
+            self.overflow.clearRetainingCapacity();
+        }
+    }
 };
 
 const SlotFrame = struct {
@@ -407,29 +478,31 @@ const SlotFrame = struct {
 
 const RenderState = struct {
     arena: std.mem.Allocator,
+    out_allocator: std.mem.Allocator,
     engine: *const Engine,
     defaults: []const Field = &.{},
     scopes: std.ArrayList(Scope) = .empty,
     slot_stack: std.ArrayList(SlotFrame) = .empty,
     depth: usize = 0,
 
-    fn init(arena: std.mem.Allocator, engine: *const Engine, defaults: []const Field, root_val: Value) Error!RenderState {
-        var state = RenderState{ .arena = arena, .engine = engine, .defaults = defaults };
+    fn init(
+        arena: std.mem.Allocator,
+        out_allocator: std.mem.Allocator,
+        engine: *const Engine,
+        defaults: []const Field,
+        root_val: Value,
+    ) Error!RenderState {
+        var state = RenderState{
+            .arena = arena,
+            .out_allocator = out_allocator,
+            .engine = engine,
+            .defaults = defaults,
+        };
         var root_scope = Scope{ .isolated = true };
-        // 1. App-wide globals from Engine/TemplatesConfig
-        var git = engine.globals.iterator();
-        while (git.next()) |kv| {
-            try root_scope.vars.put(arena, kv.key_ptr.*, kv.value_ptr.*);
-        }
-        // 2. Per-request defaults (user, is_authenticated, request)
-        for (defaults) |f| {
-            try root_scope.vars.put(arena, f.key, f.value);
-        }
-        // 3. Explicit per-render context (highest precedence)
         switch (root_val) {
             .object => |fields| {
                 for (fields) |f| {
-                    try root_scope.vars.put(arena, f.key, f.value);
+                    try root_scope.put(arena, f.key, f.value);
                 }
             },
             else => {},
@@ -462,15 +535,22 @@ const RenderState = struct {
         while (i > 0) {
             i -= 1;
             const scope = &self.scopes.items[i];
-            if (scope.vars.get(name)) |v| return v;
+            if (scope.get(name)) |v| return v;
             if (scope.isolated) break;
         }
-        return null;
+        // Scan defaults in reverse order so later defaults override earlier ones,
+        // then fall back to app-wide Engine globals without copying them into every scope.
+        var d_idx: usize = self.defaults.len;
+        while (d_idx > 0) {
+            d_idx -= 1;
+            if (std.mem.eql(u8, self.defaults[d_idx].key, name)) return self.defaults[d_idx].value;
+        }
+        return self.engine.globals.get(name);
     }
 
     fn setVar(self: *RenderState, name: []const u8, value: Value) Error!void {
         const top = &self.scopes.items[self.scopes.items.len - 1];
-        try top.vars.put(self.arena, name, value);
+        try top.put(self.arena, name, value);
     }
 
     /// Updates the nearest existing lexical binding (so outer variables can be mutated from
@@ -480,8 +560,8 @@ const RenderState = struct {
         while (i > 0) {
             i -= 1;
             const scope = &self.scopes.items[i];
-            if (scope.vars.contains(name)) {
-                try scope.vars.put(self.arena, name, value);
+            if (scope.contains(name)) {
+                try scope.put(self.arena, name, value);
                 return;
             }
             if (scope.isolated) break;
@@ -523,17 +603,17 @@ const RenderState = struct {
     fn renderAstNodes(self: *RenderState, nodes: []const ast_mod.Node, out: *std.ArrayList(u8)) Error!void {
         for (nodes) |node| {
             switch (node) {
-                .text => |text| try out.appendSlice(self.arena, text),
-                .escaped_at => try out.append(self.arena, '@'),
-                .escaped_open_brace => try out.append(self.arena, '{'),
-                .escaped_close_brace => try out.append(self.arena, '}'),
+                .text => |text| try out.appendSlice(self.out_allocator, text),
+                .escaped_at => try out.append(self.out_allocator, '@'),
+                .escaped_open_brace => try out.append(self.out_allocator, '{'),
+                .escaped_close_brace => try out.append(self.out_allocator, '}'),
                 .output => |output| {
                     const value = try expr_mod.evaluate(self.evalEnv(), output.expression);
-                    try val_mod.appendRendered(self.arena, out, value);
+                    try val_mod.appendRendered(self.out_allocator, out, value);
                 },
                 .raw_output => |output| {
                     const value = try expr_mod.evaluate(self.evalEnv(), output.expression);
-                    try out.appendSlice(self.arena, try value.toString(self.arena));
+                    try val_mod.appendRaw(self.out_allocator, out, value);
                 },
                 .if_block => |block| {
                     var rendered = false;
@@ -573,7 +653,7 @@ const RenderState = struct {
                 .component => |component| try self.renderComponent(component, out),
                 .slot => |slot| try self.renderSlot(slot, out),
                 .named_slot => return error.InvalidTemplateSyntax,
-                .raw_block => |text| try out.appendSlice(self.arena, text),
+                .raw_block => |text| try out.appendSlice(self.out_allocator, text),
             }
         }
     }
@@ -583,16 +663,16 @@ const RenderState = struct {
         switch (iterable) {
             .list => |items| {
                 if (items.len == 0) return self.renderAstNodes(block.empty_body, out);
-                // Push one loop scope and clear it between iterations to reuse the
-                // hash map's backing allocation while keeping per-iteration variables isolated.
                 try self.pushScope(false);
                 defer self.popScope();
                 const loop_scope_idx = self.scopes.items.len - 1;
+                const loop_fields = try self.arena.alloc(Field, 7);
                 for (items, 0..) |item, index| {
-                    self.scopes.items[loop_scope_idx].vars.clearRetainingCapacity();
+                    self.scopes.items[loop_scope_idx].clearRetainingCapacity();
                     if (block.key_name) |key_name| try self.setVar(key_name, .{ .integer = @intCast(index) });
                     try self.setVar(block.name, item);
-                    try self.setVar("loop", try makeLoopObject(self.arena, index, items.len));
+                    fillLoopFields(loop_fields, index, items.len);
+                    try self.setVar("loop", .{ .object = loop_fields });
                     try self.renderAstNodes(block.body, out);
                 }
             },
@@ -601,11 +681,13 @@ const RenderState = struct {
                 try self.pushScope(false);
                 defer self.popScope();
                 const loop_scope_idx = self.scopes.items.len - 1;
+                const loop_fields = try self.arena.alloc(Field, 7);
                 for (fields, 0..) |field, index| {
-                    self.scopes.items[loop_scope_idx].vars.clearRetainingCapacity();
+                    self.scopes.items[loop_scope_idx].clearRetainingCapacity();
                     if (block.key_name) |key_name| try self.setVar(key_name, .{ .string = field.key });
                     try self.setVar(block.name, field.value);
-                    try self.setVar("loop", try makeLoopObject(self.arena, index, fields.len));
+                    fillLoopFields(loop_fields, index, fields.len);
+                    try self.setVar("loop", .{ .object = loop_fields });
                     try self.renderAstNodes(block.body, out);
                 }
             },
@@ -653,10 +735,6 @@ const RenderState = struct {
         try self.pushScope(true);
         defer self.popScope();
 
-        var globals = self.engine.globals.iterator();
-        while (globals.next()) |entry| try self.setVar(entry.key_ptr.*, entry.value_ptr.*);
-        for (self.defaults) |field| try self.setVar(field.key, field.value);
-
         for (document.props) |prop_name| {
             var found = false;
             for (attribute_values) |attribute| {
@@ -670,7 +748,10 @@ const RenderState = struct {
         for (attribute_values) |attribute| {
             var is_prop = false;
             for (document.props) |prop_name| {
-                if (std.mem.eql(u8, attribute.key, prop_name)) is_prop = true;
+                if (std.mem.eql(u8, attribute.key, prop_name)) {
+                    is_prop = true;
+                    break;
+                }
             }
             if (!is_prop) return error.InvalidTemplateSyntax;
         }
@@ -692,10 +773,18 @@ const RenderState = struct {
             if (frame.default_nodes.len > 0) selected = frame.default_nodes;
         } else {
             for (frame.named_slots) |named| {
-                if (std.mem.eql(u8, named.name, slot.name)) selected = named.children;
+                if (std.mem.eql(u8, named.name, slot.name)) {
+                    selected = named.children;
+                    break;
+                }
             }
         }
         const content = selected orelse return self.renderAstNodes(slot.fallback, out);
+
+        // Pop the component's own SlotFrame while evaluating caller slot content so
+        // nested slot forwarding (`<Outer><slot /></Outer>`) resolves against the outer frame.
+        const popped_frame = self.slot_stack.pop().?;
+        defer self.slot_stack.appendAssumeCapacity(popped_frame);
 
         // Slot content renders in the caller's lexical scope, not inside the component's isolated scope.
         const current_scope_len = self.scopes.items.len;
@@ -734,8 +823,7 @@ const RenderState = struct {
 // Value helpers
 // ============================================================================
 
-fn makeLoopObject(allocator: std.mem.Allocator, idx: usize, len: usize) Error!Value {
-    const fields = try allocator.alloc(Field, 7);
+fn fillLoopFields(fields: []Field, idx: usize, len: usize) void {
     fields[0] = .{ .key = "index", .value = .{ .integer = @intCast(idx + 1) } };
     fields[1] = .{ .key = "index0", .value = .{ .integer = @intCast(idx) } };
     fields[2] = .{ .key = "revindex", .value = .{ .integer = @intCast(len - idx) } };
@@ -743,7 +831,6 @@ fn makeLoopObject(allocator: std.mem.Allocator, idx: usize, len: usize) Error!Va
     fields[4] = .{ .key = "first", .value = .{ .boolean = idx == 0 } };
     fields[5] = .{ .key = "last", .value = .{ .boolean = idx + 1 == len } };
     fields[6] = .{ .key = "length", .value = .{ .integer = @intCast(len) } };
-    return .{ .object = fields };
 }
 
 fn evalRange(allocator: std.mem.Allocator, args: expr_mod.CallArgs) Error!Value {
@@ -779,7 +866,13 @@ fn evalRange(allocator: std.mem.Allocator, args: expr_mod.CallArgs) Error!Value 
 /// remaining key-value pairs as percent-encoded query parameters.
 pub fn buildRouteUrl(allocator: std.mem.Allocator, pattern: []const u8, params: []const Field) Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
-    var used = try allocator.alloc(bool, params.len);
+    try out.ensureTotalCapacity(allocator, pattern.len + params.len * 16);
+
+    var used_stack: [64]bool = undefined;
+    const used: []bool = if (params.len <= used_stack.len)
+        used_stack[0..params.len]
+    else
+        try allocator.alloc(bool, params.len);
     @memset(used, false);
 
     var it = std.mem.splitScalar(u8, pattern, '/');
@@ -796,7 +889,7 @@ pub fn buildRouteUrl(allocator: std.mem.Allocator, pattern: []const u8, params: 
             for (params, 0..) |p, idx| {
                 if (std.mem.eql(u8, p.key, pname)) {
                     const str_val = try p.value.toString(allocator);
-                    try appendUrlEncoded(allocator, &out, str_val);
+                    try encoding.appendPercentEncoded(allocator, &out, str_val, true);
                     used[idx] = true;
                     found = true;
                     break;
@@ -814,22 +907,11 @@ pub fn buildRouteUrl(allocator: std.mem.Allocator, pattern: []const u8, params: 
         if (used[idx] or p.value == .null) continue;
         try out.append(allocator, if (!has_query) '?' else '&');
         has_query = true;
-        try appendUrlEncoded(allocator, &out, p.key);
+        try encoding.appendPercentEncoded(allocator, &out, p.key, true);
         try out.append(allocator, '=');
         const str_val = try p.value.toString(allocator);
-        try appendUrlEncoded(allocator, &out, str_val);
+        try encoding.appendPercentEncoded(allocator, &out, str_val, true);
     }
 
     return out.toOwnedSlice(allocator);
-}
-
-fn appendUrlEncoded(allocator: std.mem.Allocator, out: *std.ArrayList(u8), input: []const u8) std.mem.Allocator.Error!void {
-    const hex = "0123456789ABCDEF";
-    for (input) |c| {
-        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') {
-            try out.append(allocator, c);
-        } else {
-            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0f] });
-        }
-    }
 }

@@ -1,3 +1,11 @@
+//! Recursive-descent Kora template parser (`lexer.zig` tokens -> `ast.zig` tree).
+//!
+//! Memory & performance assumptions:
+//! - AST node slices live inside `allocator` (either the per-render arena or `Engine.ast_arena`).
+//! - The temporary token array is freed at the end of `parse` via `defer tokens.deinit(allocator)`
+//!   so precompiled AST caches never retain dead token buffers.
+//! - All string slices inside AST nodes point directly into `source` (zero string copies).
+
 const std = @import("std");
 const ast = @import("ast.zig");
 const lexer_mod = @import("lexer.zig");
@@ -34,6 +42,7 @@ const Parser = struct {
         var props: []const []const u8 = &.{};
         const original_index = self.index;
         var before_props: std.ArrayList(ast.Node) = .empty;
+        defer before_props.deinit(self.allocator);
 
         while (self.index < self.tokens.len) {
             const token = self.tokens[self.index];
@@ -47,7 +56,7 @@ const Parser = struct {
                 continue;
             }
             if (token.kind == .directive and std.mem.eql(u8, token.name, "props")) {
-                self.trimControlLine(&before_props, token);
+                self.trimControlLine(&before_props);
                 props = try self.parseProps(token.content);
                 self.index += 1;
                 break;
@@ -60,10 +69,15 @@ const Parser = struct {
         const parsed = try self.parseNodes(null);
         if (parsed.stop != .eof) return error.UnexpectedTemplateToken;
 
+        if (before_props.items.len == 0) {
+            return .{ .props = props, .nodes = parsed.nodes, .source_len = self.source.len };
+        }
+
         var nodes = std.ArrayList(ast.Node).empty;
-        try nodes.appendSlice(self.allocator, before_props.items);
-        try nodes.appendSlice(self.allocator, parsed.nodes);
-        return .{ .props = props, .nodes = try nodes.toOwnedSlice(self.allocator) };
+        try nodes.ensureTotalCapacity(self.allocator, before_props.items.len + parsed.nodes.len);
+        nodes.appendSliceAssumeCapacity(before_props.items);
+        nodes.appendSliceAssumeCapacity(parsed.nodes);
+        return .{ .props = props, .nodes = try nodes.toOwnedSlice(self.allocator), .source_len = self.source.len };
     }
 
     fn parseNodes(self: *Parser, closing_component: ?[]const u8) Error!ParsedNodes {
@@ -97,20 +111,20 @@ const Parser = struct {
                     self.index += 1;
                 },
                 .comment => {
-                    if (token.line_only) self.trimControlLine(&nodes, token);
+                    if (token.line_only) self.trimControlLine(&nodes);
                     self.index += 1;
                 },
                 .block_close => {
                     self.index += 1;
-                    if (token.line_only) self.trimControlLine(&nodes, token);
+                    if (token.line_only) self.trimControlLine(&nodes);
                     return .{ .nodes = try nodes.toOwnedSlice(self.allocator), .stop = .block_close };
                 },
                 .directive => {
                     if (std.mem.eql(u8, token.name, "else")) {
-                        if (token.line_only) self.trimControlLine(&nodes, token);
+                        if (token.line_only) self.trimControlLine(&nodes);
                         return .{ .nodes = try nodes.toOwnedSlice(self.allocator), .stop = .else_directive };
                     }
-                    if (token.line_only) self.trimControlLine(&nodes, token);
+                    if (token.line_only) self.trimControlLine(&nodes);
                     try nodes.append(self.allocator, try self.parseDirective(token));
                 },
                 .component_open => try nodes.append(self.allocator, try self.parseComponent(token)),
@@ -144,7 +158,7 @@ const Parser = struct {
         if (std.mem.eql(u8, token.name, "with")) return self.parseWith(token);
         if (std.mem.eql(u8, token.name, "set")) {
             self.index += 1;
-            return .{ .set = try parseAssignment(self.allocator, token.content["set".len..]) };
+            return .{ .set = try parseAssignment(token.content["set".len..]) };
         }
         if (std.mem.eql(u8, token.name, "include")) {
             self.index += 1;
@@ -229,7 +243,7 @@ const Parser = struct {
         var splitter = CommaSplitter{ .input = raw };
         while (splitter.next()) |piece| {
             const trimmed = std.mem.trim(u8, piece, " \t\r\n");
-            if (trimmed.len > 0) try assignments.append(self.allocator, try parseAssignment(self.allocator, trimmed));
+            if (trimmed.len > 0) try assignments.append(self.allocator, try parseAssignment(trimmed));
         }
 
         self.index += 1;
@@ -354,9 +368,8 @@ const Parser = struct {
         return names.toOwnedSlice(self.allocator);
     }
 
-    fn trimControlLine(self: *Parser, nodes: *std.ArrayList(ast.Node), token: lexer_mod.Token) void {
+    fn trimControlLine(self: *Parser, nodes: *std.ArrayList(ast.Node)) void {
         _ = self;
-        _ = token;
         if (nodes.items.len == 0) return;
         const last = &nodes.items[nodes.items.len - 1];
         if (last.* != .text) return;
@@ -387,6 +400,8 @@ const Parser = struct {
 
 pub fn parse(allocator: std.mem.Allocator, source: []const u8) Error!ast.Document {
     var tokens: std.ArrayList(lexer_mod.Token) = .empty;
+    defer tokens.deinit(allocator);
+
     var lexer = lexer_mod.Lexer.init(source);
     while (try lexer.next()) |token| {
         try tokens.append(allocator, token);
@@ -399,13 +414,13 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8) Error!ast.Documen
     return parser.parseDocument();
 }
 
-fn parseAssignment(allocator: std.mem.Allocator, source: []const u8) Error!ast.Assignment {
+fn parseAssignment(source: []const u8) Error!ast.Assignment {
     const eq = std.mem.indexOfScalar(u8, source, '=') orelse return error.InvalidTemplateSyntax;
     const name = std.mem.trim(u8, source[0..eq], " \t\r\n");
     var expression = std.mem.trim(u8, source[eq + 1 ..], " \t\r\n");
     if (std.mem.endsWith(u8, expression, ";")) expression = std.mem.trimEnd(u8, expression[0 .. expression.len - 1], " \t\r\n");
     if (!isIdentifier(name) or expression.len == 0) return error.InvalidTemplateSyntax;
-    return .{ .name = try allocator.dupe(u8, name), .expression = expression };
+    return .{ .name = name, .expression = expression };
 }
 
 fn unwrapParens(source: []const u8) Error![]const u8 {

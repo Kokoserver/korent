@@ -2,20 +2,42 @@
 //! Supports primitives, optionals, slices/arrays, nested structs, Korent DB/validation
 //! field wrappers (`.value`), `korent.Uuid`, enums, and safe (pre-escaped) HTML strings.
 //!
-//! Contributor notes:
+//! Zig 0.16.0 learning references:
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//! - Compile-time type reflection (`@typeInfo`): https://ziglang.org/documentation/0.16.0/#Type-Reflection
+//! - Switch expressions: https://ziglang.org/documentation/0.16.0/#switch
+//!
+//! Assumptions & invariants:
 //! - **XSS safety**: `.string` values are always HTML-escaped when rendered via
 //!   `appendRendered`, whereas `.safe_string` values (from `| safe`, `| escape`, or
-//!   trusted helpers) are emitted verbatim.
-//! - **Chunked escaping**: Both `appendHtmlEscaped` and `appendJson` scan for the next
-//!   special byte and copy safe runs in bulk (`appendSlice`) rather than byte-by-byte,
-//!   so plain strings copy with a single `memcpy`.
+//!   trusted helpers) are emitted verbatim. `{! ... !}` invokes `appendRaw`, which emits
+//!   `.string` verbatim without HTML escaping.
+//! - **Arena allocator contract**: `Value.from`, `Value.fromPublic`, `toString`, `toJson`,
+//!   `appendRendered`, and `appendRaw` allocate into the per-render arena and do not free
+//!   intermediate allocations individually.
+//! - **Privacy (`fromPublic`)**: Recursively strips any field listed in `pub const hidden`
+//!   (and runtime `__korent_hidden_fields` from `ModelRegistry.load`) across nested structs,
+//!   optionals, slices, and arrays.
+//! - **Unsupported types**: `Value.from` coerces unions (other than `Value`), many-item/C
+//!   pointers, and opaque types to `.null`.
 
 const std = @import("std");
 const Uuid = @import("../types/uuid.zig").Uuid;
+const encoding = @import("../core/encoding.zig");
 
 pub const Field = struct {
     key: []const u8,
     value: Value,
+};
+
+pub const KwArg = struct {
+    name: []const u8,
+    value: Value,
+};
+
+pub const CallArgs = struct {
+    positional: []const Value = &.{},
+    kwargs: []const KwArg = &.{},
 };
 
 pub const Value = union(enum) {
@@ -32,6 +54,20 @@ pub const Value = union(enum) {
     /// Converts any Zig value (primitives, structs, nested structs, slices, optionals,
     /// Korent field wrappers, `Uuid`, enums) into a `Value` allocated in `allocator`.
     pub fn from(allocator: std.mem.Allocator, input: anytype) std.mem.Allocator.Error!Value {
+        return convertZigValue(allocator, input, false);
+    }
+
+    /// Converts any Zig value into a template `Value`, recursively omitting any field
+    /// listed in `pub const hidden` (e.g. `password_hash`) so secrets never leak to HTML.
+    pub fn fromPublic(allocator: std.mem.Allocator, input: anytype) std.mem.Allocator.Error!Value {
+        return convertZigValue(allocator, input, true);
+    }
+
+    fn convertZigValue(
+        allocator: std.mem.Allocator,
+        input: anytype,
+        comptime strip_hidden: bool,
+    ) std.mem.Allocator.Error!Value {
         const T = @TypeOf(input);
         if (T == Value) return input;
         if (T == Uuid) {
@@ -42,7 +78,7 @@ pub const Value = union(enum) {
 
         return switch (@typeInfo(T)) {
             .null, .void => .null,
-            .optional => if (input) |inner| try from(allocator, inner) else .null,
+            .optional => if (input) |inner| try convertZigValue(allocator, inner, strip_hidden) else .null,
             .bool => .{ .boolean = input },
             .int, .comptime_int => .{ .integer = @intCast(input) },
             .float, .comptime_float => .{ .float = @floatCast(input) },
@@ -52,7 +88,7 @@ pub const Value = union(enum) {
                     if (ptr.child == u8) break :blk .{ .string = input };
                     const items = try allocator.alloc(Value, input.len);
                     for (input, 0..) |elem, i| {
-                        items[i] = try from(allocator, elem);
+                        items[i] = try convertZigValue(allocator, elem, strip_hidden);
                     }
                     break :blk .{ .list = items };
                 },
@@ -61,11 +97,11 @@ pub const Value = union(enum) {
                         if (arr.child == u8) break :blk .{ .string = input[0..] };
                         const items = try allocator.alloc(Value, arr.len);
                         for (input.*, 0..) |elem, i| {
-                            items[i] = try from(allocator, elem);
+                            items[i] = try convertZigValue(allocator, elem, strip_hidden);
                         }
                         break :blk .{ .list = items };
                     },
-                    else => try from(allocator, input.*),
+                    else => try convertZigValue(allocator, input.*, strip_hidden),
                 },
                 else => .null,
             },
@@ -73,28 +109,50 @@ pub const Value = union(enum) {
                 if (arr.child == u8) break :blk .{ .string = try allocator.dupe(u8, &input) };
                 const items = try allocator.alloc(Value, arr.len);
                 for (input, 0..) |elem, i| {
-                    items[i] = try from(allocator, elem);
+                    items[i] = try convertZigValue(allocator, elem, strip_hidden);
                 }
                 break :blk .{ .list = items };
             },
             .@"struct" => |info| blk: {
                 // Unwrap Korent DB / validation field wrappers (e.g. CharField, EmailField, IntField, UuidField).
                 if (@hasDecl(T, "is_db_field") or @hasDecl(T, "is_validated_field")) {
-                    break :blk try from(allocator, input.value);
+                    break :blk try convertZigValue(allocator, input.value, strip_hidden);
                 }
                 if (info.is_tuple) {
                     const items = try allocator.alloc(Value, info.fields.len);
                     inline for (info.fields, 0..) |f, i| {
-                        items[i] = try from(allocator, @field(input, f.name));
+                        items[i] = try convertZigValue(allocator, @field(input, f.name), strip_hidden);
                     }
                     break :blk .{ .list = items };
                 }
-                const fields = try allocator.alloc(Field, info.fields.len);
-                inline for (info.fields, 0..) |f, i| {
-                    fields[i] = .{
-                        .key = f.name,
-                        .value = try from(allocator, @field(input, f.name)),
-                    };
+
+                if (comptime strip_hidden and @hasField(T, "__korent_hidden_fields")) {
+                    var list: std.ArrayList(Field) = .empty;
+                    try list.ensureTotalCapacity(allocator, info.fields.len);
+                    inline for (info.fields) |f| {
+                        if (comptime !std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name)) {
+                            if (!isRuntimeHidden(input, f.name)) {
+                                try list.append(allocator, .{
+                                    .key = f.name,
+                                    .value = try convertZigValue(allocator, @field(input, f.name), true),
+                                });
+                            }
+                        }
+                    }
+                    break :blk .{ .object = try list.toOwnedSlice(allocator) };
+                }
+
+                const visible_count = comptime countVisibleFields(T, strip_hidden);
+                const fields = try allocator.alloc(Field, visible_count);
+                comptime var out_idx: usize = 0;
+                inline for (info.fields) |f| {
+                    if (comptime !strip_hidden or (!std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name))) {
+                        fields[out_idx] = .{
+                            .key = f.name,
+                            .value = try convertZigValue(allocator, @field(input, f.name), strip_hidden),
+                        };
+                        out_idx += 1;
+                    }
                 }
                 break :blk .{ .object = fields };
             },
@@ -102,30 +160,31 @@ pub const Value = union(enum) {
         };
     }
 
-    /// Converts any Zig struct into a template `Value`, automatically omitting any field
-    /// listed in `pub const hidden` (e.g. `password_hash`) so secrets never leak to HTML.
-    pub fn fromPublic(allocator: std.mem.Allocator, input: anytype) std.mem.Allocator.Error!Value {
-        const T = @TypeOf(input);
-        if (@typeInfo(T) != .@"struct" or !@hasDecl(T, "hidden")) {
-            return from(allocator, input);
+    fn isComptimeHidden(comptime T: type, comptime field_name: []const u8) bool {
+        if (!@hasDecl(T, "hidden")) return false;
+        for (T.hidden) |h| {
+            if (std.mem.eql(u8, h, field_name)) return true;
         }
+        return false;
+    }
+
+    fn isRuntimeHidden(input: anytype, comptime field_name: []const u8) bool {
+        for (@field(input, "__korent_hidden_fields")) |h| {
+            if (std.mem.eql(u8, h, field_name)) return true;
+        }
+        return false;
+    }
+
+    fn countVisibleFields(comptime T: type, comptime strip_hidden: bool) usize {
         const info = @typeInfo(T).@"struct";
-        var list: std.ArrayList(Field) = .empty;
-        inline for (info.fields) |f| {
-            const is_hidden = comptime blk: {
-                for (T.hidden) |h| {
-                    if (std.mem.eql(u8, h, f.name)) break :blk true;
-                }
-                break :blk false;
-            };
-            if (!is_hidden) {
-                try list.append(allocator, .{
-                    .key = f.name,
-                    .value = try fromPublic(allocator, @field(input, f.name)),
-                });
+        if (!strip_hidden) return info.fields.len;
+        var n: usize = 0;
+        for (info.fields) |f| {
+            if (!std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name)) {
+                n += 1;
             }
         }
-        return .{ .object = try list.toOwnedSlice(allocator) };
+        return n;
     }
 
     /// Looks up a field by name on an `.object` value.
@@ -246,6 +305,17 @@ pub const Value = union(enum) {
                 },
                 else => false,
             },
+            .object => |a| switch (right) {
+                .object => |b| {
+                    if (a.len != b.len) return false;
+                    for (a) |fa| {
+                        const fb = right.getField(fa.key) orelse return false;
+                        if (!eql(fa.value, fb)) return false;
+                    }
+                    return true;
+                },
+                else => false,
+            },
             else => false,
         };
     }
@@ -294,6 +364,16 @@ pub const Value = union(enum) {
     }
 };
 
+fn appendFloat(allocator: std.mem.Allocator, out: *std.ArrayList(u8), f: f64) std.mem.Allocator.Error!void {
+    var buf: [64]u8 = undefined;
+    if (std.fmt.bufPrint(&buf, "{d}", .{f})) |text| {
+        try out.appendSlice(allocator, text);
+    } else |_| {
+        const text = try std.fmt.allocPrint(allocator, "{d}", .{f});
+        try out.appendSlice(allocator, text);
+    }
+}
+
 /// Writes a `Value` to `out`, HTML-escaping `.string` values while emitting trusted
 /// `.safe_string` values verbatim (produced by `| safe`, `| escape`, or helpers).
 pub fn appendRendered(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Value) std.mem.Allocator.Error!void {
@@ -302,24 +382,31 @@ pub fn appendRendered(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
         .string => |text| try appendHtmlEscaped(allocator, out, text),
         .safe_string => |text| try out.appendSlice(allocator, text),
         .integer => |n| {
-            var buf: [32]u8 = undefined;
-            const text = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
-            try out.appendSlice(allocator, text);
+            var buf: [21]u8 = undefined;
+            try out.appendSlice(allocator, encoding.formatIntBuf(&buf, n));
         },
-        .float => |f| {
-            var buf: [64]u8 = undefined;
-            if (std.fmt.bufPrint(&buf, "{d}", .{f})) |text| {
-                try out.appendSlice(allocator, text);
-            } else |_| {
-                const text = try std.fmt.allocPrint(allocator, "{d}", .{f});
-                try out.appendSlice(allocator, text);
-            }
-        },
+        .float => |f| try appendFloat(allocator, out, f),
         .boolean => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
         .list, .object => {
             const json = try value.toJson(allocator);
             try appendHtmlEscaped(allocator, out, json);
         },
+    }
+}
+
+/// Writes a `Value` to `out` verbatim without HTML escaping (used by `{! ... !}`).
+/// Avoids intermediate heap allocations for integers, floats, booleans, lists, and objects.
+pub fn appendRaw(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Value) std.mem.Allocator.Error!void {
+    switch (value) {
+        .null => {},
+        .string, .safe_string => |text| try out.appendSlice(allocator, text),
+        .integer => |n| {
+            var buf: [21]u8 = undefined;
+            try out.appendSlice(allocator, encoding.formatIntBuf(&buf, n));
+        },
+        .float => |f| try appendFloat(allocator, out, f),
+        .boolean => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
+        .list, .object => try appendJson(allocator, out, value),
     }
 }
 
@@ -352,22 +439,21 @@ pub fn appendHtmlEscaped(allocator: std.mem.Allocator, out: *std.ArrayList(u8), 
     }
 }
 
-fn appendJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Value) std.mem.Allocator.Error!void {
+/// Serializes `value` as RFC 8259 JSON into `out`, escaping quotes, backslashes, and
+/// ASCII control bytes `< 0x20`, and mapping non-finite floats (`NaN`, `Inf`) to `null`.
+pub fn appendJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Value) std.mem.Allocator.Error!void {
     switch (value) {
         .null => try out.appendSlice(allocator, "null"),
         .boolean => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
         .integer => |n| {
-            var buf: [32]u8 = undefined;
-            const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
-            try out.appendSlice(allocator, s);
+            var buf: [21]u8 = undefined;
+            try out.appendSlice(allocator, encoding.formatIntBuf(&buf, n));
         },
         .float => |f| {
-            var buf: [64]u8 = undefined;
-            if (std.fmt.bufPrint(&buf, "{d}", .{f})) |s| {
-                try out.appendSlice(allocator, s);
-            } else |_| {
-                const s = try std.fmt.allocPrint(allocator, "{d}", .{f});
-                try out.appendSlice(allocator, s);
+            if (std.math.isNan(f) or std.math.isInf(f)) {
+                try out.appendSlice(allocator, "null");
+            } else {
+                try appendFloat(allocator, out, f);
             }
         },
         .string, .safe_string => |s| {
@@ -388,6 +474,13 @@ fn appendJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Valu
                         try out.appendSlice(allocator, s[chunk_start..i]);
                     }
                     try out.appendSlice(allocator, rep);
+                    chunk_start = i + 1;
+                } else if (c < 0x20) {
+                    if (i > chunk_start) {
+                        try out.appendSlice(allocator, s[chunk_start..i]);
+                    }
+                    const hex = encoding.hex_pairs_lower[c];
+                    try out.appendSlice(allocator, &.{ '\\', 'u', '0', '0', hex[0], hex[1] });
                     chunk_start = i + 1;
                 }
             }

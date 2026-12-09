@@ -1,6 +1,13 @@
+//! Abstract Syntax Tree (AST) nodes produced by `parser.zig` and executed by `engine.zig`.
+//!
+//! Assumption: All string slices inside AST nodes (`expression`, `text`, `name`, etc.)
+//! borrow directly from the template `source` string; `source` must outlive the `Document`.
+
 pub const Document = struct {
     props: []const []const u8 = &.{},
     nodes: []const Node = &.{},
+    /// Original template byte length, used as an initial output capacity hint on cached renders.
+    source_len: usize = 0,
 };
 
 pub const Node = union(enum) {

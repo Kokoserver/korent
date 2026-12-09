@@ -1,32 +1,36 @@
-//! Kora expression lexer, recursive-descent parser, evaluator, and built-in filters.
+//! Kora expression lexer, recursive-descent parser, and evaluator.
+//! Built-in filters (`| title`, `| escape`, `| json`, etc.) live in `filters.zig`.
 //!
-//! Supports:
-//!   - Literals: strings (`'...'`, `"..."` with escapes), ints, floats, bools, `none`, lists `[...]`, dicts `{...}`
-//!   - Operators: `or`, `and`, `not`, `in`, `not in`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-`, `*`, `/`, `%`, `~`
-//!   - Ternary: `a if cond else b`
-//!   - Tests: `is [not] none | defined | undefined | even | odd | empty | true | false | string | number`
-//!   - Postfix: dot access `a.b`, subscript `a[0]` / `a['k']`, calls `fn(a, k=v)` & `ns.fn(...)`
-//!   - Chained filters with arguments: `| title`, `| capitalize`, `| lower`, `| upper`, `| trim`,
-//!     `| urlencode`, `| escape`/`e`, `| safe`, `| default(val, bool)`, `| length`/`count`,
-//!     `| join(sep)`, `| replace(old, new)`, `| truncate(len, end)`, `| first`, `| last`,
-//!     `| reverse`, `| abs`, `| int`, `| string`, `| json`
+//! Zig 0.16.0 learning references:
+//! - `@call(.never_inline, ...)`: https://ziglang.org/documentation/0.16.0/#call
+//! - `std.StaticStringMap`: comptime keyword & test-name lookup
+//! - Checked integer arithmetic (`std.math.add`/`sub`/`mul`/`negate`):
+//!   https://ziglang.org/documentation/0.16.0/#Integer-Overflow
+//!
+//! Assumptions & invariants:
+//! - **Zero-tokenize fast path**: Plain identifiers (`{ item }`) and dotted lookups
+//!   (`{ user.name }`, `{ loop.last }`) bypass tokenization completely and run with a tiny
+//!   stack frame (`evaluateComplex` with its `[512]Token` buffer is `@call(.never_inline)`).
+//! - **Token cap**: Complex expressions are limited to 512 tokens (`error.TooManyTokens`).
+//! - **Eager evaluation**: `or`, `and`, and `a if cond else b` parse/evaluate operands
+//!   eagerly in the current recursive-descent evaluator (except `x is defined` which is
+//!   handled in `parsePrimary` via `isDefinedTest`).
+//! - **Arena allocator contract**: Escaped strings, list/dict literals, and filter outputs
+//!   allocate into `env.allocator` (the per-render arena).
 
 const std = @import("std");
 const val_mod = @import("value.zig");
+const filters_mod = @import("filters.zig");
+
 const Value = val_mod.Value;
 const Field = val_mod.Field;
 
-pub const Error = error{
-    InvalidExpression,
-    UnsupportedTag,
+pub const KwArg = val_mod.KwArg;
+pub const CallArgs = val_mod.CallArgs;
+
+pub const Error = filters_mod.FilterError || error{
     UnexpectedTag,
-    UnclosedIf,
-    UnclosedFor,
     UnclosedBlock,
-    UnclosedMacro,
-    UnclosedCall,
-    UnclosedWith,
-    UnclosedRaw,
     TemplateNotFound,
     InvalidTemplateName,
     RouteNotFound,
@@ -42,17 +46,6 @@ pub const Error = error{
     UnclosedComment,
     UnclosedComponent,
     UnexpectedTemplateToken,
-    OutOfMemory,
-};
-
-pub const KwArg = struct {
-    name: []const u8,
-    value: Value,
-};
-
-pub const CallArgs = struct {
-    positional: []const Value = &.{},
-    kwargs: []const KwArg = &.{},
 };
 
 /// Callback hooks supplied by `Engine` so expressions can resolve lexical variables
@@ -111,7 +104,99 @@ pub const Token = struct {
     flt: f64 = 0,
 };
 
+const keyword_map = std.StaticStringMap(Kind).initComptime(.{
+    .{ "or", .kw_or },
+    .{ "and", .kw_and },
+    .{ "not", .kw_not },
+    .{ "in", .kw_in },
+    .{ "is", .kw_is },
+    .{ "if", .kw_if },
+    .{ "else", .kw_else },
+    .{ "none", .kw_none },
+    .{ "None", .kw_none },
+    .{ "true", .kw_true },
+    .{ "True", .kw_true },
+    .{ "false", .kw_false },
+    .{ "False", .kw_false },
+});
+
+const TestKind = enum {
+    defined,
+    undefined,
+    even,
+    odd,
+    empty,
+    string,
+    number,
+    iterable,
+};
+
+const test_kind_map = std.StaticStringMap(TestKind).initComptime(.{
+    .{ "defined", .defined },
+    .{ "undefined", .undefined },
+    .{ "even", .even },
+    .{ "odd", .odd },
+    .{ "empty", .empty },
+    .{ "string", .string },
+    .{ "number", .number },
+    .{ "iterable", .iterable },
+});
+
+fn isPlainIdent(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (!std.ascii.isAlphabetic(s[0]) and s[0] != '_') return false;
+    for (s[1..]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return true;
+}
+
+/// Evaluates a Kora expression string in `env`.
+/// Plain identifiers and dotted member paths (`user.name`) hit a zero-tokenize fast path.
 pub fn evaluate(env: EvalEnv, expression: []const u8) Error!Value {
+    const trimmed = std.mem.trim(u8, expression, " \t\r\n");
+    if (trimmed.len == 0) return .null;
+
+    // Fast path: bare identifier or dotted identifier path (`a`, `a.b.c`) with no operators/calls.
+    if (std.mem.indexOfScalar(u8, trimmed, '.')) |first_dot| {
+        const root_name = trimmed[0..first_dot];
+        if (isPlainIdent(root_name) and keyword_map.get(root_name) == null) {
+            const rest = trimmed[first_dot + 1 ..];
+            var valid_dotted = rest.len > 0;
+            if (valid_dotted) {
+                var check_it = std.mem.splitScalar(u8, rest, '.');
+                while (check_it.next()) |seg| {
+                    if (!isPlainIdent(seg)) {
+                        valid_dotted = false;
+                        break;
+                    }
+                }
+            }
+            if (valid_dotted) {
+                var val = env.resolve_var(env.ctx_ptr, root_name) orelse return error.UndefinedVariable;
+                var it = std.mem.splitScalar(u8, rest, '.');
+                while (it.next()) |seg| {
+                    val = val.getField(seg) orelse return error.UndefinedProperty;
+                }
+                return val;
+            }
+        }
+    } else if (isPlainIdent(trimmed)) {
+        if (keyword_map.get(trimmed)) |kw| {
+            return switch (kw) {
+                .kw_true => .{ .boolean = true },
+                .kw_false => .{ .boolean = false },
+                .kw_none => .null,
+                else => error.InvalidExpression,
+            };
+        }
+        return env.resolve_var(env.ctx_ptr, trimmed) orelse return error.UndefinedVariable;
+    }
+
+    return @call(.never_inline, evaluateComplex, .{ env, trimmed });
+}
+
+fn evaluateComplex(env: EvalEnv, expression: []const u8) Error!Value {
     var buffer: [512]Token = undefined;
     const tokens = try tokenize(env.allocator, expression, &buffer);
     if (tokens.len == 0) return .null;
@@ -124,33 +209,6 @@ pub fn evaluate(env: EvalEnv, expression: []const u8) Error!Value {
 
 pub fn evaluateCondition(env: EvalEnv, expression: []const u8) Error!bool {
     return (try evaluate(env, expression)).isTruthy();
-}
-
-/// Evaluates a call expression of the form `name(arg1, k=v)` or `ns.name(arg1, k=v)`.
-pub fn parseCallTargetAndArgs(
-    env: EvalEnv,
-    expression: []const u8,
-) Error!struct { namespace: ?[]const u8, name: []const u8, args: CallArgs } {
-    var buffer: [512]Token = undefined;
-    const tokens = try tokenize(env.allocator, expression, &buffer);
-    if (tokens.len < 3 or tokens[0].kind != .ident) return error.InvalidExpression;
-
-    var index: usize = 1;
-    var ns: ?[]const u8 = null;
-    var name: []const u8 = tokens[0].text;
-
-    if (index < tokens.len and tokens[index].kind == .dot) {
-        index += 1;
-        if (index >= tokens.len or tokens[index].kind != .ident) return error.InvalidExpression;
-        ns = name;
-        name = tokens[index].text;
-        index += 1;
-    }
-
-    if (index >= tokens.len or tokens[index].kind != .lparen) return error.InvalidExpression;
-    const args = try parseCallArgs(env, tokens, &index);
-    if (index != tokens.len) return error.InvalidExpression;
-    return .{ .namespace = ns, .name = name, .args = args };
 }
 
 pub fn tokenize(allocator: std.mem.Allocator, source: []const u8, buffer: []Token) Error![]const Token {
@@ -299,7 +357,7 @@ pub fn tokenize(allocator: std.mem.Allocator, source: []const u8, buffer: []Toke
                     i += 1;
                     while (i < source.len and (std.ascii.isAlphanumeric(source[i]) or source[i] == '_')) i += 1;
                     const text = source[start..i];
-                    break :blk .{ .kind = identifierKind(text), .text = text };
+                    break :blk .{ .kind = keyword_map.get(text) orelse .ident, .text = text };
                 }
                 if (std.ascii.isDigit(c)) {
                     const start = i;
@@ -322,20 +380,6 @@ pub fn tokenize(allocator: std.mem.Allocator, source: []const u8, buffer: []Toke
     }
 
     return buffer[0..count];
-}
-
-fn identifierKind(text: []const u8) Kind {
-    if (std.mem.eql(u8, text, "or")) return .kw_or;
-    if (std.mem.eql(u8, text, "and")) return .kw_and;
-    if (std.mem.eql(u8, text, "not")) return .kw_not;
-    if (std.mem.eql(u8, text, "in")) return .kw_in;
-    if (std.mem.eql(u8, text, "is")) return .kw_is;
-    if (std.mem.eql(u8, text, "if")) return .kw_if;
-    if (std.mem.eql(u8, text, "else")) return .kw_else;
-    if (std.mem.eql(u8, text, "none") or std.mem.eql(u8, text, "None")) return .kw_none;
-    if (std.mem.eql(u8, text, "true") or std.mem.eql(u8, text, "True")) return .kw_true;
-    if (std.mem.eql(u8, text, "false") or std.mem.eql(u8, text, "False")) return .kw_false;
-    return .ident;
 }
 
 // ============================================================================
@@ -439,21 +483,23 @@ fn parseComparison(env: EvalEnv, tokens: []const Token, index: *usize) Error!Val
                 .kw_true => left == .boolean and left.boolean,
                 .kw_false => left == .boolean and !left.boolean,
                 .ident => blk: {
-                    if (std.mem.eql(u8, test_tok.text, "defined")) break :blk left != .null;
-                    if (std.mem.eql(u8, test_tok.text, "undefined")) break :blk left == .null;
-                    if (std.mem.eql(u8, test_tok.text, "even")) break :blk switch (left) {
-                        .integer => |n| @mod(n, 2) == 0,
-                        else => false,
+                    const tk = test_kind_map.get(test_tok.text) orelse return error.InvalidExpression;
+                    break :blk switch (tk) {
+                        .defined => left != .null,
+                        .undefined => left == .null,
+                        .even => switch (left) {
+                            .integer => |n| @mod(n, 2) == 0,
+                            else => false,
+                        },
+                        .odd => switch (left) {
+                            .integer => |n| @mod(n, 2) != 0,
+                            else => false,
+                        },
+                        .empty => left.length() == 0,
+                        .string => left.rawString() != null,
+                        .number => left == .integer or left == .float,
+                        .iterable => left == .list or left.rawString() != null,
                     };
-                    if (std.mem.eql(u8, test_tok.text, "odd")) break :blk switch (left) {
-                        .integer => |n| @mod(n, 2) != 0,
-                        else => false,
-                    };
-                    if (std.mem.eql(u8, test_tok.text, "empty")) break :blk left.length() == 0;
-                    if (std.mem.eql(u8, test_tok.text, "string")) break :blk left.rawString() != null;
-                    if (std.mem.eql(u8, test_tok.text, "number")) break :blk left == .integer or left == .float;
-                    if (std.mem.eql(u8, test_tok.text, "iterable")) break :blk left == .list or left.rawString() != null;
-                    return error.InvalidExpression;
                 },
                 else => return error.InvalidExpression,
             };
@@ -464,15 +510,17 @@ fn parseComparison(env: EvalEnv, tokens: []const Token, index: *usize) Error!Val
 }
 
 fn parseConcat(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
-    var left = try parseAdditive(env, tokens, index);
+    const left = try parseAdditive(env, tokens, index);
+    if (index.* >= tokens.len or tokens[index.*].kind != .tilde) return left;
+
+    var buf: std.ArrayList(u8) = .empty;
+    try val_mod.appendRaw(env.allocator, &buf, left);
     while (index.* < tokens.len and tokens[index.*].kind == .tilde) {
         index.* += 1;
         const right = try parseAdditive(env, tokens, index);
-        const a = try left.toString(env.allocator);
-        const b = try right.toString(env.allocator);
-        left = .{ .string = try std.fmt.allocPrint(env.allocator, "{s}{s}", .{ a, b }) };
+        try val_mod.appendRaw(env.allocator, &buf, right);
     }
-    return left;
+    return .{ .string = try buf.toOwnedSlice(env.allocator) };
 }
 
 fn parseAdditive(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
@@ -483,7 +531,7 @@ fn parseAdditive(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value
         const right = try parseMultiplicative(env, tokens, index);
         if (op == .plus) {
             if (left == .integer and right == .integer) {
-                left = .{ .integer = left.integer + right.integer };
+                left = .{ .integer = std.math.add(i64, left.integer, right.integer) catch return error.InvalidExpression };
             } else if (left.asFloat() != null and right.asFloat() != null) {
                 left = .{ .float = left.asFloat().? + right.asFloat().? };
             } else if (left.rawString() != null or right.rawString() != null) {
@@ -495,7 +543,7 @@ fn parseAdditive(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value
             }
         } else {
             if (left == .integer and right == .integer) {
-                left = .{ .integer = left.integer - right.integer };
+                left = .{ .integer = std.math.sub(i64, left.integer, right.integer) catch return error.InvalidExpression };
             } else if (left.asFloat() != null and right.asFloat() != null) {
                 left = .{ .float = left.asFloat().? - right.asFloat().? };
             } else {
@@ -515,7 +563,7 @@ fn parseMultiplicative(env: EvalEnv, tokens: []const Token, index: *usize) Error
         switch (op) {
             .star => {
                 if (left == .integer and right == .integer) {
-                    left = .{ .integer = left.integer * right.integer };
+                    left = .{ .integer = std.math.mul(i64, left.integer, right.integer) catch return error.InvalidExpression };
                 } else if (left.asFloat() != null and right.asFloat() != null) {
                     left = .{ .float = left.asFloat().? * right.asFloat().? };
                 } else {
@@ -547,7 +595,7 @@ fn parseUnary(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
             index.* += 1;
             const v = try parseUnary(env, tokens, index);
             return switch (v) {
-                .integer => |n| .{ .integer = -n },
+                .integer => |n| .{ .integer = std.math.negate(n) catch return error.InvalidExpression },
                 .float => |f| .{ .float = -f },
                 else => error.InvalidExpression,
             };
@@ -572,7 +620,7 @@ fn parseFilter(env: EvalEnv, tokens: []const Token, index: *usize) Error!Value {
         if (index.* < tokens.len and tokens[index.*].kind == .lparen) {
             args = try parseCallArgs(env, tokens, index);
         }
-        value = try applyFilter(env.allocator, filter_name, value, args);
+        value = try filters_mod.applyFilter(env.allocator, filter_name, value, args);
     }
     return value;
 }
@@ -767,169 +815,4 @@ fn parseCallArgs(env: EvalEnv, tokens: []const Token, index: *usize) Error!CallA
         .positional = try positional.toOwnedSlice(env.allocator),
         .kwargs = try kwargs.toOwnedSlice(env.allocator),
     };
-}
-
-// ============================================================================
-// Built-in Filters
-// ============================================================================
-
-fn applyFilter(allocator: std.mem.Allocator, name: []const u8, value: Value, args: CallArgs) Error!Value {
-    if (std.mem.eql(u8, name, "safe")) {
-        return .{ .safe_string = try value.toString(allocator) };
-    }
-    if (std.mem.eql(u8, name, "escape") or std.mem.eql(u8, name, "e")) {
-        var out: std.ArrayList(u8) = .empty;
-        try val_mod.appendHtmlEscaped(allocator, &out, try value.toString(allocator));
-        return .{ .safe_string = try out.toOwnedSlice(allocator) };
-    }
-    if (std.mem.eql(u8, name, "title")) {
-        return .{ .string = try titleCase(allocator, try value.toString(allocator)) };
-    }
-    if (std.mem.eql(u8, name, "capitalize")) {
-        return .{ .string = try capitalize(allocator, try value.toString(allocator)) };
-    }
-    if (std.mem.eql(u8, name, "lower")) {
-        const text = try value.toString(allocator);
-        const out = try allocator.alloc(u8, text.len);
-        for (text, 0..) |c, i| out[i] = std.ascii.toLower(c);
-        return .{ .string = out };
-    }
-    if (std.mem.eql(u8, name, "upper")) {
-        const text = try value.toString(allocator);
-        const out = try allocator.alloc(u8, text.len);
-        for (text, 0..) |c, i| out[i] = std.ascii.toUpper(c);
-        return .{ .string = out };
-    }
-    if (std.mem.eql(u8, name, "trim")) {
-        const text = try value.toString(allocator);
-        return .{ .string = std.mem.trim(u8, text, " \t\r\n") };
-    }
-    if (std.mem.eql(u8, name, "urlencode")) {
-        return .{ .string = try urlEncode(allocator, try value.toString(allocator)) };
-    }
-    if (std.mem.eql(u8, name, "default") or std.mem.eql(u8, name, "d")) {
-        const fallback = if (args.positional.len > 0) args.positional[0] else Value{ .string = "" };
-        const use_bool = if (args.positional.len > 1) args.positional[1].isTruthy() else false;
-        if (value == .null or (use_bool and !value.isTruthy())) return fallback;
-        return value;
-    }
-    if (std.mem.eql(u8, name, "length") or std.mem.eql(u8, name, "count")) {
-        return .{ .integer = value.length() };
-    }
-    if (std.mem.eql(u8, name, "join")) {
-        const sep = if (args.positional.len > 0) try args.positional[0].toString(allocator) else "";
-        switch (value) {
-            .list => |items| {
-                var out: std.ArrayList(u8) = .empty;
-                for (items, 0..) |item, i| {
-                    if (i > 0) try out.appendSlice(allocator, sep);
-                    try out.appendSlice(allocator, try item.toString(allocator));
-                }
-                return .{ .string = try out.toOwnedSlice(allocator) };
-            },
-            else => return .{ .string = try value.toString(allocator) },
-        }
-    }
-    if (std.mem.eql(u8, name, "replace")) {
-        if (args.positional.len < 2) return error.InvalidExpression;
-        const text = try value.toString(allocator);
-        const old_s = try args.positional[0].toString(allocator);
-        const new_s = try args.positional[1].toString(allocator);
-        if (old_s.len == 0) return .{ .string = text };
-        const out = try std.mem.replaceOwned(u8, allocator, text, old_s, new_s);
-        return .{ .string = out };
-    }
-    if (std.mem.eql(u8, name, "truncate")) {
-        const limit: usize = if (args.positional.len > 0 and args.positional[0] == .integer and args.positional[0].integer >= 0)
-            @intCast(args.positional[0].integer)
-        else
-            255;
-        const suffix = if (args.positional.len > 1) try args.positional[1].toString(allocator) else "...";
-        const text = try value.toString(allocator);
-        if (text.len <= limit) return .{ .string = text };
-        const cut = if (limit > suffix.len) limit - suffix.len else 0;
-        return .{ .string = try std.fmt.allocPrint(allocator, "{s}{s}", .{ text[0..cut], suffix }) };
-    }
-    if (std.mem.eql(u8, name, "first")) {
-        return value.getIndex(0) orelse .null;
-    }
-    if (std.mem.eql(u8, name, "last")) {
-        return value.getIndex(-1) orelse .null;
-    }
-    if (std.mem.eql(u8, name, "reverse")) {
-        switch (value) {
-            .list => |items| {
-                const rev = try allocator.alloc(Value, items.len);
-                for (items, 0..) |item, i| rev[items.len - 1 - i] = item;
-                return .{ .list = rev };
-            },
-            .string, .safe_string => |text| {
-                const rev = try allocator.alloc(u8, text.len);
-                for (text, 0..) |c, i| rev[text.len - 1 - i] = c;
-                return .{ .string = rev };
-            },
-            else => return value,
-        }
-    }
-    if (std.mem.eql(u8, name, "abs")) {
-        return switch (value) {
-            .integer => |n| .{ .integer = if (n < 0) -n else n },
-            .float => |f| .{ .float = @abs(f) },
-            else => error.InvalidExpression,
-        };
-    }
-    if (std.mem.eql(u8, name, "int")) {
-        return switch (value) {
-            .integer => value,
-            .float => |f| .{ .integer = @intFromFloat(f) },
-            .boolean => |b| .{ .integer = if (b) 1 else 0 },
-            .string, .safe_string => |s| .{ .integer = std.fmt.parseInt(i64, std.mem.trim(u8, s, " \t"), 10) catch 0 },
-            else => .{ .integer = 0 },
-        };
-    }
-    if (std.mem.eql(u8, name, "string")) {
-        return .{ .string = try value.toString(allocator) };
-    }
-    if (std.mem.eql(u8, name, "json") or std.mem.eql(u8, name, "tojson")) {
-        return .{ .safe_string = try value.toJson(allocator) };
-    }
-    return error.UnsupportedTag;
-}
-
-fn titleCase(allocator: std.mem.Allocator, text: []const u8) Error![]const u8 {
-    const out = try allocator.alloc(u8, text.len);
-    var start_of_word = true;
-    for (text, 0..) |c, i| {
-        if (std.ascii.isAlphanumeric(c)) {
-            out[i] = if (start_of_word) std.ascii.toUpper(c) else std.ascii.toLower(c);
-            start_of_word = false;
-        } else {
-            out[i] = c;
-            start_of_word = true;
-        }
-    }
-    return out;
-}
-
-fn capitalize(allocator: std.mem.Allocator, text: []const u8) Error![]const u8 {
-    const out = try allocator.alloc(u8, text.len);
-    for (text, 0..) |c, i| {
-        out[i] = if (i == 0) std.ascii.toUpper(c) else std.ascii.toLower(c);
-    }
-    return out;
-}
-
-fn urlEncode(allocator: std.mem.Allocator, text: []const u8) Error![]const u8 {
-    const hex = "0123456789ABCDEF";
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-
-    for (text) |c| {
-        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') {
-            try out.append(allocator, c);
-        } else {
-            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0f] });
-        }
-    }
-    return out.toOwnedSlice(allocator);
 }
