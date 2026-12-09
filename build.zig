@@ -99,4 +99,20 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(lib_tests);
     const test_step = b.step("test", "Run Korent unit tests");
     test_step.dependOn(&run_tests.step);
+
+    // 4. Hot-path micro-benchmarks (`zig build bench -Doptimize=ReleaseFast`)
+    const bench_exe = b.addExecutable(.{
+        .name = "korent-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "korent", .module = korent_mod },
+            },
+        }),
+    });
+    const run_bench = b.addRunArtifact(bench_exe);
+    const bench_step = b.step("bench", "Run Korent hot-path micro-benchmarks");
+    bench_step.dependOn(&run_bench.step);
 }
