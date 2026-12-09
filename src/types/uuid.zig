@@ -1,36 +1,37 @@
 //! RFC 4122 UUID value type with v4 generation, fast hyphenated string parsing,
 //! formatting, validation integration, and JSON serialization.
 //!
-//! Contributor notes:
-//! - `is_validated_field = true` and `openapi_format = "uuid"` opt `Uuid` into
-//!   Korent's comptime validation (`src/validation/fields.zig`) and OpenAPI/TS
-//!   schema generation (`src/core/router.zig`, `src/docs/`).
-//! - `parse` uses a comptime 256-byte lookup table instead of `std.fmt.parseInt`
-//!   because UUID parsing runs on every `:id` route parameter and DB row decode.
+//! Zig 0.16.0 learning references:
+//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//! - Loop unrolling (`inline for`): https://ziglang.org/documentation/0.16.0/#inline-for
+//! - Bitwise operators & shifts: https://ziglang.org/documentation/0.16.0/#Operators
+//! - RFC 4122 UUID specification: https://datatracker.ietf.org/doc/html/rfc4122
+//!
+//! Assumptions & invariants:
+//! - `parse` strictly requires the canonical 36-character hyphenated format
+//!   (`8-4-4-4-12` hex digits). Unhyphenated 32-char or `{...}` braced UUIDs are rejected.
+//! - `parse` accumulates invalid-nibble bits (`invalid |= hi | lo`) across all 16 byte pairs
+//!   and checks once at the end (`invalid >= 0x10`) to minimize branch mispredictions on hot
+//!   `:id` route parameters and DB row hydration.
+//! - `toString` always writes lowercase ASCII hex using `encoding.hex_pairs_lower`.
+//! - `is_validated_field = true` and `openapi_format = "uuid"` opt `Uuid` into Korent's
+//!   comptime validation (`src/validation/fields.zig`) and OpenAPI/TS generators.
 
 const std = @import("std");
-
-/// Comptime ASCII hex-nibble lookup table (`0xFF` marks an invalid hex digit).
-const hex_nibble: [256]u8 = blk: {
-    var table = [_]u8{0xff} ** 256;
-    for ('0'..'9' + 1) |c| table[c] = @intCast(c - '0');
-    for ('a'..'f' + 1) |c| table[c] = @intCast(c - 'a' + 10);
-    for ('A'..'F' + 1) |c| table[c] = @intCast(c - 'A' + 10);
-    break :blk table;
-};
+const encoding = @import("../core/encoding.zig");
 
 /// Byte offsets of each hex pair in a canonical 36-char hyphenated UUID string.
 const uuid_hex_offsets = [_]usize{ 0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34 };
 
 /// 128-bit UUID stored as 16 raw bytes.
 pub const Uuid = struct {
-    /// Marker read at comptime by `router.zig` and `validation/fields.zig`.
+    /// Marker read at comptime by `router_meta.zig` and `validation/fields.zig`.
     pub const is_validated_field = true;
     /// OpenAPI 3.1 format hint emitted for UUID parameters and schema fields.
     pub const openapi_format: ?[]const u8 = "uuid";
     bytes: [16]u8,
 
-    /// Generates a cryptographically random UUIDv4 using `io`.
+    /// Generates a cryptographically random UUIDv4 using the OS CSPRNG from `io`.
     pub fn v4(io: std.Io) Uuid {
         // Step 1: Fill 16 random bytes from the OS CSPRNG.
         var b: [16]u8 = undefined;
@@ -50,28 +51,28 @@ pub const Uuid = struct {
             return error.InvalidUuid;
         }
 
-        // Step 2: Decode all 16 byte pairs via direct table lookup (avoids 16 `parseInt` calls).
+        // Step 2: Decode all 16 byte pairs via direct table lookup; defer error check to one branch.
         var b: [16]u8 = undefined;
+        var invalid: u8 = 0;
         inline for (uuid_hex_offsets, 0..) |pos, i| {
-            const hi = hex_nibble[s[pos]];
-            const lo = hex_nibble[s[pos + 1]];
-            if ((hi | lo) == 0xff) return error.InvalidUuid;
+            const hi = encoding.hex_nibble[s[pos]];
+            const lo = encoding.hex_nibble[s[pos + 1]];
+            invalid |= hi | lo;
             b[i] = (hi << 4) | lo;
         }
+        // Valid hex nibbles are 0x00..0x0f; any invalid nibble sets bits >= 0x10 (specifically 0xff).
+        if (invalid >= 0x10) return error.InvalidUuid;
         return .{ .bytes = b };
     }
 
     /// Formats the UUID as a lowercase 36-character hyphenated string inside `buf`.
     pub fn toString(self: Uuid, buf: *[36]u8) []const u8 {
-        const hex = "0123456789abcdef";
         buf[8] = '-';
         buf[13] = '-';
         buf[18] = '-';
         buf[23] = '-';
         inline for (uuid_hex_offsets, 0..) |pos, i| {
-            const byte = self.bytes[i];
-            buf[pos] = hex[byte >> 4];
-            buf[pos + 1] = hex[byte & 0x0f];
+            buf[pos..][0..2].* = encoding.hex_pairs_lower[self.bytes[i]];
         }
         return buf[0..36];
     }

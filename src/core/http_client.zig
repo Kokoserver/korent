@@ -2,8 +2,19 @@
 //! Supports JSON request/response helpers, query/form URL encoding, Bearer & Basic auth,
 //! custom headers, reusable base-URL clients (for Paystack, Stripe, Resend, OpenAI, webhooks, etc.),
 //! and automatic response size limits.
+//!
+//! Zig 0.16.0 learning references:
+//! - `std.http.Client`: https://ziglang.org/documentation/0.16.0/std/#std.http.Client
+//! - `std.Io.Writer.Allocating.toOwnedSlice`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.Allocating
+//!
+//! Assumptions & invariants:
+//! - `Response.body` is owned by the caller unless `allocator` is a request arena (`ctx.arena`);
+//!   when calling `deinit()` on an explicit allocator, free with `Response.deinit()`.
+//! - `max_body_bytes` is checked after `fetch` finishes writing into `aw`; for untrusted
+//!   multi-gigabyte streams, configure lower limits or stream directly.
 
 const std = @import("std");
+const encoding = @import("encoding.zig");
 
 pub const Method = std.http.Method;
 
@@ -172,12 +183,11 @@ pub const Client = struct {
             .keep_alive = opts.keep_alive,
         });
 
-        const written = aw.written();
-        if (written.len > opts.max_body_bytes) return error.ResponseBodyTooLarge;
+        if (aw.written().len > opts.max_body_bytes) return error.ResponseBodyTooLarge;
 
         return .{
             .status = @intFromEnum(res.status),
-            .body = try self.allocator.dupe(u8, written),
+            .body = try aw.toOwnedSlice(),
             .allocator = self.allocator,
         };
     }
@@ -300,9 +310,9 @@ pub fn buildUrl(
         const has_query = std.mem.indexOfScalar(u8, out.items, '?') != null;
         for (query, 0..) |qp, i| {
             try out.append(allocator, if (i == 0 and !has_query) '?' else '&');
-            try appendPercentEncoded(allocator, &out, qp.name);
+            try encoding.appendPercentEncoded(allocator, &out, qp.name, true);
             try out.append(allocator, '=');
-            try appendPercentEncoded(allocator, &out, qp.value);
+            try encoding.appendPercentEncoded(allocator, &out, qp.value, true);
         }
     }
 
@@ -316,9 +326,9 @@ pub fn encodeForm(allocator: std.mem.Allocator, params: []const QueryParam) ![]u
 
     for (params, 0..) |p, i| {
         if (i > 0) try out.append(allocator, '&');
-        try appendPercentEncoded(allocator, &out, p.name);
+        try encoding.appendPercentEncoded(allocator, &out, p.name, true);
         try out.append(allocator, '=');
-        try appendPercentEncoded(allocator, &out, p.value);
+        try encoding.appendPercentEncoded(allocator, &out, p.value, true);
     }
 
     return out.toOwnedSlice(allocator);
@@ -326,24 +336,18 @@ pub fn encodeForm(allocator: std.mem.Allocator, params: []const QueryParam) ![]u
 
 /// Encodes `username:password` into a `Basic <base64>` Authorization header value.
 pub fn formatBasicAuth(allocator: std.mem.Allocator, username: []const u8, password: []const u8) ![]u8 {
-    const raw = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ username, password });
-    defer allocator.free(raw);
+    var stack_raw: [256]u8 = undefined;
+    const raw_len = username.len + 1 + password.len;
+    const heap_raw = if (raw_len > stack_raw.len) try allocator.alloc(u8, raw_len) else null;
+    defer if (heap_raw) |buf| allocator.free(buf);
+    const raw = if (heap_raw) |buf| buf else stack_raw[0..raw_len];
+    @memcpy(raw[0..username.len], username);
+    raw[username.len] = ':';
+    @memcpy(raw[username.len + 1 ..], password);
 
     const enc_len = std.base64.standard.Encoder.calcSize(raw.len);
     const out = try allocator.alloc(u8, "Basic ".len + enc_len);
     @memcpy(out[0.."Basic ".len], "Basic ");
     _ = std.base64.standard.Encoder.encode(out["Basic ".len..], raw);
     return out;
-}
-
-fn appendPercentEncoded(allocator: std.mem.Allocator, out: *std.ArrayList(u8), input: []const u8) !void {
-    const hex = "0123456789ABCDEF";
-    for (input) |c| {
-        const is_unreserved = std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~';
-        if (is_unreserved) {
-            try out.append(allocator, c);
-        } else {
-            try out.appendSlice(allocator, &.{ '%', hex[c >> 4], hex[c & 0x0F] });
-        }
-    }
 }

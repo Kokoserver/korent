@@ -1,6 +1,17 @@
 //! Laravel-style one-request flash messages, validation error bags, and old form input
 //! stored in a tamper-proof HMAC-SHA256 signed `HttpOnly` cookie (`korent_flash`).
 //!
+//! Zig 0.16.0 learning references:
+//! - `std.Io.Writer.fixed`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.fixed
+//! - `std.crypto.timing_safe.eql`: https://ziglang.org/documentation/0.16.0/std/#std.crypto.timing_safe
+//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//!
+//! Assumptions & invariants:
+//! - `decode` allocates decoded JSON buffer + strings into `allocator` using
+//!   `parseFromSliceLeaky` (zero-copy/arena-friendly); pass a request arena such as `ctx.arena`.
+//! - Signatures are compared with constant-time `std.crypto.timing_safe.eql`.
+//! - Payloads exceeding `max_cookie_bytes` (4096 bytes) are rejected safely on decode.
+//!
 //! Contributor notes:
 //! - Cookie format: `<base64url(json)>.<base64url(hmac_sha256)>` (or plain `<base64url(json)>`
 //!   when no `secret` is configured in dev/test).
@@ -55,8 +66,18 @@ pub const FlashBag = struct {
 
 /// Encodes and optionally HMAC-SHA256 signs a `FlashBag` into a cookie-safe string.
 pub fn encode(allocator: std.mem.Allocator, bag: FlashBag, secret: ?[]const u8) ![]u8 {
-    const json = try std.json.Stringify.valueAlloc(allocator, bag, .{});
-    defer allocator.free(json);
+    var stack_json: [1024]u8 = undefined;
+    var fixed_writer = std.Io.Writer.fixed(&stack_json);
+    var heap_json: ?[]u8 = null;
+    defer if (heap_json) |buf| allocator.free(buf);
+
+    const json: []const u8 = if (std.json.Stringify.value(bag, .{}, &fixed_writer))
+        fixed_writer.buffered()
+    else |_| blk: {
+        const allocated = try std.json.Stringify.valueAlloc(allocator, bag, .{});
+        heap_json = allocated;
+        break :blk allocated;
+    };
 
     const payload_len = b64url.Encoder.calcSize(json.len);
     if (secret) |sec| {

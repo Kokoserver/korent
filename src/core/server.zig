@@ -1,6 +1,17 @@
 //! HTTP server bootstrap, route mounting, built-in probes (`/health`, `/ready`),
 //! OpenAPI/Docs endpoints, middleware dispatch, and graceful POSIX signal shutdown.
 //!
+//! Zig 0.16.0 learning references:
+//! - `std.Io.Clock` monotonic timestamps: https://ziglang.org/documentation/0.16.0/std/#std.Io.Clock
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//! - `std.atomic.Value`: https://ziglang.org/documentation/0.16.0/std/#std.atomic.Value
+//!
+//! Assumptions & invariants:
+//! - `req.arena` is a per-request arena reset by `http.zig` after sending the response;
+//!   handlers and middleware allocate request-scoped state from it freely.
+//! - Signal shutdown hooks (`active_server`) are single-process global atomics and keep
+//!   the signal handler strictly async-signal-safe (no heap allocation or stdio).
+//!
 //! Contributor notes (Request Lifecycle):
 //! Every incoming HTTP request flows through `Handler.dispatch` in this order:
 //!   1. Reset the thread-local request user slot (`context.resetRequestUser`).
@@ -70,9 +81,10 @@ pub const Handler = struct {
         defer context_mod.resetRequestUser();
         const start = std.Io.Clock.awake.now(self.io).toMilliseconds();
         var uncaught = false;
+        var elapsed_ms_cached: ?i64 = null;
         if (self.metrics) |m| m.beginRequest();
         defer if (self.metrics) |m| {
-            const dur = std.Io.Clock.awake.now(self.io).toMilliseconds() - start;
+            const dur = elapsed_ms_cached orelse (std.Io.Clock.awake.now(self.io).toMilliseconds() - start);
             m.endRequest(if (uncaught) 500 else res.status, dur);
         };
 
@@ -89,23 +101,7 @@ pub const Handler = struct {
             self.debug,
         );
         if (should_continue and self.middleware.len > 0) {
-            var ctx = Context{
-                .req = req,
-                .res = res,
-                .arena = req.arena,
-                .io = self.io,
-                .debug = self.debug,
-                .auth = self.auth,
-                .db = if (self.db) |db| db.forRequest(req.arena) else null,
-                .storage = self.storage,
-                .redis = self.redis,
-                .cache = self.cache,
-                .jobs = self.jobs,
-                .hub = self.hub,
-                .livekit = self.livekit,
-                .templates = self.templates,
-                .app = self.app,
-            };
+            var ctx = self.makeContext(req, res);
             for (self.middleware) |mw| {
                 if (!(try mw(&ctx))) {
                     should_continue = false;
@@ -122,6 +118,7 @@ pub const Handler = struct {
 
         // Step 3: Log method, path, status code, and latency in milliseconds.
         const elapsed_ms = std.Io.Clock.awake.now(self.io).toMilliseconds() - start;
+        elapsed_ms_cached = elapsed_ms;
         std.log.info("{s} {s} -> {d} ({d}ms)", .{
             @tagName(req.method),
             req.url.path,
@@ -224,13 +221,20 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     }
 
     // Step 3: Return 200 when all configured dependencies are healthy, otherwise 503.
-    const healthy = db_ok and redis_ok;
-    res.status = if (healthy) 200 else 503;
-    try res.json(.{
-        .status = if (healthy) "ready" else "degraded",
-        .db = db_ok,
-        .redis = redis_ok,
-    }, .{});
+    res.content_type = .JSON;
+    if (db_ok and redis_ok) {
+        res.status = 200;
+        res.body = "{\"status\":\"ready\",\"db\":true,\"redis\":true}";
+    } else if (db_ok) {
+        res.status = 503;
+        res.body = "{\"status\":\"degraded\",\"db\":true,\"redis\":false}";
+    } else if (redis_ok) {
+        res.status = 503;
+        res.body = "{\"status\":\"degraded\",\"db\":false,\"redis\":true}";
+    } else {
+        res.status = 503;
+        res.body = "{\"status\":\"degraded\",\"db\":false,\"redis\":false}";
+    }
 }
 
 var active_server: std.atomic.Value(?*httpz.Server(*Handler)) = .init(null);
@@ -337,6 +341,10 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .docs_html = docs_html,
         .metrics = if (cfg.metrics_path != null) &metrics_store else null,
     };
+    // Declare route_arena before server so LIFO defer destroys server before freeing route patterns.
+    var route_arena = std.heap.ArenaAllocator.init(allocator);
+    defer route_arena.deinit();
+
     var server = try httpz.Server(*Handler).init(
         io,
         allocator,
@@ -359,7 +367,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
 
     // Step 4: Mount user routes, built-in health probes, and optional docs endpoints.
     var router = try server.router(.{});
-    try mountRoutes(allocator, router, "", cfg.routes);
+    try mountRoutes(route_arena.allocator(), router, "", cfg.routes);
     router.get("/health", serveHealth, .{});
     router.get("/ready", serveReady, .{});
     if (cfg.metrics_path) |mpath| {

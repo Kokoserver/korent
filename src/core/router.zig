@@ -3,6 +3,19 @@
 //! Inspects each handler's function signature at comptime to generate both the runtime
 //! `http.zig` adapter and OpenAPI 3.1 metadata with zero boilerplate.
 //!
+//! Zig 0.16.0 learning references:
+//! - Comptime type reflection & closures: https://ziglang.org/documentation/0.16.0/#comptime
+//! - `std.StaticStringMap`: https://ziglang.org/documentation/0.16.0/std/#std.static_string_map.StaticStringMap
+//! - `std.heap.stackFallback`: https://ziglang.org/documentation/0.16.0/std/#std.heap.stackFallback
+//!
+//! Assumptions & invariants:
+//! - Path patterns passed to `Get`/`Post`/`Put`/`Patch`/`Delete` are comptime literals whose
+//!   `:param` segments correspond positionally to non-extractor handler parameters.
+//! - Request extractors allocate request-scoped strings and decoded form/JSON data from
+//!   `req.arena`, which `http.zig` resets once the response finishes.
+//! - Schema metadata extraction lives in `router_meta.zig` and is re-exported here so
+//!   public imports (`korent.RouteMeta`, `korent.FieldSchema`, etc.) remain unchanged.
+//!
 //! Contributor notes (How Comptime Dispatch Works):
 //! 1. **Marker declarations**: Extractors and return wrappers are identified at comptime via
 //!    boolean `pub const` markers (`is_body_extractor`, `is_query_extractor`, `is_auth_extractor`,
@@ -12,17 +25,19 @@
 //!    - `wrap(pattern, handler)` generates a concrete `ActionFn` (`*Handler, *httpz.Request, *httpz.Response`)
 //!      that builds the handler's argument tuple, runs validation/auth, invokes `handler`, and
 //!      serializes the return value (`Result(T)`, `StatusResponse`, `?T`, `NoContent`, or raw `T`).
-//!    - `extractMeta(pattern, handler)` inspects the same parameter and return types to produce
-//!      `RouteMeta` consumed by `docs/openapi.zig`, `docs/tsgen.zig`, and `docs/valibot.zig`.
+//!    - `router_meta.extractMeta(pattern, handler)` inspects the same parameter and return types
+//!      to produce `RouteMeta` consumed by `docs/openapi.zig`, `docs/tsgen.zig`, and `docs/valibot.zig`.
 //! 3. **Adding a new extractor**: Define a struct with a unique `pub const is_<name>_extractor = true`,
-//!    handle it in both `wrap` (runtime extraction) and `extractMeta` (schema metadata), and
-//!    re-export it in `src/root.zig`.
+//!    handle it in both `wrap` (runtime extraction) and `router_meta.extractMeta` (schema metadata),
+//!    and re-export it in `src/root.zig`.
 
 const std = @import("std");
 const httpz = @import("httpz");
 const config = @import("config.zig");
 const Context = @import("context.zig").Context;
+const encoding = @import("encoding.zig");
 const Handler = @import("server.zig").Handler;
+const router_meta = @import("router_meta.zig");
 const validation = @import("../validation/fields.zig");
 const jwt = @import("../auth/jwt.zig");
 const ws = @import("../realtime/websocket.zig");
@@ -218,7 +233,7 @@ pub fn loadUser(comptime UserT: type) config.MiddlewareFn {
                 return true;
             };
 
-            const claims = jwt.verify(ctx.arena, ctx.io, auth_cfg.jwt_secret, token) catch return true;
+            const claims = jwt.verifyLeaky(ctx.arena, ctx.io, auth_cfg.jwt_secret, token) catch return true;
             if (!std.mem.eql(u8, claims.token_type, "access")) return true;
             if (ctx.redis) |rc| {
                 if (claims.jti) |jti| {
@@ -257,43 +272,10 @@ fn fetchUserBySub(comptime UserT: type, db: anytype, allocator: std.mem.Allocato
     }
 }
 
-pub const ParamMeta = struct {
-    name: []const u8,
-    schema_type: []const u8,
-    format: ?[]const u8 = null,
-    required: bool = true,
-};
-
-pub const FieldSchema = struct {
-    name: []const u8,
-    schema_type: []const u8,
-    format: ?[]const u8 = null,
-    min_len: ?usize = null,
-    max_len: ?usize = null,
-    min_val: ?i64 = null,
-    max_val: ?i64 = null,
-    choices: []const []const u8 = &.{},
-    required: bool = true,
-    is_array: bool = false,
-    nested: []const FieldSchema = &.{},
-};
-
-pub const ResponseSchema = struct {
-    schema_type: []const u8,
-    is_array: bool = false,
-    fields: []const FieldSchema = &.{},
-};
-
-pub const RouteMeta = struct {
-    params: []const ParamMeta = &.{},
-    query_params: []const ParamMeta = &.{},
-    body_fields: []const FieldSchema = &.{},
-    response: ?ResponseSchema = null,
-    requires_auth: bool = false,
-    tag: ?[]const u8 = null,
-    tags: []const []const u8 = &.{},
-    name: ?[]const u8 = null,
-};
+pub const ParamMeta = router_meta.ParamMeta;
+pub const FieldSchema = router_meta.FieldSchema;
+pub const ResponseSchema = router_meta.ResponseSchema;
+pub const RouteMeta = router_meta.RouteMeta;
 
 pub const ActionFn = *const fn (*Handler, *httpz.Request, *httpz.Response) anyerror!void;
 
@@ -416,10 +398,11 @@ pub const Route = union(enum) {
                     .params = p.meta.params,
                     .query_params = p.meta.query_params,
                     .body_fields = p.meta.body_fields,
-                    .response = comptime extractResponseSchema(T),
+                    .response = comptime router_meta.extractResponseSchema(T),
                     .requires_auth = p.meta.requires_auth,
                     .tag = p.meta.tag,
                     .tags = p.meta.tags,
+                    .name = p.meta.name,
                 },
             } },
             .include => unreachable,
@@ -452,7 +435,7 @@ fn methodRoute(comptime method: httpz.Method, comptime pattern: []const u8, comp
         .method = method,
         .pattern = pattern,
         .action = wrap(pattern, handler),
-        .meta = comptime extractMeta(pattern, handler),
+        .meta = comptime router_meta.extractMeta(pattern, handler),
     } };
 }
 
@@ -492,23 +475,7 @@ pub fn Guard(comptime mw: *const fn (*Context) anyerror!bool, comptime route: Ro
         .path => |inner| blk: {
             const wrapped = struct {
                 fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
-                    var ctx = Context{
-                        .req = req,
-                        .res = res,
-                        .arena = req.arena,
-                        .io = h.io,
-                        .debug = h.debug,
-                        .auth = h.auth,
-                        .db = if (h.db) |db| db.forRequest(req.arena) else null,
-                        .storage = h.storage,
-                        .redis = h.redis,
-                        .cache = h.cache,
-                        .jobs = h.jobs,
-                        .hub = h.hub,
-                        .livekit = h.livekit,
-                        .templates = h.templates,
-                        .app = h.app,
-                    };
+                    var ctx = h.makeContext(req, res);
                     if (try mw(&ctx)) {
                         try inner.action(h, req, res);
                     }
@@ -631,23 +598,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
 
     return struct {
         fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
-            var ctx = Context{
-                .req = req,
-                .res = res,
-                .arena = req.arena,
-                .io = h.io,
-                .debug = h.debug,
-                .auth = h.auth,
-                .db = if (h.db) |db| db.forRequest(req.arena) else null,
-                .storage = h.storage,
-                .redis = h.redis,
-                .cache = h.cache,
-                .jobs = h.jobs,
-                .hub = h.hub,
-                .livekit = h.livekit,
-                .templates = h.templates,
-                .app = h.app,
-            };
+            var ctx = h.makeContext(req, res);
             var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
             comptime var param_idx: usize = 0;
 
@@ -673,7 +624,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         }
                         return ctx.status(401, .{ .detail = "Missing authentication credentials" });
                     };
-                    const claims = jwt.verify(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
+                    const claims = jwt.verifyLeaky(req.arena, h.io, auth_cfg.jwt_secret, token) catch |err| {
                         const msg = switch (err) {
                             error.Expired => "Token expired",
                             else => "Invalid authentication token",
@@ -778,7 +729,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     };
                     args[i] = .{ .value = val };
                 } else {
-                    const name = comptime nthParamName(pattern, param_idx);
+                    const name = comptime router_meta.nthParamName(pattern, param_idx);
                     param_idx += 1;
 
                     const raw = req.param(name) orelse {
@@ -848,90 +799,6 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
     }.call;
 }
 
-fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMeta {
-    comptime {
-        @setEvalBranchQuota(500_000);
-        const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
-        var params: []const ParamMeta = &.{};
-        var query_params: []const ParamMeta = &.{};
-        var body_fields: []const FieldSchema = &.{};
-        var requires_auth = false;
-        var param_idx: usize = 0;
-
-        for (fn_info.params) |p| {
-            const ParamT = p.type.?;
-            if (ParamT == *Context) {
-                continue;
-            } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_permission_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
-                requires_auth = true;
-            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
-                query_params = extractQueryParams(ParamT.Inner);
-            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
-                body_fields = extractStructFields(ParamT.Inner);
-            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_form_extractor")) {
-                body_fields = extractStructFields(ParamT.Inner);
-            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
-                params = params ++ &[_]ParamMeta{.{
-                    .name = ParamT.name,
-                    .schema_type = jsonTypeFor(ParamT.Inner),
-                    .format = jsonFormatFor(ParamT.Inner),
-                }};
-            } else {
-                const name = nthParamName(pattern, param_idx);
-                param_idx += 1;
-                params = params ++ &[_]ParamMeta{.{
-                    .name = name,
-                    .schema_type = jsonTypeFor(ParamT),
-                    .format = jsonFormatFor(ParamT),
-                }};
-            }
-        }
-
-        const RetT = fn_info.return_type.?;
-        const PayloadT = if (@typeInfo(RetT) == .error_union) @typeInfo(RetT).error_union.payload else RetT;
-        const inferred_response: ?ResponseSchema = if (PayloadT == void)
-            null
-        else if (PayloadT == NoContent)
-            .{ .schema_type = "void" }
-        else if (@typeInfo(PayloadT) == .@"union" and @hasDecl(PayloadT, "is_result_response"))
-            extractResponseSchema(PayloadT.Inner)
-        else if (@typeInfo(PayloadT) == .@"struct" and @hasDecl(PayloadT, "is_status_response"))
-            extractResponseSchema(PayloadT.Inner)
-        else if (@typeInfo(PayloadT) == .optional)
-            extractResponseSchema(@typeInfo(PayloadT).optional.child)
-        else
-            extractResponseSchema(PayloadT);
-
-        return .{
-            .params = params,
-            .query_params = query_params,
-            .body_fields = body_fields,
-            .response = inferred_response,
-            .requires_auth = requires_auth,
-        };
-    }
-}
-
-fn extractQueryParams(comptime T: type) []const ParamMeta {
-    comptime {
-        const info = @typeInfo(T);
-        if (info != .@"struct") return &.{};
-        var out: []const ParamMeta = &.{};
-        for (info.@"struct".fields) |f| {
-            const is_opt = @typeInfo(f.type) == .optional;
-            const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
-            const required = !is_opt and f.default_value_ptr == null;
-            out = out ++ &[_]ParamMeta{.{
-                .name = f.name,
-                .schema_type = jsonTypeFor(BaseT),
-                .format = jsonFormatFor(BaseT),
-                .required = required,
-            }};
-        }
-        return out;
-    }
-}
-
 const QueryParseError = error{ MissingQueryParam, InvalidQueryParam };
 
 fn parseQueryStruct(comptime T: type, qs: anytype) QueryParseError!T {
@@ -965,43 +832,74 @@ fn parseQueryScalar(comptime T: type, raw: []const u8) !T {
 
 const FormParseError = error{ MissingFormField, InvalidFormField, OutOfMemory };
 
-/// Decodes a `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
+/// Decodes an `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
 /// Returns the input slice directly without allocating when no `+` or `%` is present.
 pub fn urlDecodeForm(allocator: std.mem.Allocator, input: []const u8) std.mem.Allocator.Error![]const u8 {
-    if (std.mem.indexOfAny(u8, input, "+%") == null) return input;
+    var i = std.mem.indexOfAny(u8, input, "+%") orelse return input;
 
-    const out = try allocator.alloc(u8, input.len);
-    var out_len: usize = 0;
-    var i: usize = 0;
+    var out = try allocator.alloc(u8, input.len);
+    errdefer allocator.free(out);
+    @memcpy(out[0..i], input[0..i]);
+    var out_len: usize = i;
+
     while (i < input.len) {
-        const c = input[i];
-        if (c == '+') {
+        const next_special = std.mem.indexOfAnyPos(u8, input, i, "+%") orelse {
+            const tail = input[i..];
+            @memcpy(out[out_len .. out_len + tail.len], tail);
+            out_len += tail.len;
+            break;
+        };
+        if (next_special > i) {
+            const plain = input[i..next_special];
+            @memcpy(out[out_len .. out_len + plain.len], plain);
+            out_len += plain.len;
+            i = next_special;
+        }
+        if (input[i] == '+') {
             out[out_len] = ' ';
             out_len += 1;
             i += 1;
-        } else if (c == '%' and i + 2 < input.len) {
-            if (std.fmt.parseInt(u8, input[i + 1 .. i + 3], 16)) |byte| {
-                out[out_len] = byte;
+        } else if (i + 2 < input.len) {
+            const hi = encoding.hex_nibble[input[i + 1]];
+            const lo = encoding.hex_nibble[input[i + 2]];
+            if (hi != encoding.invalid_hex_nibble and lo != encoding.invalid_hex_nibble) {
+                out[out_len] = (hi << 4) | lo;
                 out_len += 1;
                 i += 3;
-            } else |_| {
-                out[out_len] = c;
-                out_len += 1;
-                i += 1;
+                continue;
             }
+            out[out_len] = '%';
+            out_len += 1;
+            i += 1;
         } else {
-            out[out_len] = c;
+            out[out_len] = '%';
             out_len += 1;
             i += 1;
         }
     }
-    return out[0..out_len];
+    return allocator.realloc(out, out_len);
 }
 
 /// Parses an `application/x-www-form-urlencoded` body into a typed Zig struct `T`.
+/// Uses a comptime `StaticStringMap` of `T`'s fields so no heap hash map is allocated,
+/// and decodes keys/scalars through a stack-backed scratch arena.
 pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body: []const u8) FormParseError!T {
-    var map: std.StringHashMapUnmanaged([]const u8) = .empty;
-    defer map.deinit(allocator);
+    const fields = @typeInfo(T).@"struct".fields;
+    if (fields.len == 0) return .{};
+
+    const field_map = comptime blk: {
+        var entries: [fields.len]struct { []const u8, usize } = undefined;
+        for (fields, 0..) |f, idx| {
+            entries[idx] = .{ f.name, idx };
+        }
+        break :blk std.StaticStringMap(usize).initComptime(entries);
+    };
+
+    var raw_values: [fields.len]?[]const u8 = @splat(null);
+    var scratch_sfa = std.heap.stackFallback(512, allocator);
+    var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+    defer scratch_arena.deinit();
+    const scratch = scratch_arena.allocator();
 
     if (raw_body.len > 0) {
         var pairs = std.mem.splitScalar(u8, raw_body, '&');
@@ -1010,20 +908,27 @@ pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body:
             const eq = std.mem.indexOfScalar(u8, pair, '=');
             const raw_key = if (eq) |idx| pair[0..idx] else pair;
             const raw_val = if (eq) |idx| pair[idx + 1 ..] else "";
-            const key = try urlDecodeForm(allocator, raw_key);
-            const val = try urlDecodeForm(allocator, raw_val);
-            try map.put(allocator, key, val);
+            const key = try urlDecodeForm(scratch, raw_key);
+            if (field_map.get(key)) |idx| {
+                raw_values[idx] = raw_val;
+            }
         }
     }
 
     var out: T = undefined;
-    inline for (@typeInfo(T).@"struct".fields) |f| {
+    inline for (fields, 0..) |f, idx| {
         const is_opt = @typeInfo(f.type) == .optional;
         const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
 
-        if (map.get(f.name)) |raw| {
-            const parsed = parseQueryScalar(BaseT, raw) catch return error.InvalidFormField;
-            @field(out, f.name) = parsed;
+        if (raw_values[idx]) |raw_val| {
+            const InnerT = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_validated_field") and @hasField(BaseT, "value"))
+                @TypeOf(@as(BaseT, undefined).value)
+            else
+                BaseT;
+            const borrows_output = comptime (InnerT == []const u8 or InnerT == []u8);
+            const val_alloc = if (borrows_output) allocator else scratch;
+            const decoded_val = try urlDecodeForm(val_alloc, raw_val);
+            @field(out, f.name) = parseQueryScalar(BaseT, decoded_val) catch return error.InvalidFormField;
         } else if (f.default_value_ptr) |def_ptr| {
             const def: *const f.type = @ptrCast(@alignCast(def_ptr));
             @field(out, f.name) = def.*;
@@ -1034,145 +939,6 @@ pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body:
         }
     }
     return out;
-}
-
-fn isHiddenField(comptime T: type, comptime field_name: []const u8) bool {
-    if (!@hasDecl(T, "hidden")) return false;
-    for (T.hidden) |h| {
-        if (std.mem.eql(u8, h, field_name)) return true;
-    }
-    return false;
-}
-
-fn extractResponseSchema(comptime T: type) ResponseSchema {
-    comptime {
-        if (T == []const u8 or T == []u8) return .{ .schema_type = "string" };
-        switch (@typeInfo(T)) {
-            .pointer => |ptr| {
-                if (ptr.size == .slice) {
-                    const Child = ptr.child;
-                    if (@typeInfo(Child) == .@"struct" and !@hasDecl(Child, "is_validated_field") and !@hasDecl(Child, "is_db_field") and Child != Uuid) {
-                        return .{ .schema_type = "object", .is_array = true, .fields = extractStructFields(Child) };
-                    }
-                    return .{ .schema_type = jsonTypeFor(Child), .is_array = true };
-                }
-            },
-            .@"struct" => {
-                if (!@hasDecl(T, "is_validated_field") and !@hasDecl(T, "is_db_field") and T != Uuid) {
-                    return .{ .schema_type = "object", .fields = extractStructFields(T) };
-                }
-            },
-            else => {},
-        }
-        return .{ .schema_type = jsonTypeFor(T) };
-    }
-}
-
-fn extractStructFields(comptime T: type) []const FieldSchema {
-    comptime {
-        @setEvalBranchQuota(500_000);
-        const info = @typeInfo(T);
-        if (info != .@"struct") return &.{};
-
-        var out: []const FieldSchema = &.{};
-        for (info.@"struct".fields) |f| {
-            if (isHiddenField(T, f.name)) continue;
-
-            const FieldT = f.type;
-            const is_opt = @typeInfo(FieldT) == .optional;
-            const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
-            const required = !is_opt and f.default_value_ptr == null;
-
-            if (BaseT == Uuid) {
-                out = out ++ &[_]FieldSchema{.{
-                    .name = f.name,
-                    .schema_type = "string",
-                    .format = "uuid",
-                    .required = required,
-                }};
-            } else if (@typeInfo(BaseT) == .@"struct") {
-                if (@hasDecl(BaseT, "is_validated_field")) {
-                    const min_l: ?usize = if (@hasDecl(BaseT, "min_len") and BaseT.min_len > 0) BaseT.min_len else null;
-                    const max_l: ?usize = if (@hasDecl(BaseT, "max_len") and BaseT.max_len < std.math.maxInt(usize)) BaseT.max_len else null;
-                    const min_v: ?i64 = if (@hasDecl(BaseT, "has_int_bounds") and BaseT.min_val > std.math.minInt(i64)) BaseT.min_val else null;
-                    const max_v: ?i64 = if (@hasDecl(BaseT, "has_int_bounds") and BaseT.max_val < std.math.maxInt(i64)) BaseT.max_val else null;
-                    const choice_list: []const []const u8 = if (@hasDecl(BaseT, "allowed_choices")) BaseT.allowed_choices else &.{};
-                    const oa_type: []const u8 = if (@hasDecl(BaseT, "openapi_type")) BaseT.openapi_type else "string";
-                    out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
-                        .schema_type = oa_type,
-                        .format = jsonFormatFor(BaseT),
-                        .min_len = min_l,
-                        .max_len = max_l,
-                        .min_val = min_v,
-                        .max_val = max_v,
-                        .choices = choice_list,
-                        .required = required,
-                    }};
-                } else if (@hasDecl(BaseT, "is_db_field")) {
-                    const Inner = BaseT.ValueType;
-                    out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
-                        .schema_type = jsonTypeFor(Inner),
-                        .format = if (Inner == Uuid) "uuid" else jsonFormatFor(BaseT),
-                        .required = required,
-                    }};
-                } else {
-                    out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
-                        .schema_type = "object",
-                        .required = required,
-                        .nested = extractStructFields(BaseT),
-                    }};
-                }
-            } else if (@typeInfo(BaseT) == .pointer and @typeInfo(BaseT).pointer.size == .slice and @typeInfo(BaseT).pointer.child != u8) {
-                const Elem = @typeInfo(BaseT).pointer.child;
-                if (@typeInfo(Elem) == .@"struct" and Elem != Uuid and !@hasDecl(Elem, "is_validated_field") and !@hasDecl(Elem, "is_db_field")) {
-                    out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
-                        .schema_type = "object",
-                        .required = required,
-                        .is_array = true,
-                        .nested = extractStructFields(Elem),
-                    }};
-                } else {
-                    out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
-                        .schema_type = jsonTypeFor(Elem),
-                        .format = if (Elem == Uuid) "uuid" else jsonFormatFor(Elem),
-                        .required = required,
-                        .is_array = true,
-                    }};
-                }
-            } else {
-                out = out ++ &[_]FieldSchema{.{
-                    .name = f.name,
-                    .schema_type = jsonTypeFor(BaseT),
-                    .format = jsonFormatFor(BaseT),
-                    .required = required,
-                }};
-            }
-        }
-        return out;
-    }
-}
-
-fn jsonTypeFor(comptime T: type) []const u8 {
-    if (T == []const u8 or T == []u8) return "string";
-    if (T == bool) return "boolean";
-    return switch (@typeInfo(T)) {
-        .int => "integer",
-        .float => "number",
-        .@"struct" => if (@hasDecl(T, "openapi_type")) T.openapi_type else if (@hasDecl(T, "is_validated_field")) "string" else "object",
-        else => "string",
-    };
-}
-
-fn jsonFormatFor(comptime T: type) ?[]const u8 {
-    if (@typeInfo(T) == .@"struct" and @hasDecl(T, "openapi_format")) {
-        return T.openapi_format;
-    }
-    return null;
 }
 
 fn parseParam(comptime T: type, raw: []const u8) !T {
@@ -1186,18 +952,4 @@ fn parseParam(comptime T: type, raw: []const u8) !T {
         .float => try std.fmt.parseFloat(T, raw),
         else => @compileError("Unsupported path param type: " ++ @typeName(T)),
     };
-}
-
-fn nthParamName(comptime pattern: []const u8, comptime target_index: usize) []const u8 {
-    comptime {
-        var it = std.mem.splitScalar(u8, pattern, '/');
-        var idx: usize = 0;
-        while (it.next()) |seg| {
-            if (seg.len > 1 and seg[0] == ':') {
-                if (idx == target_index) return seg[1..];
-                idx += 1;
-            }
-        }
-        @compileError("Handler expects more path parameters than exist in pattern: " ++ pattern);
-    }
 }

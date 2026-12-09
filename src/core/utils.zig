@@ -1,8 +1,18 @@
 //! Everyday fullstack web utilities (`korent.utils`):
 //! URL slugification, cryptographically secure random tokens, email masking,
 //! string truncation, and open-redirect URL safety checks.
+//!
+//! Zig 0.16.0 learning references:
+//! - Cryptographic randomness (`std.Io.random`): https://ziglang.org/documentation/0.16.0/std/#std.Io.random
+//! - `std.base64.url_safe_no_pad`: https://ziglang.org/documentation/0.16.0/std/#std.base64
+//!
+//! Assumptions & invariants:
+//! - `randomHex` and `randomToken` use OS CSPRNG entropy via `io.random` and avoid
+//!   temporary heap allocations on the stack when `n_bytes <= 64`.
+//! - All returned `[]u8` slices are owned by the caller unless an arena allocator is used.
 
 const std = @import("std");
+const encoding = @import("encoding.zig");
 const b64url = std.base64.url_safe_no_pad;
 
 /// Converts arbitrary text into a lowercase URL-safe slug (`"Hello, World! 2026"` -> `"hello-world-2026"`).
@@ -15,10 +25,10 @@ pub fn slugify(allocator: std.mem.Allocator, input: []const u8) std.mem.Allocato
     var last_was_hyphen = true; // prevents leading hyphen
     for (input) |c| {
         if (std.ascii.isAlphanumeric(c)) {
-            try out.append(allocator, std.ascii.toLower(c));
+            out.appendAssumeCapacity(std.ascii.toLower(c));
             last_was_hyphen = false;
         } else if (!last_was_hyphen and (c == ' ' or c == '-' or c == '_' or c == '/' or c == '.')) {
-            try out.append(allocator, '-');
+            out.appendAssumeCapacity('-');
             last_was_hyphen = true;
         }
     }
@@ -51,23 +61,25 @@ pub fn maskEmail(allocator: std.mem.Allocator, email: []const u8) std.mem.Alloca
 /// Generates `n_bytes` of OS CSPRNG entropy encoded as lowercase hex (`2 * n_bytes` chars).
 /// Useful for password-reset tokens, email verification codes, and API keys.
 pub fn randomHex(io: std.Io, allocator: std.mem.Allocator, n_bytes: usize) std.mem.Allocator.Error![]u8 {
-    const hex = "0123456789abcdef";
-    const raw = try allocator.alloc(u8, n_bytes);
-    defer allocator.free(raw);
+    var stack_raw: [64]u8 = undefined;
+    const heap_raw = if (n_bytes > stack_raw.len) try allocator.alloc(u8, n_bytes) else null;
+    defer if (heap_raw) |buf| allocator.free(buf);
+    const raw = if (heap_raw) |buf| buf else stack_raw[0..n_bytes];
     io.random(raw);
 
     const out = try allocator.alloc(u8, n_bytes * 2);
     for (raw, 0..) |b, i| {
-        out[i * 2] = hex[b >> 4];
-        out[i * 2 + 1] = hex[b & 0x0f];
+        out[i * 2 ..][0..2].* = encoding.hex_pairs_lower[b];
     }
     return out;
 }
 
 /// Generates `n_bytes` of OS CSPRNG entropy encoded as unpadded URL-safe base64.
 pub fn randomToken(io: std.Io, allocator: std.mem.Allocator, n_bytes: usize) std.mem.Allocator.Error![]u8 {
-    const raw = try allocator.alloc(u8, n_bytes);
-    defer allocator.free(raw);
+    var stack_raw: [64]u8 = undefined;
+    const heap_raw = if (n_bytes > stack_raw.len) try allocator.alloc(u8, n_bytes) else null;
+    defer if (heap_raw) |buf| allocator.free(buf);
+    const raw = if (heap_raw) |buf| buf else stack_raw[0..n_bytes];
     io.random(raw);
 
     const out = try allocator.alloc(u8, b64url.Encoder.calcSize(n_bytes));
