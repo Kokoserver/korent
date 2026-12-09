@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.8.0 - 2026-12-09
+
+### Added
+- Fullstack HTML/JSON error negotiation (`korent.errors`), custom `not_found_handler` and `error_handler` hooks, and developer debug error pages.
+- Signed `HttpOnly` cookie flash messages, validation error bags, and old form input (`korent.flash` / `FlashBag`, `ctx.flash`, `ctx.redirectBackWithErrors`).
+- Lock-free atomic Prometheus HTTP metrics endpoint (`korent.Metrics`, opt-in via `Config.metrics_path`).
+- Built-in utility modules: `korent.date` (`DateTime` ISO-8601 & relative time), `korent.str`, and `korent.utils` (slugify, random tokens, email masking, safe redirects).
+- Micro-benchmark suite (`zig build bench -Doptimize=ReleaseFast`) and expanded `TestClient` / core test coverage.
+
+### Changed
+- Upgraded the documentation website to a FastAPI-style tutorial and user guide with 21 granular pages, step-by-step walkthroughs, typed callouts, reference tables, and enhanced search/`llms-full.txt`.
+- Optimized hot paths across HS256 JWT, UUID parsing/formatting, `MemoryCache`, `Query(T)` SQL generation, validation fields, and Kora template rendering.
+- Expanded `CONTRIBUTING.md` with project layout and HTTP request lifecycle documentation.
+
 ## v0.7.0 - 2026-12-07
 
 ### Added
