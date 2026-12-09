@@ -1,5 +1,15 @@
 //! HTTP server bootstrap, route mounting, built-in probes (`/health`, `/ready`),
 //! OpenAPI/Docs endpoints, middleware dispatch, and graceful POSIX signal shutdown.
+//!
+//! Contributor notes (Request Lifecycle):
+//! Every incoming HTTP request flows through `Handler.dispatch` in this order:
+//!   1. Reset the thread-local request user slot (`context.resetRequestUser`).
+//!   2. Run built-in middleware (`middleware.beforeRequest`: Request-ID, OWASP headers,
+//!      CORS preflight, CSRF Origin/Referer check, Redis fixed-window rate limit).
+//!   3. Run user-configured global middleware (`Config.middleware`) in declaration order.
+//!   4. Invoke the comptime-generated `httpz.Action(*Handler)` created by `router.zig`.
+//!   5. Emit structured method/path/status/latency access log.
+//! Returning `false` from any middleware short-circuits subsequent middleware and the action.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -18,6 +28,8 @@ const middleware = @import("middleware.zig");
 const ws = @import("../realtime/websocket.zig");
 const template_mod = @import("../template/engine.zig");
 const lifecycle = @import("lifecycle.zig");
+const metrics_mod = @import("metrics.zig");
+const errors_mod = @import("errors.zig");
 
 /// Shared server state passed by `http.zig` into every route action and WebSocket upgrade.
 pub const Handler = struct {
@@ -34,13 +46,17 @@ pub const Handler = struct {
     cors: ?config.CorsConfig = null,
     csrf: ?config.CsrfConfig = null,
     rate_limit: ?config.RateLimitConfig = null,
+    rate_limiter: ?*middleware.MemoryRateLimiter = null,
     middleware: []const config.MiddlewareFn = &.{},
+    not_found_handler: ?config.NotFoundFn = null,
+    error_handler: ?config.ErrorHandlerFn = null,
     hub: ?*ws.Hub = null,
     livekit: ?config.LiveKitConfig = null,
     templates: ?*const template_mod.Engine = null,
     app: ?*lifecycle.AppState = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
+    metrics: ?*metrics_mod.Metrics = null,
 
     /// Wraps every matched route with middleware and structured request timing logs.
     pub fn dispatch(
@@ -53,9 +69,15 @@ pub const Handler = struct {
         context_mod.resetRequestUser();
         defer context_mod.resetRequestUser();
         const start = std.Io.Clock.awake.now(self.io).toMilliseconds();
+        var uncaught = false;
+        if (self.metrics) |m| m.beginRequest();
+        defer if (self.metrics) |m| {
+            const dur = std.Io.Clock.awake.now(self.io).toMilliseconds() - start;
+            m.endRequest(if (uncaught) 500 else res.status, dur);
+        };
 
         // Step 2: Run built-in middleware, then any user-configured global middleware.
-        var should_continue = try middleware.beforeRequest(
+        var should_continue = try middleware.beforeRequestWithLimiter(
             self.io,
             req,
             res,
@@ -63,6 +85,7 @@ pub const Handler = struct {
             self.csrf,
             self.rate_limit,
             self.redis,
+            self.rate_limiter,
             self.debug,
         );
         if (should_continue and self.middleware.len > 0) {
@@ -91,7 +114,10 @@ pub const Handler = struct {
             }
         }
         if (should_continue) {
-            try action(self, req, res);
+            action(self, req, res) catch |err| {
+                uncaught = true;
+                return err;
+            };
         }
 
         // Step 3: Log method, path, status code, and latency in milliseconds.
@@ -104,17 +130,50 @@ pub const Handler = struct {
         });
     }
 
-    /// Default JSON 404 handler for unmatched paths.
-    pub fn notFound(_: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
-        res.status = 404;
-        try res.json(.{ .detail = "Not Found" }, .{});
+    /// Constructs a per-request `Context` bound to `req.arena`.
+    pub fn makeContext(self: *Handler, req: *httpz.Request, res: *httpz.Response) Context {
+        return .{
+            .req = req,
+            .res = res,
+            .arena = req.arena,
+            .io = self.io,
+            .debug = self.debug,
+            .auth = self.auth,
+            .db = if (self.db) |db| db.forRequest(req.arena) else null,
+            .storage = self.storage,
+            .redis = self.redis,
+            .cache = self.cache,
+            .jobs = self.jobs,
+            .hub = self.hub,
+            .livekit = self.livekit,
+            .templates = self.templates,
+            .app = self.app,
+        };
     }
 
-    /// Default JSON 500 handler for uncaught errors returned by route actions.
-    pub fn uncaughtError(_: *Handler, req: *httpz.Request, res: *httpz.Response, err: anyerror) void {
-        std.log.err("500 on {s}: {}", .{ req.url.path, err });
-        res.status = 500;
-        res.json(.{ .detail = "Internal Server Error" }, .{}) catch {};
+    /// Default 404 handler with automatic HTML/JSON negotiation (or user-configured `not_found_handler`).
+    pub fn notFound(self: *Handler, req: *httpz.Request, res: *httpz.Response) !void {
+        if (self.not_found_handler) |custom| {
+            var ctx = self.makeContext(req, res);
+            res.status = 404;
+            try custom(&ctx);
+            return;
+        }
+        errors_mod.sendError(req, res, self.templates, self.debug, 404, null, null);
+    }
+
+    /// Default 500 handler with automatic HTML/JSON negotiation (or user-configured `error_handler`).
+    pub fn uncaughtError(self: *Handler, req: *httpz.Request, res: *httpz.Response, err: anyerror) void {
+        if (!builtin.is_test) {
+            std.log.err("500 on {s}: {}", .{ req.url.path, err });
+        }
+        if (self.error_handler) |custom| {
+            var ctx = self.makeContext(req, res);
+            res.status = 500;
+            custom(&ctx, err);
+            return;
+        }
+        errors_mod.sendError(req, res, self.templates, self.debug, 500, null, err);
     }
 };
 
@@ -130,10 +189,24 @@ fn serveDocs(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     res.body = h.docs_html orelse openapi.ui_html;
 }
 
-/// Liveness probe handler (`GET /health`).
+/// Liveness probe handler (`GET /health`, zero-allocation static payload).
 pub fn serveHealth(_: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     res.status = 200;
-    try res.json(.{ .status = "ok" }, .{});
+    res.content_type = .JSON;
+    res.body = "{\"status\":\"ok\"}";
+}
+
+/// Prometheus text exposition handler (`GET /metrics`).
+pub fn serveMetrics(h: *Handler, req: *httpz.Request, res: *httpz.Response) !void {
+    const m = h.metrics orelse {
+        res.status = 404;
+        res.content_type = .JSON;
+        res.body = "{\"detail\":\"Metrics not enabled\"}";
+        return;
+    };
+    res.status = 200;
+    res.header("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.body = try m.formatPrometheus(req.arena);
 }
 
 /// Readiness probe handler (`GET /ready`) that verifies Postgres and Redis connectivity.
@@ -214,11 +287,19 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var hub = ws.Hub.init(io, allocator);
     defer hub.deinit();
 
+    var mem_limiter: ?middleware.MemoryRateLimiter = if (cfg.rate_limit) |rl|
+        if (app_state.redis == null) middleware.MemoryRateLimiter.init(io, allocator, rl.max_memory_keys) else null
+    else
+        null;
+    defer if (mem_limiter) |*ml| ml.deinit();
+
     // Step 3: Resolve auto cookie_secure based on cfg.debug and initialize the http.zig server.
     var resolved_auth = cfg.auth;
     if (resolved_auth) |*a| {
         if (a.cookie_secure == null) a.cookie_secure = !cfg.debug;
     }
+
+    var metrics_store = metrics_mod.Metrics{};
 
     var handler = Handler{
         .io = io,
@@ -232,13 +313,17 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .cors = cfg.cors,
         .csrf = cfg.csrf,
         .rate_limit = cfg.rate_limit,
+        .rate_limiter = if (mem_limiter) |*ml| ml else null,
         .middleware = cfg.middleware,
+        .not_found_handler = cfg.not_found_handler,
+        .error_handler = cfg.error_handler,
         .hub = &hub,
         .livekit = cfg.livekit,
         .templates = app_state.templates,
         .app = &app_state,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
+        .metrics = if (cfg.metrics_path != null) &metrics_store else null,
     };
     var server = try httpz.Server(*Handler).init(
         io,
@@ -256,6 +341,9 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     try mountRoutes(allocator, router, "", cfg.routes);
     router.get("/health", serveHealth, .{});
     router.get("/ready", serveReady, .{});
+    if (cfg.metrics_path) |mpath| {
+        router.get(mpath, serveMetrics, .{});
+    }
 
     if (cfg.docs) |d| {
         router.get(d.openapi_path, serveOpenApi, .{});
@@ -280,6 +368,10 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     try server.listen();
 }
 
+/// Recursively mounts declarative `Route` trees onto the `http.zig` router.
+/// Note: `httpz.Router` stores route pattern slices for the lifetime of the server, so
+/// concatenated leaf patterns (`full`) are only allocated when `prefix.len > 0`, while
+/// intermediate `.include` prefix buffers (`next`) are freed immediately after recursing.
 fn mountRoutes(
     allocator: std.mem.Allocator,
     router: *httpz.Router(*Handler, router_mod.ActionFn),
@@ -289,7 +381,10 @@ fn mountRoutes(
     for (routes) |route| {
         switch (route) {
             .path => |p| {
-                const full = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, p.pattern });
+                const full = if (prefix.len == 0)
+                    p.pattern
+                else
+                    try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, p.pattern });
                 switch (p.method) {
                     .GET => router.get(full, p.action, .{}),
                     .POST => router.post(full, p.action, .{}),
@@ -302,8 +397,13 @@ fn mountRoutes(
                 }
             },
             .include => |inc| {
-                const next = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, inc.prefix });
-                try mountRoutes(allocator, router, next, inc.routes);
+                if (prefix.len == 0) {
+                    try mountRoutes(allocator, router, inc.prefix, inc.routes);
+                } else {
+                    const next = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, inc.prefix });
+                    defer allocator.free(next);
+                    try mountRoutes(allocator, router, next, inc.routes);
+                }
             },
         }
     }

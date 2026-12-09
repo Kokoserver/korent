@@ -2,6 +2,21 @@
 //! dependency-injection extractors (`Body`, `QueryParams`, `AuthUser`, `RequireRole`, path params).
 //! Inspects each handler's function signature at comptime to generate both the runtime
 //! `http.zig` adapter and OpenAPI 3.1 metadata with zero boilerplate.
+//!
+//! Contributor notes (How Comptime Dispatch Works):
+//! 1. **Marker declarations**: Extractors and return wrappers are identified at comptime via
+//!    boolean `pub const` markers (`is_body_extractor`, `is_query_extractor`, `is_auth_extractor`,
+//!    `is_role_extractor`, `is_permission_extractor`, `is_current_user_extractor`,
+//!    `is_named_param_extractor`, `is_status_response`, `is_result_response`, `is_no_content_response`).
+//! 2. **Dual comptime pass**: Every `Get/Post/Put/Patch/Delete` call runs two comptime functions:
+//!    - `wrap(pattern, handler)` generates a concrete `ActionFn` (`*Handler, *httpz.Request, *httpz.Response`)
+//!      that builds the handler's argument tuple, runs validation/auth, invokes `handler`, and
+//!      serializes the return value (`Result(T)`, `StatusResponse`, `?T`, `NoContent`, or raw `T`).
+//!    - `extractMeta(pattern, handler)` inspects the same parameter and return types to produce
+//!      `RouteMeta` consumed by `docs/openapi.zig`, `docs/tsgen.zig`, and `docs/valibot.zig`.
+//! 3. **Adding a new extractor**: Define a struct with a unique `pub const is_<name>_extractor = true`,
+//!    handle it in both `wrap` (runtime extraction) and `extractMeta` (schema metadata), and
+//!    re-export it in `src/root.zig`.
 
 const std = @import("std");
 const httpz = @import("httpz");
@@ -99,6 +114,9 @@ pub fn Param(comptime param_name: []const u8, comptime T: type) type {
     };
 }
 
+/// JSON request body extractor (`body: korent.Body(CreateUser)`).
+/// Deserializes JSON from `req.json(T)` into `req.arena`, runs `validation.validateStruct`,
+/// and short-circuits with `400` (malformed/missing JSON) or `422` (validation errors).
 pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
@@ -107,6 +125,20 @@ pub fn Body(comptime T: type) type {
     };
 }
 
+/// HTML form (`application/x-www-form-urlencoded`) body extractor (`form: korent.Form(LoginForm)`).
+/// Percent-decodes key-value pairs into `T`, runs `validation.validateStruct`, and short-circuits
+/// with `400` (missing/invalid field) or `422` (validation errors).
+pub fn Form(comptime T: type) type {
+    return struct {
+        pub const is_form_extractor = true;
+        pub const Inner = T;
+        data: T,
+    };
+}
+
+/// Authenticated JWT claims extractor (`user: korent.AuthUser`).
+/// Reads `Authorization: Bearer <token>` first, then falls back to `AuthConfig.cookie_name`.
+/// Verifies signature, expiration, `token_type == "access"`, and optional Redis `jti` revocation.
 pub const AuthUser = struct {
     pub const is_auth_extractor = true;
     sub: []const u8,
@@ -585,6 +617,15 @@ pub fn Ws(comptime pattern: []const u8, comptime on_message: ws.OnMessageFn) Rou
     } };
 }
 
+/// Generates the concrete `http.zig` `ActionFn` for `handler` by inspecting its
+/// parameter list and return type at comptime.
+///
+/// Order of execution per request:
+///   1. Construct a per-request `Context` bound to `req.arena`.
+///   2. Populate each parameter in `args` via comptime-dispatched extractors
+///      (`*Context`, auth/RBAC, `QueryParams`, `Body`, `Param`, or positional `:param`).
+///   3. Call `handler` and map well-known error tags (`BadRequest`, `NotFound`, etc.) to JSON errors.
+///   4. Serialize typed return values (`NoContent`, `Result(T)`, `StatusResponse`, `?T`, or `T`).
 fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
     const fn_info = @typeInfo(@TypeOf(handler)).@"fn";
 
@@ -714,6 +755,20 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
                     args[i] = .{ .data = parsed };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_form_extractor")) {
+                    const raw_body = req.body() orelse "";
+                    const parsed = parseFormStruct(ParamT.Inner, req.arena, raw_body) catch |err| {
+                        return ctx.status(400, .{ .detail = switch (err) {
+                            error.MissingFormField => "Missing required form field",
+                            else => "Invalid form field",
+                        } });
+                    };
+                    var errors: std.ArrayList(validation.FieldError) = .empty;
+                    try validation.validateStruct(req.arena, parsed, "", &errors);
+                    if (errors.items.len > 0) {
+                        return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
+                    }
+                    args[i] = .{ .data = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
                     const raw = req.param(ParamT.name) orelse {
                         return ctx.status(400, .{ .detail = "Missing path parameter: " ++ ParamT.name });
@@ -741,7 +796,15 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
 
             if (PayloadT == void) {
                 if (is_err_union) {
-                    try @call(.auto, handler, args);
+                    @call(.auto, handler, args) catch |err| switch (@as(anyerror, err)) {
+                        error.ResponseAlreadySent => return,
+                        error.BadRequest => return ctx.badRequest(null),
+                        error.Unauthorized => return ctx.unauthorized(null),
+                        error.Forbidden => return ctx.forbidden(null),
+                        error.NotFound => return ctx.notFound(null),
+                        error.Conflict => return ctx.conflict(null),
+                        else => return err,
+                    };
                 } else {
                     @call(.auto, handler, args);
                 }
@@ -804,6 +867,8 @@ fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) RouteMet
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_query_extractor")) {
                 query_params = extractQueryParams(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
+                body_fields = extractStructFields(ParamT.Inner);
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_form_extractor")) {
                 body_fields = extractStructFields(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
                 params = params ++ &[_]ParamMeta{.{
@@ -896,6 +961,79 @@ fn parseQueryScalar(comptime T: type, raw: []const u8) !T {
         return .{ .value = inner_val };
     }
     return parseParam(T, raw);
+}
+
+const FormParseError = error{ MissingFormField, InvalidFormField, OutOfMemory };
+
+/// Decodes a `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
+/// Returns the input slice directly without allocating when no `+` or `%` is present.
+pub fn urlDecodeForm(allocator: std.mem.Allocator, input: []const u8) std.mem.Allocator.Error![]const u8 {
+    if (std.mem.indexOfAny(u8, input, "+%") == null) return input;
+
+    const out = try allocator.alloc(u8, input.len);
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < input.len) {
+        const c = input[i];
+        if (c == '+') {
+            out[out_len] = ' ';
+            out_len += 1;
+            i += 1;
+        } else if (c == '%' and i + 2 < input.len) {
+            if (std.fmt.parseInt(u8, input[i + 1 .. i + 3], 16)) |byte| {
+                out[out_len] = byte;
+                out_len += 1;
+                i += 3;
+            } else |_| {
+                out[out_len] = c;
+                out_len += 1;
+                i += 1;
+            }
+        } else {
+            out[out_len] = c;
+            out_len += 1;
+            i += 1;
+        }
+    }
+    return out[0..out_len];
+}
+
+/// Parses an `application/x-www-form-urlencoded` body into a typed Zig struct `T`.
+pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body: []const u8) FormParseError!T {
+    var map: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer map.deinit(allocator);
+
+    if (raw_body.len > 0) {
+        var pairs = std.mem.splitScalar(u8, raw_body, '&');
+        while (pairs.next()) |pair| {
+            if (pair.len == 0) continue;
+            const eq = std.mem.indexOfScalar(u8, pair, '=');
+            const raw_key = if (eq) |idx| pair[0..idx] else pair;
+            const raw_val = if (eq) |idx| pair[idx + 1 ..] else "";
+            const key = try urlDecodeForm(allocator, raw_key);
+            const val = try urlDecodeForm(allocator, raw_val);
+            try map.put(allocator, key, val);
+        }
+    }
+
+    var out: T = undefined;
+    inline for (@typeInfo(T).@"struct".fields) |f| {
+        const is_opt = @typeInfo(f.type) == .optional;
+        const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
+
+        if (map.get(f.name)) |raw| {
+            const parsed = parseQueryScalar(BaseT, raw) catch return error.InvalidFormField;
+            @field(out, f.name) = parsed;
+        } else if (f.default_value_ptr) |def_ptr| {
+            const def: *const f.type = @ptrCast(@alignCast(def_ptr));
+            @field(out, f.name) = def.*;
+        } else if (is_opt) {
+            @field(out, f.name) = null;
+        } else {
+            return error.MissingFormField;
+        }
+    }
+    return out;
 }
 
 fn isHiddenField(comptime T: type, comptime field_name: []const u8) bool {
@@ -1025,7 +1163,7 @@ fn jsonTypeFor(comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
         .int => "integer",
         .float => "number",
-        .@"struct" => if (@hasDecl(T, "is_validated_field")) "string" else "object",
+        .@"struct" => if (@hasDecl(T, "openapi_type")) T.openapi_type else if (@hasDecl(T, "is_validated_field")) "string" else "object",
         else => "string",
     };
 }
