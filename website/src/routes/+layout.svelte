@@ -39,12 +39,22 @@
 				matches.push({ slug: d.slug, title: d.title, sub: d.description, hash: '' });
 			}
 			for (const s of d.sections) {
-				const text = [s.heading, ...(s.paragraphs ?? []), ...(s.bullets ?? [])].join(' ').toLowerCase();
+				const text = [
+					s.heading,
+					...(s.paragraphs ?? []),
+					...(s.bullets ?? []),
+					...(s.steps?.flatMap((st) => [st.title, st.detail]) ?? []),
+					...(s.table?.rows.flat() ?? []),
+					...(s.callouts?.flatMap((c) => [c.title ?? '', c.body]) ?? []),
+					...(s.details?.flatMap((dt) => [dt.summary, dt.body]) ?? [])
+				]
+					.join(' ')
+					.toLowerCase();
 				if (text.includes(q)) {
 					matches.push({
 						slug: d.slug,
 						title: `${d.title} — ${s.heading}`,
-						sub: s.paragraphs?.[0] ?? d.description,
+						sub: s.paragraphs?.[0] ?? s.callouts?.[0]?.body ?? d.description,
 						hash: `#${s.id}`
 					});
 				}

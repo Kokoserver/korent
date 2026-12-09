@@ -12,21 +12,24 @@
 		{mobileOpen ? 'Close Menu' : 'Docs Menu'}
 	</button>
 
-	<aside class="sidebar" class:open={mobileOpen}>
+	<aside class="sidebar" class:open={mobileOpen} aria-label="Documentation navigation">
 		{#each navGroups as group}
-			<div class="nav-group">
-				<div class="group-label">{group}</div>
-				{#each docs.filter((d) => d.group === group) as item}
-					<a
-						href={resolve('/docs/[slug]', { slug: item.slug })}
-						class="sidebar-link"
-						class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
-						onclick={() => (mobileOpen = false)}
-					>
-						{item.title}
-					</a>
-				{/each}
-			</div>
+			{@const items = docs.filter((d) => d.group === group)}
+			{#if items.length > 0}
+				<div class="nav-group">
+					<div class="group-label">{group}</div>
+					{#each items as item}
+						<a
+							href={resolve('/docs/[slug]', { slug: item.slug })}
+							class="sidebar-link"
+							class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
+							onclick={() => (mobileOpen = false)}
+						>
+							{item.title}
+						</a>
+					{/each}
+				</div>
+			{/if}
 		{/each}
 	</aside>
 
@@ -37,10 +40,10 @@
 
 <style>
 	.docs-shell {
-		max-width: 1360px;
+		max-width: 1380px;
 		margin: 0 auto;
 		display: grid;
-		grid-template-columns: 250px minmax(0, 1fr);
+		grid-template-columns: 265px minmax(0, 1fr);
 		min-height: calc(100vh - var(--nav-height));
 	}
 
@@ -53,31 +56,33 @@
 		top: var(--nav-height);
 		height: calc(100vh - var(--nav-height));
 		overflow-y: auto;
-		padding: 1.5rem 1rem 2rem 1.25rem;
+		padding: 1.5rem 1rem 2.5rem 1.25rem;
 		border-right: 1px solid var(--border);
 	}
 
 	.nav-group {
-		margin-bottom: 1.4rem;
+		margin-bottom: 1.45rem;
 	}
 
 	.group-label {
-		font-size: 0.74rem;
+		font-size: 0.72rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		color: var(--text-faint);
-		padding: 0 0.6rem;
+		padding: 0 0.65rem;
 		margin-bottom: 0.45rem;
 	}
 
 	.sidebar-link {
 		display: block;
-		padding: 0.42rem 0.65rem;
+		padding: 0.4rem 0.65rem;
 		border-radius: 6px;
-		font-size: 0.9rem;
+		font-size: 0.88rem;
 		color: var(--text-muted);
-		margin-bottom: 0.15rem;
+		margin-bottom: 0.12rem;
+		line-height: 1.35;
+		transition: background 120ms ease, color 120ms ease;
 	}
 
 	.sidebar-link:hover {
@@ -93,7 +98,7 @@
 
 	.docs-content {
 		min-width: 0;
-		padding: 2.25rem 2rem 4rem;
+		padding: 2.25rem 2.25rem 4.5rem;
 	}
 
 	@media (max-width: 900px) {

@@ -71,15 +71,38 @@ export function createLlmsFullText(): string {
 				output.push(paragraph, '');
 			}
 
+			for (const [idx, step] of (section.steps ?? []).entries()) {
+				output.push(`${idx + 1}. **${step.title}**: ${step.detail}`);
+			}
+			if (section.steps?.length) output.push('');
+
 			for (const bullet of section.bullets ?? []) {
 				output.push(`- ${bullet}`);
 			}
 			if (section.bullets?.length) output.push('');
 
+			if (section.table) {
+				output.push(`| ${section.table.headers.join(' | ')} |`);
+				output.push(`| ${section.table.headers.map(() => '---').join(' | ')} |`);
+				for (const row of section.table.rows) {
+					output.push(`| ${row.join(' | ')} |`);
+				}
+				output.push('');
+			}
+
 			for (const example of section.code ?? []) {
 				if (example.title) output.push(`### ${example.title}`, '');
 				const fence = codeFence(example.code);
 				output.push(`${fence}${example.lang}`, example.code, fence, '');
+			}
+
+			for (const callout of section.callouts ?? []) {
+				const label = callout.title ?? callout.kind.toUpperCase();
+				output.push(`> **${label}**: ${callout.body}`, '');
+			}
+
+			for (const detail of section.details ?? []) {
+				output.push(`> **${detail.summary}**: ${detail.body}`, '');
 			}
 
 			if (section.note) output.push(`> Note: ${section.note}`, '');

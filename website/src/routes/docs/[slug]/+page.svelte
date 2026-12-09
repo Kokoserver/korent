@@ -1,8 +1,44 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
+	import { formatInline } from '$lib/format';
+	import type { CalloutKind } from '$lib/docs/types';
 
 	let { data } = $props();
+	let activeSectionId = $state('');
+
+	const calloutDefaults: Record<CalloutKind, string> = {
+		info: 'Info',
+		tip: 'Tip',
+		warning: 'Warning',
+		technical: 'Technical Details',
+		check: 'Recap'
+	};
+
+	$effect(() => {
+		const sections = data.doc.sections;
+		activeSectionId = sections[0]?.id ?? '';
+
+		const elements = sections
+			.map((s) => document.getElementById(s.id))
+			.filter((el): el is HTMLElement => el !== null);
+
+		if (elements.length === 0 || typeof IntersectionObserver === 'undefined') return;
+
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (entry.isIntersecting) {
+						activeSectionId = entry.target.id;
+					}
+				}
+			},
+			{ rootMargin: '-80px 0px -65% 0px', threshold: 0 }
+		);
+
+		for (const el of elements) observer.observe(el);
+		return () => observer.disconnect();
+	});
 </script>
 
 <svelte:head>
@@ -14,7 +50,7 @@
 	<article class="prose">
 		<div class="doc-eyebrow">{data.doc.group}</div>
 		<h1>{data.doc.title}</h1>
-		<p class="doc-desc">{data.doc.description}</p>
+		<p class="doc-desc">{@html formatInline(data.doc.description)}</p>
 
 		{#each data.doc.sections as section}
 			<section id={section.id} class="doc-section">
@@ -25,26 +61,94 @@
 
 				{#if section.paragraphs}
 					{#each section.paragraphs as p}
-						<p>{p}</p>
+						<p>{@html formatInline(p)}</p>
 					{/each}
+				{/if}
+
+				{#if section.code}
+					{#each section.code as ex}
+						<CodeBlock code={ex.code} lang={ex.lang} title={ex.title} caption={ex.caption} />
+					{/each}
+				{/if}
+
+				{#if section.steps}
+					<ol class="walkthrough-steps">
+						{#each section.steps as step, idx}
+							<li class="walkthrough-step">
+								<div class="step-badge">Step {idx + 1}</div>
+								<div class="step-body">
+									<div class="step-title">{@html formatInline(step.title)}</div>
+									<p class="step-detail">{@html formatInline(step.detail)}</p>
+								</div>
+							</li>
+						{/each}
+					</ol>
 				{/if}
 
 				{#if section.bullets}
 					<ul>
 						{#each section.bullets as b}
-							<li>{b}</li>
+							<li>{@html formatInline(b)}</li>
 						{/each}
 					</ul>
 				{/if}
 
-				{#if section.code}
-					{#each section.code as ex}
-						<CodeBlock code={ex.code} lang={ex.lang} title={ex.title} />
+				{#if section.table}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									{#each section.table.headers as header}
+										<th>{header}</th>
+									{/each}
+								</tr>
+							</thead>
+							<tbody>
+								{#each section.table.rows as row}
+									<tr>
+										{#each row as cell}
+											<td>{@html formatInline(cell)}</td>
+										{/each}
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				{/if}
+
+				{#if section.callouts}
+					{#each section.callouts as c}
+						<div class="callout callout-{c.kind}">
+							<div class="callout-title">{c.title ?? calloutDefaults[c.kind]}</div>
+							<div class="callout-body">{@html formatInline(c.body)}</div>
+						</div>
+					{/each}
+				{/if}
+
+				{#if section.details}
+					{#each section.details as d}
+						<details class="tech-details">
+							<summary>{d.summary}</summary>
+							<div class="tech-details-body">
+								<p>{@html formatInline(d.body)}</p>
+								{#if d.code}
+									<CodeBlock
+										code={d.code.code}
+										lang={d.code.lang}
+										title={d.code.title}
+										caption={d.code.caption}
+									/>
+								{/if}
+							</div>
+						</details>
 					{/each}
 				{/if}
 
 				{#if section.note}
-					<div class="callout">{section.note}</div>
+					<div class="callout callout-info">
+						<div class="callout-title">Note</div>
+						<div class="callout-body">{@html formatInline(section.note)}</div>
+					</div>
 				{/if}
 			</section>
 		{/each}
@@ -54,6 +158,7 @@
 				<a href={resolve('/docs/[slug]', { slug: data.prev.slug })} class="pager-card">
 					<span class="pager-label">&larr; Previous</span>
 					<span class="pager-title">{data.prev.title}</span>
+					<span class="pager-group">{data.prev.group}</span>
 				</a>
 			{:else}
 				<div></div>
@@ -63,15 +168,22 @@
 				<a href={resolve('/docs/[slug]', { slug: data.next.slug })} class="pager-card right">
 					<span class="pager-label">Next &rarr;</span>
 					<span class="pager-title">{data.next.title}</span>
+					<span class="pager-group">{data.next.group}</span>
 				</a>
 			{/if}
 		</footer>
 	</article>
 
-	<aside class="toc">
+	<aside class="toc" aria-label="Table of contents">
 		<div class="toc-title">On this page</div>
 		{#each data.doc.sections as section}
-			<a href={`#${section.id}`} class="toc-link">{section.heading}</a>
+			<a
+				href={`#${section.id}`}
+				class="toc-link"
+				class:active={activeSectionId === section.id}
+			>
+				{section.heading}
+			</a>
 		{/each}
 	</aside>
 </div>
@@ -79,7 +191,7 @@
 <style>
 	.doc-grid {
 		display: grid;
-		grid-template-columns: minmax(0, 760px) 210px;
+		grid-template-columns: minmax(0, 780px) 220px;
 		gap: 3rem;
 		justify-content: space-between;
 	}
@@ -89,10 +201,11 @@
 		font-weight: 600;
 		color: var(--accent);
 		margin-bottom: 0.35rem;
+		letter-spacing: 0.01em;
 	}
 
 	h1 {
-		font-size: 2rem;
+		font-size: 2.1rem;
 		letter-spacing: -0.03em;
 		line-height: 1.15;
 		margin: 0 0 0.65rem;
@@ -101,23 +214,25 @@
 	.doc-desc {
 		font-size: 1.05rem;
 		color: var(--text-muted);
-		margin: 0 0 2rem;
+		margin: 0 0 2.25rem;
 		padding-bottom: 1.5rem;
 		border-bottom: 1px solid var(--border);
 	}
 
 	.doc-section {
 		scroll-margin-top: calc(var(--nav-height) + 1.5rem);
-		margin-bottom: 2.5rem;
+		margin-bottom: 2.75rem;
 	}
 
 	h2 {
-		font-size: 1.35rem;
+		font-size: 1.38rem;
 		letter-spacing: -0.02em;
-		margin: 0 0 0.75rem;
+		margin: 0 0 0.85rem;
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
+		padding-bottom: 0.35rem;
+		border-bottom: 1px solid var(--border);
 	}
 
 	.anchor {
@@ -133,29 +248,245 @@
 
 	.prose p {
 		color: var(--text-muted);
-		margin: 0 0 0.9rem;
+		margin: 0 0 0.95rem;
+	}
+
+	.prose :global(strong) {
+		color: var(--text);
+		font-weight: 600;
+	}
+
+	.prose :global(.inline-link) {
+		color: var(--accent-text);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.prose :global(.inline-link:hover) {
+		color: var(--accent);
 	}
 
 	.prose ul {
 		margin: 0.5rem 0 1.25rem;
-		padding-left: 1.25rem;
+		padding-left: 1.3rem;
 		color: var(--text-muted);
 	}
 
 	.prose li {
-		margin-bottom: 0.45rem;
+		margin-bottom: 0.5rem;
 	}
 
+	/* FastAPI-style step-by-step walkthrough */
+	.walkthrough-steps {
+		list-style: none;
+		padding: 0;
+		margin: 1.15rem 0 1.5rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+
+	.walkthrough-step {
+		display: grid;
+		grid-template-columns: 72px minmax(0, 1fr);
+		gap: 0.9rem;
+		align-items: start;
+		padding: 0.9rem 1rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--bg-subtle);
+		margin-bottom: 0;
+	}
+
+	.step-badge {
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--accent-text);
+		background: var(--accent-soft);
+		padding: 0.22rem 0.5rem;
+		border-radius: 5px;
+		text-align: center;
+		margin-top: 0.1rem;
+	}
+
+	.step-title {
+		font-weight: 600;
+		color: var(--text);
+		font-size: 0.94rem;
+		margin-bottom: 0.25rem;
+	}
+
+	.step-detail {
+		margin: 0 !important;
+		font-size: 0.9rem;
+		color: var(--text-muted);
+	}
+
+	/* Reference tables */
+	.table-wrap {
+		width: 100%;
+		overflow-x: auto;
+		margin: 1.1rem 0 1.5rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+	}
+
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 0.87rem;
+		text-align: left;
+	}
+
+	thead {
+		background: var(--bg-muted);
+	}
+
+	th {
+		padding: 0.65rem 0.85rem;
+		font-weight: 600;
+		color: var(--text);
+		border-bottom: 1px solid var(--border);
+		white-space: nowrap;
+	}
+
+	td {
+		padding: 0.65rem 0.85rem;
+		color: var(--text-muted);
+		border-bottom: 1px solid var(--border);
+		vertical-align: top;
+	}
+
+	tbody tr:last-child td {
+		border-bottom: 0;
+	}
+
+	/* Admonition callouts */
 	.callout {
 		padding: 0.9rem 1.05rem;
-		border-left: 3px solid var(--accent);
-		background: var(--accent-soft);
-		color: var(--text);
-		border-radius: 0 6px 6px 0;
+		border-left: 3.5px solid var(--accent);
+		border-radius: 0 var(--radius) var(--radius) 0;
 		font-size: 0.92rem;
-		margin: 1rem 0;
+		margin: 1.15rem 0;
+		border-top: 1px solid var(--border);
+		border-right: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
 	}
 
+	.callout-title {
+		font-size: 0.76rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		margin-bottom: 0.3rem;
+	}
+
+	.callout-body {
+		color: var(--text-muted);
+		line-height: 1.6;
+	}
+
+	.callout-info {
+		border-left-color: #2563eb;
+		background: rgba(37, 99, 235, 0.07);
+	}
+	.callout-info .callout-title {
+		color: #2563eb;
+	}
+
+	.callout-tip {
+		border-left-color: #059669;
+		background: rgba(5, 150, 105, 0.08);
+	}
+	.callout-tip .callout-title {
+		color: #059669;
+	}
+
+	.callout-warning {
+		border-left-color: #d97706;
+		background: rgba(217, 119, 6, 0.09);
+	}
+	.callout-warning .callout-title {
+		color: #d97706;
+	}
+
+	.callout-technical {
+		border-left-color: #7c3aed;
+		background: rgba(124, 58, 237, 0.07);
+	}
+	.callout-technical .callout-title {
+		color: #7c3aed;
+	}
+
+	.callout-check {
+		border-left-color: #0d9488;
+		background: rgba(13, 148, 136, 0.08);
+	}
+	.callout-check .callout-title {
+		color: #0d9488;
+	}
+
+	:global(html.dark) .callout-info .callout-title {
+		color: #60a5fa;
+	}
+	:global(html.dark) .callout-tip .callout-title {
+		color: #34d399;
+	}
+	:global(html.dark) .callout-warning .callout-title {
+		color: #fbbf24;
+	}
+	:global(html.dark) .callout-technical .callout-title {
+		color: #a78bfa;
+	}
+	:global(html.dark) .callout-check .callout-title {
+		color: #2dd4bf;
+	}
+
+	/* Collapsible Technical Details */
+	.tech-details {
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--bg-subtle);
+		margin: 1rem 0 1.25rem;
+		overflow: hidden;
+	}
+
+	.tech-details summary {
+		padding: 0.72rem 1rem;
+		font-size: 0.88rem;
+		font-weight: 600;
+		color: var(--text);
+		cursor: pointer;
+		list-style: none;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+
+	.tech-details summary::before {
+		content: '▸';
+		color: var(--accent);
+		font-size: 0.85rem;
+		transition: transform 140ms ease;
+	}
+
+	.tech-details[open] summary::before {
+		transform: rotate(90deg);
+	}
+
+	.tech-details[open] summary {
+		border-bottom: 1px solid var(--border);
+	}
+
+	.tech-details-body {
+		padding: 0.85rem 1rem 0.5rem;
+		font-size: 0.9rem;
+	}
+
+	/* Pager */
 	.pager {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
@@ -168,15 +499,16 @@
 	.pager-card {
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
-		padding: 0.9rem 1.05rem;
+		gap: 0.15rem;
+		padding: 0.95rem 1.1rem;
 		border: 1px solid var(--border);
 		border-radius: 8px;
-		transition: border-color 140ms ease;
+		transition: border-color 140ms ease, background 140ms ease;
 	}
 
 	.pager-card:hover {
 		border-color: var(--accent);
+		background: var(--bg-subtle);
 	}
 
 	.pager-card.right {
@@ -184,40 +516,57 @@
 	}
 
 	.pager-label {
-		font-size: 0.76rem;
+		font-size: 0.74rem;
 		color: var(--text-faint);
 	}
 
 	.pager-title {
 		font-weight: 600;
-		font-size: 0.94rem;
+		font-size: 0.95rem;
+		color: var(--text);
 	}
 
+	.pager-group {
+		font-size: 0.74rem;
+		color: var(--text-faint);
+	}
+
+	/* Right TOC */
 	.toc {
 		position: sticky;
 		top: calc(var(--nav-height) + 1.5rem);
 		align-self: start;
 		display: flex;
 		flex-direction: column;
-		gap: 0.45rem;
+		gap: 0.3rem;
+		border-left: 1px solid var(--border);
+		padding-left: 0.9rem;
 	}
 
 	.toc-title {
-		font-size: 0.74rem;
+		font-size: 0.72rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		color: var(--text-faint);
-		margin-bottom: 0.25rem;
+		margin-bottom: 0.35rem;
 	}
 
 	.toc-link {
-		font-size: 0.84rem;
+		font-size: 0.82rem;
 		color: var(--text-muted);
+		padding: 0.18rem 0;
+		line-height: 1.35;
+		transition: color 120ms ease;
 	}
 
 	.toc-link:hover {
 		color: var(--text);
+	}
+
+	.toc-link.active {
+		color: var(--accent-text);
+		font-weight: 600;
 	}
 
 	@media (max-width: 1180px) {
@@ -226,6 +575,19 @@
 		}
 		.toc {
 			display: none;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.walkthrough-step {
+			grid-template-columns: 1fr;
+			gap: 0.4rem;
+		}
+		.step-badge {
+			justify-self: start;
+		}
+		.pager {
+			grid-template-columns: 1fr;
 		}
 	}
 </style>
