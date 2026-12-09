@@ -220,11 +220,7 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     // Step 2: Ping Redis if configured.
     var redis_ok = true;
     if (h.redis) |rc| {
-        if (rc.get(res.arena, "__korent_ping__")) |val| {
-            if (val) |v| res.arena.free(v);
-        } else |_| {
-            redis_ok = false;
-        }
+        redis_ok = rc.ping(res.arena) catch false;
     }
 
     // Step 3: Return 200 when all configured dependencies are healthy, otherwise 503.
@@ -237,15 +233,31 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
     }, .{});
 }
 
-var active_server: ?*httpz.Server(*Handler) = null;
+var active_server: std.atomic.Value(?*httpz.Server(*Handler)) = .init(null);
 
 fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
-    active_server = srv;
-    if (builtin.os.tag != .windows) {
+    active_server.store(srv, .release);
+    if (builtin.os.tag == .windows) {
         const S = struct {
+            extern "kernel32" fn SetConsoleCtrlHandler(
+                HandlerRoutine: ?*const fn (dwCtrlType: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL,
+                Add: std.os.windows.BOOL,
+            ) callconv(.winapi) std.os.windows.BOOL;
+
+            fn handle(_: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL {
+                if (active_server.load(.acquire)) |s| {
+                    s.stop();
+                    return .TRUE;
+                }
+                return .FALSE;
+            }
+        };
+        _ = S.SetConsoleCtrlHandler(S.handle, .TRUE);
+    } else {
+        const S = struct {
+            // Keep signal handler async-signal-safe: avoid stdio/allocations here.
             fn handle(_: std.posix.SIG) callconv(.c) void {
-                if (active_server) |s| {
-                    std.debug.print("\nShutting down Korent gracefully...\n", .{});
+                if (active_server.load(.acquire)) |s| {
                     s.stop();
                 }
             }
@@ -328,7 +340,16 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     var server = try httpz.Server(*Handler).init(
         io,
         allocator,
-        .{ .address = if (cfg.bind_all) .all(cfg.port) else .localhost(cfg.port) },
+        .{
+            .address = if (cfg.bind_all) .all(cfg.port) else .localhost(cfg.port),
+            .request = .{ .max_body_size = cfg.max_body_size },
+            .timeout = .{
+                .request = cfg.request_timeout_seconds,
+                .keepalive = cfg.keepalive_timeout_seconds,
+            },
+            .thread_pool = .{ .count = cfg.worker_threads },
+            .workers = .{ .count = cfg.io_workers },
+        },
         &handler,
     );
     defer {
@@ -351,9 +372,9 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         std.debug.print("Korent docs available at http://127.0.0.1:{d}{s}\n", .{ cfg.port, d.path });
     }
 
-    // Step 5: Install SIGINT/SIGTERM handlers and start serving requests.
+    // Step 5: Install SIGINT/SIGTERM (or Windows Ctrl+C) handlers and start serving requests.
     installSignalHandlers(&server);
-    defer active_server = null;
+    defer active_server.store(null, .release);
 
     defer if (cfg.on_shutdown) |legacy_shutdown| {
         legacy_shutdown(io, allocator) catch |err| {

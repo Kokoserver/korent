@@ -775,3 +775,106 @@ test "Primary key fields support .default in DDL and Model.create" {
         korent.Model(SeqItem).insertSqlFor(struct {}),
     );
 }
+
+test "migrate.runUp pins a single session connection for pg_advisory_lock and unlock" {
+    const State = struct {
+        pool_exec_calls: usize = 0,
+        acquired: usize = 0,
+        released: usize = 0,
+        lock_calls: usize = 0,
+        unlock_calls: usize = 0,
+        unlocked_before_release: bool = false,
+        commits: usize = 0,
+
+        fn poolExec(ptr: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.pool_exec_calls += 1;
+            return 0;
+        }
+        fn poolQueryOne(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return null;
+        }
+        fn poolQueryAll(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return &.{};
+        }
+        fn poolBegin(ptr: *anyopaque) anyerror!korent.Db {
+            return .{ .ptr = ptr, .vtable = &tx_vt, .dialect = .postgres };
+        }
+        fn poolAcquire(ptr: *anyopaque) anyerror!korent.Db {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.acquired += 1;
+            return .{ .ptr = ptr, .vtable = &pinned_vt, .dialect = .postgres };
+        }
+        fn pinnedExec(ptr: *anyopaque, sql: []const u8, _: []const korent.DbValue) anyerror!usize {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            if (std.mem.indexOf(u8, sql, "pg_advisory_lock") != null) s.lock_calls += 1;
+            if (std.mem.indexOf(u8, sql, "pg_advisory_unlock") != null) s.unlock_calls += 1;
+            return 0;
+        }
+        fn pinnedRelease(ptr: *anyopaque) void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.unlocked_before_release = (s.unlock_calls == 1 and s.released == 0);
+            s.released += 1;
+        }
+        fn txCommit(ptr: *anyopaque) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.commits += 1;
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+
+        const pool_vt = korent.Db.VTable{
+            .exec = poolExec,
+            .queryOne = poolQueryOne,
+            .queryAll = poolQueryAll,
+            .begin = poolBegin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+            .acquire = poolAcquire,
+        };
+        const pinned_vt = korent.Db.VTable{
+            .exec = pinnedExec,
+            .queryOne = poolQueryOne,
+            .queryAll = poolQueryAll,
+            .begin = poolBegin,
+            .commit = txCommit,
+            .rollback = noopErr,
+            .release = pinnedRelease,
+            .deinit = noopVoid,
+        };
+        const tx_vt = korent.Db.VTable{
+            .exec = pinnedExec,
+            .queryOne = poolQueryOne,
+            .queryAll = poolQueryAll,
+            .begin = poolBegin,
+            .commit = txCommit,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+    };
+
+    const mig = struct {
+        fn up(s: *korent.Schema) anyerror!void {
+            _ = try s.db.exec("CREATE TABLE test_t (id INT)", &.{});
+        }
+    };
+
+    var st = State{};
+    const db = korent.Db{ .ptr = &st, .vtable = &State.pool_vt, .dialect = .postgres };
+    const migrations = korent.Migrations(.{
+        korent.Migration{ .version = 1, .name = "init", .up = mig.up },
+    });
+
+    try korent.migrate.runUp(db, std.testing.allocator, migrations);
+
+    try std.testing.expectEqual(@as(usize, 0), st.pool_exec_calls);
+    try std.testing.expectEqual(@as(usize, 1), st.acquired);
+    try std.testing.expectEqual(@as(usize, 1), st.lock_calls);
+    try std.testing.expectEqual(@as(usize, 1), st.unlock_calls);
+    try std.testing.expectEqual(@as(usize, 1), st.commits);
+    try std.testing.expectEqual(@as(usize, 1), st.released);
+    try std.testing.expect(st.unlocked_before_release);
+}

@@ -91,16 +91,16 @@ fn health(ctx: *korent.Context) !void {
 
 fn listUsers(ctx: *korent.Context, query: korent.QueryParams(ListQuery)) !void {
     try ctx.ok(.{
-        .page = query.value.page,
-        .per_page = query.value.per_page,
-        .search = query.value.q,
+        .page = query.data.page,
+        .per_page = query.data.per_page,
+        .search = query.data.q,
     });
 }
 
 fn createUser(ctx: *korent.Context, body: korent.Body(CreateUser)) !void {
     try ctx.created(.{
-        .username = body.value.username.value,
-        .email = body.value.email.value,
+        .username = body.data.username.value,
+        .email = body.data.email.value,
     });
 }
 
@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
         .cors = korent.Cors(.{}),
         .docs = korent.Docs(.{ .title = "My Korent API", .version = "0.1.0" }),
         .metrics_path = "/metrics",
-        .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "") }),
+        .auth = korent.Auth(.{ .jwt_secret = env.get("JWT_SECRET", "dev-secret-change-me-in-production-32b") }),
         .routes = korent.Routes(.{
             korent.Get("/", health),
             korent.Include("/users", korent.Routes(.{

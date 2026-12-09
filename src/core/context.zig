@@ -374,14 +374,19 @@ pub const Context = struct {
 
     /// Parses a `multipart/form-data` request body (up to 10 MB per file) into text fields and uploaded files.
     pub fn multipart(self: *Context) !multipart_mod.MultipartForm {
-        return self.multipartWithLimit(10 * 1024 * 1024);
+        return self.multipartWith(.{});
     }
 
     /// Parses a `multipart/form-data` request body with a custom per-file byte limit.
     pub fn multipartWithLimit(self: *Context, max_file_bytes: usize) !multipart_mod.MultipartForm {
+        return self.multipartWith(.{ .max_file_bytes = max_file_bytes });
+    }
+
+    /// Parses a `multipart/form-data` request body with custom size, MIME type, and file extension restrictions.
+    pub fn multipartWith(self: *Context, opts: multipart_mod.ParseOptions) !multipart_mod.MultipartForm {
         const ct = self.header("content-type") orelse return error.InvalidContentType;
         const body = self.req.body() orelse return error.MalformedMultipart;
-        return multipart_mod.parse(self.arena, ct, body, max_file_bytes);
+        return multipart_mod.parseWithOptions(self.arena, ct, body, opts);
     }
 
     /// Signs a LiveKit WebRTC room token using `ctx.livekit` and `ctx.arena`.

@@ -157,6 +157,15 @@ pub const Database = struct {
         return .{ .database = self, .allocator = allocator };
     }
 
+    pub const Acquired = struct {
+        db: Database,
+        owned: bool,
+
+        pub fn release(self: Acquired) void {
+            if (self.owned) self.db.release();
+        }
+    };
+
     pub const VTable = struct {
         exec: *const fn (ptr: *anyopaque, sql: []const u8, params: []const Value) anyerror!usize,
         queryOne: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const Value) anyerror!?Row,
@@ -166,7 +175,18 @@ pub const Database = struct {
         rollback: *const fn (ptr: *anyopaque) anyerror!void,
         release: *const fn (ptr: *anyopaque) void,
         deinit: *const fn (ptr: *anyopaque) void,
+        /// Optional hook to pin a single pooled connection for session-scoped operations
+        /// (such as PostgreSQL `pg_advisory_lock`). When null, `acquire()` borrows `self`.
+        acquire: ?*const fn (ptr: *anyopaque) anyerror!Database = null,
     };
+
+    /// Pins a dedicated session connection when backed by a pool (call `defer session.release()`).
+    pub fn acquire(self: Database) !Acquired {
+        if (self.vtable.acquire) |acq| {
+            return .{ .db = try acq(self.ptr), .owned = true };
+        }
+        return .{ .db = self, .owned = false };
+    }
 
     /// Executes a statement and returns the number of affected rows.
     pub fn exec(self: Database, sql: []const u8, params: []const Value) !usize {

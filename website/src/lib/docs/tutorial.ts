@@ -136,7 +136,7 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 };
 
 fn listItems(ctx: *korent.Context, query: korent.QueryParams(ListItemsQuery)) !void {
-    const params = query.value;
+    const params = query.data;
     try ctx.ok(.{
         .skip = params.skip,
         .limit = params.limit,
@@ -199,7 +199,7 @@ fn searchProjectItems(
 ) !void {
     try ctx.ok(.{
         .project_id = project_id,
-        .include_archived = q.value.include_archived,
+        .include_archived = q.data.include_archived,
         .requested_by = user.sub,
     });
 }`
@@ -242,7 +242,7 @@ const CreateUserInput = struct {
 };
 
 fn createUser(ctx: *korent.Context, body: korent.Body(CreateUserInput)) !void {
-    const input = body.value;
+    const input = body.data;
     try ctx.created(.{
         .username = input.username.value,
         .email = input.email.value,
@@ -364,7 +364,7 @@ const LoginForm = struct {
 };
 
 fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
-    const email = form.value.email.value;
+    const email = form.data.email.value;
     // Authenticate user...
     try ctx.flash("success", "Welcome back!");
     ctx.redirectSeeOther("/dashboard");
@@ -376,14 +376,23 @@ fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
 				id: 'multipart-uploads',
 				heading: 'File Uploads (`multipart/form-data`)',
 				paragraphs: [
-					'Call `try ctx.multipart()` (or `try ctx.multipartWithLimit(max_bytes)` to enforce a per-file cap) to parse uploaded files and text fields into the request arena.'
+					'Call `try ctx.multipart()` for default parsing (10 MB per file), `try ctx.multipartWithLimit(max_bytes)` for a custom size cap, or `try ctx.multipartWith(.{ ... })` to restrict allowed MIME types (`allowed_types`, including wildcards like `"image/*"`) and filename extensions (`allowed_extensions`). Rejected uploads return `error.UnsupportedFileType` or `error.FileTooLarge`.',
+					'When a single form accepts different file types in different fields (such as an avatar image and a PDF resume), parse with `ctx.multipart()` and validate each field individually via `try form.fileChecked("resume", .{ .allowed_types = &.{"application/pdf"} })`.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Upload an avatar and save to storage',
+						title: 'Upload an avatar with MIME type, extension, and size restrictions',
 						code: `fn uploadAvatar(ctx: *korent.Context, user: korent.AuthUser) !void {
-    const form = try ctx.multipartWithLimit(5 * 1024 * 1024); // 5 MiB max
+    const form = ctx.multipartWith(.{
+        .max_file_bytes = 2 * 1024 * 1024, // 2 MiB max
+        .allowed_types = &.{ "image/png", "image/jpeg", "image/webp" },
+        .allowed_extensions = &.{ ".png", ".jpg", ".jpeg", ".webp" },
+    }) catch |err| switch (err) {
+        error.UnsupportedFileType => return ctx.err(415, "Only PNG, JPEG, and WebP images are allowed"),
+        error.FileTooLarge => return ctx.err(413, "Avatar exceeds 2 MB limit"),
+        else => return ctx.badRequest("Invalid multipart upload"),
+    };
     const file = form.file("avatar") orelse {
         return ctx.badRequest("Missing 'avatar' file field");
     };

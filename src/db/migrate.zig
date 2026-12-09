@@ -113,29 +113,33 @@ fn createTableSqlFor(dialect: db_iface.Dialect) []const u8 {
 const advisory_lock_id: i64 = 73918201;
 
 pub fn runUp(db: Database, allocator: std.mem.Allocator, migrations: []const Migration) !void {
-    if (db.dialect == .postgres) {
-        _ = try db.exec("SELECT pg_advisory_lock($1)", &.{Value.from(advisory_lock_id)});
+    const session = try db.acquire();
+    defer session.release();
+    const conn = session.db;
+
+    if (conn.dialect == .postgres) {
+        _ = try conn.exec("SELECT pg_advisory_lock($1)", &.{Value.from(advisory_lock_id)});
     }
-    defer if (db.dialect == .postgres) {
-        _ = db.exec("SELECT pg_advisory_unlock($1)", &.{Value.from(advisory_lock_id)}) catch {};
+    defer if (conn.dialect == .postgres) {
+        _ = conn.exec("SELECT pg_advisory_unlock($1)", &.{Value.from(advisory_lock_id)}) catch {};
     };
 
-    _ = try db.exec(createTableSqlFor(db.dialect), &.{});
+    _ = try conn.exec(createTableSqlFor(conn.dialect), &.{});
 
-    const check_sql = db_iface.sqlForDialect("SELECT 1 FROM _korent_migrations WHERE version = $1 LIMIT 1", db.dialect);
-    const insert_sql = db_iface.sqlForDialect("INSERT INTO _korent_migrations (version, name) VALUES ($1, $2)", db.dialect);
+    const check_sql = db_iface.sqlForDialect("SELECT 1 FROM _korent_migrations WHERE version = $1 LIMIT 1", conn.dialect);
+    const insert_sql = db_iface.sqlForDialect("INSERT INTO _korent_migrations (version, name) VALUES ($1, $2)", conn.dialect);
 
     for (migrations) |m| {
         var check_arena = std.heap.ArenaAllocator.init(allocator);
         defer check_arena.deinit();
 
-        if (try db.queryOne(check_arena.allocator(), check_sql, &.{Value.from(m.version)})) |_| {
+        if (try conn.queryOne(check_arena.allocator(), check_sql, &.{Value.from(m.version)})) |_| {
             continue;
         }
 
         std.log.info("Applying migration {d:0>3}_{s}...", .{ m.version, m.name });
 
-        const tx = try db.begin();
+        const tx = try conn.begin();
         defer tx.release();
         errdefer tx.rollback() catch {};
 
@@ -153,19 +157,23 @@ pub fn runUp(db: Database, allocator: std.mem.Allocator, migrations: []const Mig
 
 /// Rolls back the most recently applied migration using its `down` callback.
 pub fn rollbackLast(db: Database, allocator: std.mem.Allocator, migrations: []const Migration) !void {
-    if (db.dialect == .postgres) {
-        _ = try db.exec("SELECT pg_advisory_lock($1)", &.{Value.from(advisory_lock_id)});
+    const session = try db.acquire();
+    defer session.release();
+    const conn = session.db;
+
+    if (conn.dialect == .postgres) {
+        _ = try conn.exec("SELECT pg_advisory_lock($1)", &.{Value.from(advisory_lock_id)});
     }
-    defer if (db.dialect == .postgres) {
-        _ = db.exec("SELECT pg_advisory_unlock($1)", &.{Value.from(advisory_lock_id)}) catch {};
+    defer if (conn.dialect == .postgres) {
+        _ = conn.exec("SELECT pg_advisory_unlock($1)", &.{Value.from(advisory_lock_id)}) catch {};
     };
 
-    _ = try db.exec(createTableSqlFor(db.dialect), &.{});
+    _ = try conn.exec(createTableSqlFor(conn.dialect), &.{});
 
     var query_arena = std.heap.ArenaAllocator.init(allocator);
     defer query_arena.deinit();
 
-    const latest = (try db.queryOne(
+    const latest = (try conn.queryOne(
         query_arena.allocator(),
         "SELECT version FROM _korent_migrations ORDER BY version DESC LIMIT 1",
         &.{},
@@ -175,7 +183,7 @@ pub fn rollbackLast(db: Database, allocator: std.mem.Allocator, migrations: []co
     };
     const version = try latest.get(i64, 0, query_arena.allocator());
 
-    const delete_sql = db_iface.sqlForDialect("DELETE FROM _korent_migrations WHERE version = $1", db.dialect);
+    const delete_sql = db_iface.sqlForDialect("DELETE FROM _korent_migrations WHERE version = $1", conn.dialect);
 
     for (migrations) |m| {
         if (m.version != version) continue;
@@ -186,7 +194,7 @@ pub fn rollbackLast(db: Database, allocator: std.mem.Allocator, migrations: []co
 
         std.log.info("Rolling back migration {d:0>3}_{s}...", .{ m.version, m.name });
 
-        const tx = try db.begin();
+        const tx = try conn.begin();
         defer tx.release();
         errdefer tx.rollback() catch {};
 

@@ -86,7 +86,7 @@ pub const StorageConfig = union(enum) {
 };
 
 /// Redis TCP connection settings used for caching, rate limiting, and background jobs.
-/// Pass either `host`/`port`/`password`/`db` or a `redis://` / `rediss://` `url` (e.g. `redis://:pass@host:6379/1`).
+/// Pass either `host`/`port`/`password`/`db` or a `redis://` `url` (e.g. `redis://:pass@host:6379/1`).
 pub const RedisConfig = struct {
     url: ?[]const u8 = null,
     host: []const u8 = "127.0.0.1",
@@ -94,6 +94,8 @@ pub const RedisConfig = struct {
     password: ?[]const u8 = null,
     /// Logical Redis database index (`SELECT <db>`, default `0`).
     db: u8 = 0,
+    /// Set automatically when `url` starts with `rediss://`.
+    tls: bool = false,
 };
 
 /// Runtime Origin/Referer CSRF protection settings for cookie-authenticated apps.
@@ -227,6 +229,16 @@ pub const Config = struct {
     port: u16 = 8080,
     bind_all: bool = false,
     debug: bool = false,
+    /// Optional maximum HTTP request body size in bytes (null uses http.zig's default).
+    max_body_size: ?usize = null,
+    /// Optional request read timeout in seconds (null uses http.zig's default).
+    request_timeout_seconds: ?u32 = null,
+    /// Optional HTTP keep-alive idle timeout in seconds (null uses http.zig's default).
+    keepalive_timeout_seconds: ?u32 = null,
+    /// Optional request handler thread pool size (null uses http.zig's default).
+    worker_threads: ?u16 = null,
+    /// Optional I/O worker count on non-blocking targets (null uses http.zig's default).
+    io_workers: ?u16 = null,
     docs: ?DocsConfig = null,
     auth: ?AuthConfig = null,
     db: ?DatabaseConfig = null,
@@ -401,6 +413,9 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
     var out = cfg;
     if (cfg.url) |u| {
         if (u.len > 0) {
+            if (std.mem.startsWith(u8, u, "rediss://")) {
+                out.tls = true;
+            }
             const parsed = parseConnectionUrl(u);
             if (parsed.host) |h| out.host = h;
             if (parsed.port) |p| out.port = p;

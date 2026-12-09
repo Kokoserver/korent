@@ -78,6 +78,7 @@ pub const static = @import("core/static.zig");
 pub const multipart = @import("core/multipart.zig");
 pub const MultipartForm = multipart.MultipartForm;
 pub const MultipartFile = multipart.MultipartFile;
+pub const MultipartOptions = multipart.ParseOptions;
 pub const jsonLogFn = @import("core/logger.zig").jsonLogFn;
 pub const logger = @import("core/logger.zig");
 pub const Metrics = @import("core/metrics.zig").Metrics;

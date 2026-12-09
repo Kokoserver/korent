@@ -177,7 +177,7 @@ curl http://127.0.0.1:8080/`
 				heading: 'Environment Files & Connection URLs',
 				paragraphs: [
 					'Use `korent.Env.load(init, ".env")` for a single file or `korent.Env.loadFiles(init, &.{ "../../.env", ".env" })` in a monorepo. Later files override earlier ones, and real OS environment variables **always take precedence** over `.env` files.',
-					'Both `korent.Database(.{ .url = ... })` and `korent.Redis(.{ .url = ... })` parse standard `postgres://`, `postgresql://`, `redis://`, and `rediss://` connection URLs (including logical Redis DB index `/1`).'
+					'Both `korent.Database(.{ .url = ... })` and `korent.Redis(.{ .url = ... })` parse standard `postgres://`, `postgresql://`, and `redis://` connection URLs (including DNS hostnames and logical Redis DB index `/1`). Redis automatically reconnects once on dropped/idle TCP connections; `rediss://` TLS URLs are explicitly rejected (`error.RedisTlsNotSupported`) rather than silently downgraded to plaintext.'
 				],
 				code: [
 					{
@@ -234,6 +234,10 @@ var app = korent.Korent(.{
 						['`port`', '`8080`', 'TCP port for `serve`.'],
 						['`bind_all`', '`false`', 'Bind `0.0.0.0` instead of `127.0.0.1` (set `true` in containers).'],
 						['`debug`', '`false`', 'Enables verbose dev error pages and relaxes `Secure` auth cookies on localhost.'],
+						['`max_body_size`', '`null`', 'Maximum HTTP request body size in bytes (`null` uses `http.zig` default).'],
+						['`request_timeout_seconds`', '`null`', 'Request read timeout in seconds (`null` uses `http.zig` default).'],
+						['`keepalive_timeout_seconds`', '`null`', 'HTTP keep-alive idle timeout in seconds (`null` uses `http.zig` default).'],
+						['`worker_threads` / `io_workers`', '`null`', 'Request handler thread pool size and I/O worker count (`null` uses `http.zig` defaults).'],
 						['`docs`', '`null`', 'Enables `/docs` Scalar UI and `/openapi.json` via `korent.Docs(.{ ... })`.'],
 						['`auth`', '`null`', 'HS256 JWT + HttpOnly cookie config via `korent.Auth(.{ ... })`.'],
 						['`db`', '`null`', 'PostgreSQL pool via `korent.Database(.{ ... })`.'],

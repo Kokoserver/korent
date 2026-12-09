@@ -8,6 +8,7 @@ const max_bulk_bytes: usize = 64 * 1024 * 1024;
 
 pub const Client = struct {
     io: std.Io,
+    cfg: RedisConfig,
     stream: std.Io.net.Stream,
     mutex: std.Io.Mutex = .init,
 
@@ -16,31 +17,59 @@ pub const Client = struct {
         payload: []u8,
     };
 
-    pub fn connect(io: std.Io, cfg: RedisConfig) !Client {
-        const addr = try std.Io.net.IpAddress.parse(cfg.host, cfg.port);
-        const stream = try addr.connect(io, .{ .mode = .stream });
-        var client = Client{
-            .io = io,
-            .stream = stream,
-        };
+    fn openStream(io: std.Io, cfg: RedisConfig) !std.Io.net.Stream {
+        if (cfg.tls) return error.RedisTlsNotSupported;
+        if (std.Io.net.IpAddress.parse(cfg.host, cfg.port)) |addr| {
+            return addr.connect(io, .{ .mode = .stream });
+        } else |_| {
+            const hostname = try std.Io.net.HostName.init(cfg.host);
+            return hostname.connect(io, cfg.port, .{ .mode = .stream });
+        }
+    }
 
-        if (cfg.password) |pass| {
+    fn handshakeLocked(self: *Client) !void {
+        if (self.cfg.password) |pass| {
             var buf: [256]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
-            _ = try client.command(fba.allocator(), &.{ "AUTH", pass });
+            _ = try self.commandOnceLocked(fba.allocator(), &.{ "AUTH", pass });
         }
-        if (cfg.db > 0) {
+        if (self.cfg.db > 0) {
             var buf: [256]u8 = undefined;
             var fba = std.heap.FixedBufferAllocator.init(&buf);
             var db_buf: [8]u8 = undefined;
-            const db_str = std.fmt.bufPrint(&db_buf, "{d}", .{cfg.db}) catch unreachable;
-            _ = try client.command(fba.allocator(), &.{ "SELECT", db_str });
+            const db_str = std.fmt.bufPrint(&db_buf, "{d}", .{self.cfg.db}) catch unreachable;
+            _ = try self.commandOnceLocked(fba.allocator(), &.{ "SELECT", db_str });
         }
+    }
+
+    fn reconnectLocked(self: *Client) !void {
+        self.stream.close(self.io);
+        self.stream = try openStream(self.io, self.cfg);
+        errdefer self.stream.close(self.io);
+        try self.handshakeLocked();
+    }
+
+    pub fn connect(io: std.Io, cfg: RedisConfig) !Client {
+        const stream = try openStream(io, cfg);
+        var client = Client{
+            .io = io,
+            .cfg = cfg,
+            .stream = stream,
+        };
+        errdefer client.stream.close(io);
+        try client.handshakeLocked();
         return client;
     }
 
     pub fn deinit(self: *Client) void {
         self.stream.close(self.io);
+    }
+
+    /// Sends `PING` and returns `true` when Redis replies with `PONG`.
+    pub fn ping(self: *Client, allocator: std.mem.Allocator) !bool {
+        const reply = (try self.commandOpt(allocator, &.{"PING"})) orelse return false;
+        defer allocator.free(reply);
+        return std.ascii.eqlIgnoreCase(reply, "PONG");
     }
 
     pub fn set(self: *Client, allocator: std.mem.Allocator, key: []const u8, value: []const u8) !void {
@@ -61,12 +90,7 @@ pub const Client = struct {
     }
 
     pub fn get(self: *Client, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
-        const reply = try self.command(allocator, &.{ "GET", key });
-        if (reply.len == 0) {
-            allocator.free(reply);
-            return null;
-        }
-        return reply;
+        return self.commandOpt(allocator, &.{ "GET", key });
     }
 
     pub fn incr(self: *Client, allocator: std.mem.Allocator, key: []const u8) !i64 {
@@ -137,33 +161,34 @@ pub const Client = struct {
     }
 
     fn command(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
+        return (try self.commandOpt(allocator, args)) orelse allocator.dupe(u8, "");
+    }
+
+    fn commandOpt(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !?[]u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
+        return self.commandOnceLocked(allocator, args) catch |err| switch (err) {
+            error.RedisError,
+            error.InvalidRedisReply,
+            error.UnsupportedRedisReply,
+            error.RedisReplyTooLarge,
+            error.OutOfMemory,
+            => return err,
+            else => {
+                // Reconnect once on dropped/idle TCP connections and retry the command.
+                try self.reconnectLocked();
+                return self.commandOnceLocked(allocator, args);
+            },
+        };
+    }
+
+    fn commandOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !?[]u8 {
         try self.writeResp(args);
 
         var r_buf: [4096]u8 = undefined;
         var stream_reader = self.stream.reader(self.io, &r_buf);
-        const reader = &stream_reader.interface;
-
-        const trimmed = try readLine(reader);
-        if (trimmed.len == 0) return error.InvalidRedisReply;
-        switch (trimmed[0]) {
-            '+', ':' => return allocator.dupe(u8, trimmed[1..]),
-            '-' => return error.RedisError,
-            '$' => {
-                const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
-                if (len < 0) return allocator.dupe(u8, "");
-                const ulen: usize = @intCast(len);
-                if (ulen > max_bulk_bytes) return error.RedisReplyTooLarge;
-                const out = try allocator.alloc(u8, ulen);
-                errdefer allocator.free(out);
-                try reader.readSliceAll(out);
-                try reader.discardAll(2); // trailing \r\n
-                return out;
-            },
-            else => return error.UnsupportedRedisReply,
-        }
+        return readReply(allocator, &stream_reader.interface);
     }
 
     fn writeResp(self: *Client, args: []const []const u8) !void {
@@ -174,6 +199,28 @@ pub const Client = struct {
         try writer.flush();
     }
 };
+
+/// Parses a single RESP2 reply (`+`, `:`, `-`, `$`). Returns `null` only for RESP2 null bulk strings (`$-1`).
+pub fn readReply(allocator: std.mem.Allocator, reader: *std.Io.Reader) !?[]u8 {
+    const trimmed = try readLine(reader);
+    if (trimmed.len == 0) return error.InvalidRedisReply;
+    switch (trimmed[0]) {
+        '+', ':' => return try allocator.dupe(u8, trimmed[1..]),
+        '-' => return error.RedisError,
+        '$' => {
+            const len = try std.fmt.parseInt(isize, trimmed[1..], 10);
+            if (len < 0) return null;
+            const ulen: usize = @intCast(len);
+            if (ulen > max_bulk_bytes) return error.RedisReplyTooLarge;
+            const out = try allocator.alloc(u8, ulen);
+            errdefer allocator.free(out);
+            if (ulen > 0) try reader.readSliceAll(out);
+            try reader.discardAll(2); // trailing \r\n
+            return out;
+        },
+        else => return error.UnsupportedRedisReply,
+    }
+}
 
 pub fn encodeResp(writer: *std.Io.Writer, args: []const []const u8) !void {
     try writer.print("*{d}\r\n", .{args.len});

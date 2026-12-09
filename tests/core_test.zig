@@ -1144,3 +1144,65 @@ test "korent.date parses ISO-8601, formats UTC, performs arithmetic, and diffFor
     defer allocator.free(h3);
     try std.testing.expectEqualStrings("in 2 days", h3);
 }
+
+test "multipart.parseWithOptions enforces allowed_types, wildcards, and allowed_extensions" {
+    const allocator = std.testing.allocator;
+    const ct = "multipart/form-data; boundary=----KorentTest";
+    const body =
+        "------KorentTest\r\n" ++
+        "Content-Disposition: form-data; name=\"avatar\"; filename=\"photo.PNG\"\r\n" ++
+        "Content-Type: image/png; charset=binary\r\n" ++
+        "\r\n" ++
+        "PNGDATA\r\n" ++
+        "------KorentTest--\r\n";
+
+    // Exact MIME + case-insensitive extension (with or without leading dot)
+    const ok_form = try korent.multipart.parseWithOptions(allocator, ct, body, .{
+        .max_file_bytes = 1024,
+        .allowed_types = &.{ "image/png", "image/jpeg" },
+        .allowed_extensions = &.{ "png", ".jpg" },
+    });
+    defer {
+        allocator.free(ok_form.fields);
+        allocator.free(ok_form.files);
+    }
+    const f = ok_form.file("avatar").?;
+    try std.testing.expectEqualStrings("PNGDATA", f.data);
+
+    // Wildcard MIME ("image/*")
+    const wild_form = try korent.multipart.parseWithOptions(allocator, ct, body, .{
+        .allowed_types = &.{"image/*"},
+    });
+    defer {
+        allocator.free(wild_form.fields);
+        allocator.free(wild_form.files);
+    }
+    try std.testing.expect(wild_form.file("avatar") != null);
+
+    // Rejected MIME type
+    try std.testing.expectError(
+        error.UnsupportedFileType,
+        korent.multipart.parseWithOptions(allocator, ct, body, .{
+            .allowed_types = &.{"application/pdf"},
+        }),
+    );
+
+    // Rejected extension even when MIME matches
+    try std.testing.expectError(
+        error.UnsupportedFileType,
+        korent.multipart.parseWithOptions(allocator, ct, body, .{
+            .allowed_types = &.{"image/*"},
+            .allowed_extensions = &.{".jpg"},
+        }),
+    );
+
+    // Per-field validation via fileChecked
+    try std.testing.expect((try ok_form.fileChecked("avatar", .{
+        .allowed_types = &.{"image/*"},
+        .allowed_extensions = &.{".png"},
+    })) != null);
+    try std.testing.expectError(
+        error.UnsupportedFileType,
+        ok_form.fileChecked("avatar", .{ .allowed_types = &.{"application/pdf"} }),
+    );
+}

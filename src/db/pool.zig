@@ -66,6 +66,7 @@ const pool_vtable = Database.VTable{
     .rollback = noopRollback,
     .release = noopVoid,
     .deinit = poolDeinit,
+    .acquire = poolAcquire,
 };
 
 fn poolExec(ptr: *anyopaque, sql: []const u8, params: []const Value) anyerror!usize {
@@ -97,6 +98,16 @@ fn poolBegin(ptr: *anyopaque) anyerror!Database {
     return fromConn(conn);
 }
 
+fn poolAcquire(ptr: *anyopaque) anyerror!Database {
+    const pool: *pg.Pool = @ptrCast(@alignCast(ptr));
+    const conn = try pool.acquire();
+    return .{
+        .ptr = @ptrCast(conn),
+        .vtable = &pinned_conn_vtable,
+        .dialect = .postgres,
+    };
+}
+
 fn poolDeinit(ptr: *anyopaque) void {
     const pool: *pg.Pool = @ptrCast(@alignCast(ptr));
     pool.deinit();
@@ -120,6 +131,40 @@ const tx_vtable = Database.VTable{
     .release = txRelease,
     .deinit = txRelease,
 };
+
+/// Pinned session connection: `begin()` starts a transaction on this same `*pg.Conn`
+/// whose `release()` is a no-op so the pinned session stays alive until `session.release()`.
+const pinned_conn_vtable = Database.VTable{
+    .exec = txExec,
+    .queryOne = txQueryOne,
+    .queryAll = txQueryAll,
+    .begin = pinnedBegin,
+    .commit = txCommit,
+    .rollback = txRollback,
+    .release = txRelease,
+    .deinit = txRelease,
+};
+
+const borrowed_tx_vtable = Database.VTable{
+    .exec = txExec,
+    .queryOne = txQueryOne,
+    .queryAll = txQueryAll,
+    .begin = pinnedBegin,
+    .commit = txCommit,
+    .rollback = txRollback,
+    .release = noopVoid,
+    .deinit = noopVoid,
+};
+
+fn pinnedBegin(ptr: *anyopaque) anyerror!Database {
+    const conn: *pg.Conn = @ptrCast(@alignCast(ptr));
+    try conn.begin();
+    return .{
+        .ptr = @ptrCast(conn),
+        .vtable = &borrowed_tx_vtable,
+        .dialect = .postgres,
+    };
+}
 
 fn txExec(ptr: *anyopaque, sql: []const u8, params: []const Value) anyerror!usize {
     const conn: *pg.Conn = @ptrCast(@alignCast(ptr));
