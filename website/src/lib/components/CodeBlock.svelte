@@ -1,23 +1,31 @@
 <script lang="ts">
 	import Prism from 'prismjs';
 	import 'prismjs/components/prism-bash';
+	import 'prismjs/components/prism-docker';
+	import 'prismjs/components/prism-http';
 	import 'prismjs/components/prism-json';
+	import 'prismjs/components/prism-markup';
+	import 'prismjs/components/prism-sql';
+	import 'prismjs/components/prism-typescript';
 	import 'prismjs/components/prism-zig';
 
 	let {
 		code,
 		lang = 'zig',
-		title = ''
+		title = '',
+		caption = ''
 	}: {
 		code: string;
 		lang?: string;
 		title?: string;
+		caption?: string;
 	} = $props();
 
 	let copied = $state(false);
+	const prismLang = $derived(lang === 'html' || lang === 'kora' ? 'markup' : lang === 'ts' ? 'typescript' : lang);
 	let highlightedCode = $derived.by(() => {
-		const grammar = Object.hasOwn(Prism.languages, lang) ? Prism.languages[lang] : undefined;
-		return grammar ? Prism.highlight(code, grammar, lang) : Prism.util.encode(code);
+		const grammar = Object.hasOwn(Prism.languages, prismLang) ? Prism.languages[prismLang] : undefined;
+		return grammar ? Prism.highlight(code, grammar, prismLang) : Prism.util.encode(code);
 	});
 
 	async function copyCode() {
@@ -31,29 +39,43 @@
 	}
 </script>
 
-<div class="code-card">
-	<div class="code-header">
-		<span class="code-title">{title || lang}</span>
-		<div class="code-actions">
-			{#if title}
-				<span class="code-lang">{lang}</span>
-			{/if}
-			<button class="copy-btn" onclick={copyCode} aria-label="Copy code">
-				{copied ? 'Copied' : 'Copy'}
-			</button>
+<figure class="code-figure">
+	<div class="code-card">
+		<div class="code-header">
+			<span class="code-title">{title || lang}</span>
+			<div class="code-actions">
+				{#if title}
+					<span class="code-lang">{lang}</span>
+				{/if}
+				<button class="copy-btn" onclick={copyCode} aria-label="Copy code">
+					{copied ? 'Copied' : 'Copy'}
+				</button>
+			</div>
 		</div>
+		<pre><code class="language-{prismLang}">{@html highlightedCode}</code></pre>
 	</div>
-	<pre><code class="language-{lang}">{@html highlightedCode}</code></pre>
-</div>
+	{#if caption}
+		<figcaption class="code-caption">{caption}</figcaption>
+	{/if}
+</figure>
 
 <style>
+	.code-figure {
+		margin: 1rem 0 1.35rem;
+	}
+
 	.code-card {
 		border: 1px solid var(--code-border);
 		border-radius: var(--radius);
 		background: var(--code-bg);
 		color: var(--code-text);
 		overflow: hidden;
-		margin: 1rem 0 1.25rem;
+	}
+
+	.code-caption {
+		margin-top: 0.45rem;
+		font-size: 0.82rem;
+		color: var(--text-faint);
 	}
 
 	.code-header {
@@ -114,24 +136,28 @@
 	}
 
 	:global(.token.keyword),
-	:global(.token.operator) {
+	:global(.token.operator),
+	:global(.token.tag) {
 		color: #c792ea;
 	}
 
 	:global(.token.string),
-	:global(.token.char) {
+	:global(.token.char),
+	:global(.token.attr-value) {
 		color: #a5d6a7;
 	}
 
 	:global(.token.number),
 	:global(.token.boolean),
-	:global(.token.constant) {
+	:global(.token.constant),
+	:global(.token.attr-name) {
 		color: #f78c6c;
 	}
 
 	:global(.token.builtin),
 	:global(.token.class-name),
-	:global(.token.function) {
+	:global(.token.function),
+	:global(.token.property) {
 		color: #82aaff;
 	}
 
