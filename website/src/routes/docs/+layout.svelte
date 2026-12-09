@@ -1,11 +1,34 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { docs, navGroups } from '$lib/docs';
+	import { docs, navGroups, type NavGroup } from '$lib/docs';
 	import Icon from '$lib/components/Icon.svelte';
 
 	let { children } = $props();
 	let mobileOpen = $state(false);
+
+	function activeGroupForPath(pathname: string): NavGroup | undefined {
+		return docs.find((d) => pathname.endsWith(`/docs/${d.slug}`))?.group;
+	}
+
+	let openGroups = $state<Record<NavGroup, boolean>>({
+		'Getting Started': true,
+		'User Guide': true,
+		'Data & Authentication': false,
+		'Batteries Included': false,
+		Operations: false
+	});
+
+	$effect(() => {
+		const activeGroup = activeGroupForPath(page.url.pathname);
+		if (activeGroup && !openGroups[activeGroup]) {
+			openGroups[activeGroup] = true;
+		}
+	});
+
+	function toggleGroup(group: NavGroup) {
+		openGroups[group] = !openGroups[group];
+	}
 </script>
 
 <div class="docs-shell">
@@ -18,18 +41,37 @@
 		{#each navGroups as group}
 			{@const items = docs.filter((d) => d.group === group)}
 			{#if items.length > 0}
-				<div class="nav-group">
-					<div class="group-label">{group}</div>
-					{#each items as item}
-						<a
-							href={resolve('/docs/[slug]', { slug: item.slug })}
-							class="sidebar-link"
-							class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
-							onclick={() => (mobileOpen = false)}
-						>
-							{item.title}
-						</a>
-					{/each}
+				{@const isOpen = openGroups[group]}
+				{@const hasActive = items.some((item) => page.url.pathname.endsWith(`/docs/${item.slug}`))}
+				<div class="nav-group" class:expanded={isOpen}>
+					<button
+						type="button"
+						class="group-toggle"
+						class:has-active={hasActive}
+						aria-expanded={isOpen}
+						onclick={() => toggleGroup(group)}
+					>
+						<span class="group-toggle-left">
+							<Icon name="chevron-right" size={14} class="group-chevron" />
+							<span class="group-label">{group}</span>
+						</span>
+						<span class="group-count">{items.length}</span>
+					</button>
+
+					{#if isOpen}
+						<div class="group-items">
+							{#each items as item}
+								<a
+									href={resolve('/docs/[slug]', { slug: item.slug })}
+									class="sidebar-link"
+									class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
+									onclick={() => (mobileOpen = false)}
+								>
+									{item.title}
+								</a>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{/if}
 		{/each}
@@ -45,7 +87,7 @@
 		max-width: 1380px;
 		margin: 0 auto;
 		display: grid;
-		grid-template-columns: 265px minmax(0, 1fr);
+		grid-template-columns: 270px minmax(0, 1fr);
 		min-height: calc(100vh - var(--nav-height));
 	}
 
@@ -58,31 +100,87 @@
 		top: var(--nav-height);
 		height: calc(100vh - var(--nav-height));
 		overflow-y: auto;
-		padding: 1.5rem 1rem 2.5rem 1.25rem;
+		padding: 1.25rem 0.9rem 2.5rem 1.15rem;
 		border-right: 1px solid var(--border);
 	}
 
 	.nav-group {
-		margin-bottom: 1.45rem;
+		margin-bottom: 0.45rem;
+	}
+
+	.group-toggle {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		padding: 0.45rem 0.55rem;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--text-muted);
+		text-align: left;
+		transition: background 120ms ease, color 120ms ease;
+	}
+
+	.group-toggle:hover {
+		background: var(--bg-muted);
+		color: var(--text);
+	}
+
+	.group-toggle.has-active {
+		color: var(--text);
+	}
+
+	.group-toggle-left {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		min-width: 0;
+	}
+
+	.group-toggle :global(.group-chevron) {
+		color: var(--text-faint);
+		transition: transform 140ms ease, color 120ms ease;
+	}
+
+	.nav-group.expanded .group-toggle :global(.group-chevron) {
+		transform: rotate(90deg);
+		color: var(--accent);
 	}
 
 	.group-label {
-		font-size: 0.72rem;
+		font-size: 0.74rem;
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
+		letter-spacing: 0.055em;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.group-count {
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
 		color: var(--text-faint);
-		padding: 0 0.65rem;
-		margin-bottom: 0.45rem;
+		padding: 0.05rem 0.38rem;
+		border-radius: 999px;
+		background: var(--bg-muted);
+	}
+
+	.group-items {
+		margin: 0.25rem 0 0.65rem 0.9rem;
+		padding-left: 0.55rem;
+		border-left: 1px solid var(--border);
 	}
 
 	.sidebar-link {
 		display: block;
-		padding: 0.4rem 0.65rem;
+		padding: 0.36rem 0.6rem;
 		border-radius: 6px;
-		font-size: 0.88rem;
+		font-size: 0.87rem;
 		color: var(--text-muted);
-		margin-bottom: 0.12rem;
+		margin-bottom: 0.1rem;
 		line-height: 1.35;
 		transition: background 120ms ease, color 120ms ease;
 	}
