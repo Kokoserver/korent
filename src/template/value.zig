@@ -1,6 +1,14 @@
 //! Dynamic template value representation and recursive Zig-to-Value coercion.
 //! Supports primitives, optionals, slices/arrays, nested structs, Korent DB/validation
 //! field wrappers (`.value`), `korent.Uuid`, enums, and safe (pre-escaped) HTML strings.
+//!
+//! Contributor notes:
+//! - **XSS safety**: `.string` values are always HTML-escaped when rendered via
+//!   `appendRendered`, whereas `.safe_string` values (from `| safe`, `| escape`, or
+//!   trusted helpers) are emitted verbatim.
+//! - **Chunked escaping**: Both `appendHtmlEscaped` and `appendJson` scan for the next
+//!   special byte and copy safe runs in bulk (`appendSlice`) rather than byte-by-byte,
+//!   so plain strings copy with a single `memcpy`.
 
 const std = @import("std");
 const Uuid = @import("../types/uuid.zig").Uuid;
@@ -299,8 +307,13 @@ pub fn appendRendered(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
             try out.appendSlice(allocator, text);
         },
         .float => |f| {
-            const text = try std.fmt.allocPrint(allocator, "{d}", .{f});
-            try out.appendSlice(allocator, text);
+            var buf: [64]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "{d}", .{f})) |text| {
+                try out.appendSlice(allocator, text);
+            } else |_| {
+                const text = try std.fmt.allocPrint(allocator, "{d}", .{f});
+                try out.appendSlice(allocator, text);
+            }
         },
         .boolean => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
         .list, .object => {
@@ -311,16 +324,31 @@ pub fn appendRendered(allocator: std.mem.Allocator, out: *std.ArrayList(u8), val
 }
 
 /// Escapes `&`, `<`, `>`, `"`, and `'` for safe HTML interpolation.
+/// Scans in chunks so strings without special characters are copied in one `appendSlice`.
 pub fn appendHtmlEscaped(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) std.mem.Allocator.Error!void {
-    for (text) |c| {
-        switch (c) {
-            '&' => try out.appendSlice(allocator, "&amp;"),
-            '<' => try out.appendSlice(allocator, "&lt;"),
-            '>' => try out.appendSlice(allocator, "&gt;"),
-            '"' => try out.appendSlice(allocator, "&#34;"),
-            '\'' => try out.appendSlice(allocator, "&#39;"),
-            else => try out.append(allocator, c),
+    if (text.len == 0) return;
+    try out.ensureUnusedCapacity(allocator, text.len);
+
+    var chunk_start: usize = 0;
+    for (text, 0..) |c, i| {
+        const replacement: ?[]const u8 = switch (c) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&#34;",
+            '\'' => "&#39;",
+            else => null,
+        };
+        if (replacement) |rep| {
+            if (i > chunk_start) {
+                try out.appendSlice(allocator, text[chunk_start..i]);
+            }
+            try out.appendSlice(allocator, rep);
+            chunk_start = i + 1;
         }
+    }
+    if (chunk_start < text.len) {
+        try out.appendSlice(allocator, text[chunk_start..]);
     }
 }
 
@@ -329,24 +357,42 @@ fn appendJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: Valu
         .null => try out.appendSlice(allocator, "null"),
         .boolean => |b| try out.appendSlice(allocator, if (b) "true" else "false"),
         .integer => |n| {
-            const s = try std.fmt.allocPrint(allocator, "{d}", .{n});
+            var buf: [32]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
             try out.appendSlice(allocator, s);
         },
         .float => |f| {
-            const s = try std.fmt.allocPrint(allocator, "{d}", .{f});
-            try out.appendSlice(allocator, s);
+            var buf: [64]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "{d}", .{f})) |s| {
+                try out.appendSlice(allocator, s);
+            } else |_| {
+                const s = try std.fmt.allocPrint(allocator, "{d}", .{f});
+                try out.appendSlice(allocator, s);
+            }
         },
         .string, .safe_string => |s| {
+            try out.ensureUnusedCapacity(allocator, s.len + 2);
             try out.append(allocator, '"');
-            for (s) |c| {
-                switch (c) {
-                    '"' => try out.appendSlice(allocator, "\\\""),
-                    '\\' => try out.appendSlice(allocator, "\\\\"),
-                    '\n' => try out.appendSlice(allocator, "\\n"),
-                    '\r' => try out.appendSlice(allocator, "\\r"),
-                    '\t' => try out.appendSlice(allocator, "\\t"),
-                    else => try out.append(allocator, c),
+            var chunk_start: usize = 0;
+            for (s, 0..) |c, i| {
+                const replacement: ?[]const u8 = switch (c) {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    '\t' => "\\t",
+                    else => null,
+                };
+                if (replacement) |rep| {
+                    if (i > chunk_start) {
+                        try out.appendSlice(allocator, s[chunk_start..i]);
+                    }
+                    try out.appendSlice(allocator, rep);
+                    chunk_start = i + 1;
                 }
+            }
+            if (chunk_start < s.len) {
+                try out.appendSlice(allocator, s[chunk_start..]);
             }
             try out.append(allocator, '"');
         },

@@ -11,6 +11,17 @@
 //!   - Literal escapes: `@@` for `@`, `{{` / `}}` for braces, and `@raw { ... }` for literal blocks
 //!   - Built-in filters: `title`, `capitalize`, `lower`, `upper`, `trim`, `urlencode`, `escape`/`e`, `safe`,
 //!     `default`/`d`, `length`/`count`, `join`, `replace`, `truncate`, `first`, `last`, `reverse`, `abs`, `int`, `string`, `json`
+//!
+//! Contributor notes (Architecture):
+//! - Pipeline: `lexer.zig` (tokenizes template markup) -> `parser.zig` (builds `ast.zig` tree)
+//!   -> `engine.zig` (walks AST, manages lexical scopes & component slots) + `expr.zig`
+//!   (evaluates expressions, filters, and helpers) + `value.zig` (dynamic `Value` & escaping).
+//! - Memory model: Every render creates a temporary `std.heap.ArenaAllocator` for AST nodes,
+//!   scopes, and intermediate strings, then duplicates only the final rendered HTML into
+//!   `out_allocator` before tearing down the arena in one shot.
+//! - Scoping: `Scope.isolated = true` marks a component boundary so components only see
+//!   globals, request defaults, and explicitly passed `@props(...)`. `@for` loops reuse a
+//!   single `Scope` hash map across iterations via `clearRetainingCapacity()`.
 
 const std = @import("std");
 const val_mod = @import("value.zig");
@@ -84,6 +95,10 @@ pub const Engine = struct {
     /// Custom Zig helper functions callable from any template expression.
     helpers: std.StringHashMapUnmanaged(HelperFn) = .empty,
     owned_route_bufs: std.ArrayList([]const u8) = .empty,
+    /// Arena owning pre-parsed `ast_mod.Document` nodes for zero-lock cached renders.
+    ast_arena: ?*std.heap.ArenaAllocator = null,
+    /// Pre-parsed AST documents keyed by template name (populated by `addTemplate` / `precompile`).
+    compiled: std.StringHashMapUnmanaged(ast_mod.Document) = .empty,
 
     /// Creates an in-memory template engine (ideal with `@embedFile`).
     pub fn init(allocator: std.mem.Allocator) Engine {
@@ -113,8 +128,45 @@ pub const Engine = struct {
         self.routes.deinit(self.allocator);
         self.globals.deinit(self.allocator);
         self.helpers.deinit(self.allocator);
+        self.compiled.deinit(self.allocator);
+        if (self.ast_arena) |a| {
+            a.deinit();
+            self.allocator.destroy(a);
+        }
         for (self.owned_route_bufs.items) |buf| self.allocator.free(buf);
         self.owned_route_bufs.deinit(self.allocator);
+    }
+
+    fn ensureAstArena(self: *Engine) std.mem.Allocator.Error!std.mem.Allocator {
+        if (self.ast_arena) |a| return a.allocator();
+        const a = try self.allocator.create(std.heap.ArenaAllocator);
+        a.* = std.heap.ArenaAllocator.init(self.allocator);
+        self.ast_arena = a;
+        return a.allocator();
+    }
+
+    /// Registers an in-memory template by logical name (e.g. `"emails/welcome.html"`)
+    /// and pre-parses its AST so repeated renders skip lexing and parsing entirely.
+    pub fn addTemplate(self: *Engine, name: []const u8, source: []const u8) std.mem.Allocator.Error!void {
+        try self.embedded.put(self.allocator, name, source);
+        // Best-effort precompile: syntax errors are deferred to render time so tests
+        // registering intentionally invalid templates still observe parse errors on render.
+        const ast_alloc = try self.ensureAstArena();
+        if (parser_mod.parse(ast_alloc, source)) |doc| {
+            try self.compiled.put(self.allocator, name, doc);
+        } else |_| {
+            _ = self.compiled.remove(name);
+        }
+    }
+
+    /// Pre-loads and pre-parses a filesystem or embedded template by `name` into the
+    /// engine's read-only AST cache for zero-parse production rendering.
+    pub fn precompile(self: *Engine, name: []const u8) Error!void {
+        const ast_alloc = try self.ensureAstArena();
+        const source = try self.loadSource(ast_alloc, name);
+        const doc = try parser_mod.parse(ast_alloc, source);
+        const key_copy = try ast_alloc.dupe(u8, name);
+        try self.compiled.put(self.allocator, key_copy, doc);
     }
 
     /// Registers a default global variable available in every rendered template.
@@ -125,11 +177,6 @@ pub const Engine = struct {
     /// Registers a custom Zig helper function callable from any template (e.g. `{ money(amount) }`).
     pub fn addHelper(self: *Engine, name: []const u8, func: HelperFn) std.mem.Allocator.Error!void {
         try self.helpers.put(self.allocator, name, func);
-    }
-
-    /// Registers an in-memory template by logical name (e.g. `"emails/welcome.html"`).
-    pub fn addTemplate(self: *Engine, name: []const u8, source: []const u8) std.mem.Allocator.Error!void {
-        try self.embedded.put(self.allocator, name, source);
     }
 
     /// Registers a named route pattern for `url_for("users.show", user_id=...)` in templates and `ctx.urlFor(...)`.
@@ -180,8 +227,60 @@ pub const Engine = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
+        if (self.lookupCompiled(name)) |doc| {
+            return self.renderDocumentInto(arena, out_allocator, doc, 256, defaults, context);
+        }
         const source = try self.loadSource(arena, name);
         return self.renderSourceInto(arena, out_allocator, source, defaults, context);
+    }
+
+    fn lookupCompiled(self: *const Engine, name: []const u8) ?ast_mod.Document {
+        if (self.compiled.get(name)) |doc| return doc;
+        if (std.mem.endsWith(u8, name, ".html")) {
+            var buf: [256]u8 = undefined;
+            const stem = name[0 .. name.len - ".html".len];
+            if (std.fmt.bufPrint(&buf, "{s}.kora.html", .{stem})) |alt| {
+                if (self.compiled.get(alt)) |doc| return doc;
+            } else |_| {}
+        }
+        const base = std.fs.path.basename(name);
+        if (std.mem.indexOfScalar(u8, base, '.') == null) {
+            var buf: [256]u8 = undefined;
+            inline for (.{ ".kora.html", ".kora" }) |suffix| {
+                if (std.fmt.bufPrint(&buf, "{s}{s}", .{ name, suffix })) |alt| {
+                    if (self.compiled.get(alt)) |doc| return doc;
+                } else |_| {}
+            }
+        }
+        return null;
+    }
+
+    fn lookupCompiledComponent(self: *const Engine, name: []const u8) ?ast_mod.Document {
+        var buf: [256]u8 = undefined;
+        inline for (.{ ".kora", ".kora.html" }) |suffix| {
+            if (std.fmt.bufPrint(&buf, "components/{s}{s}", .{ name, suffix })) |path| {
+                if (self.compiled.get(path)) |doc| return doc;
+            } else |_| {}
+        }
+        return null;
+    }
+
+    fn renderDocumentInto(
+        self: *const Engine,
+        arena: std.mem.Allocator,
+        out_allocator: std.mem.Allocator,
+        document: ast_mod.Document,
+        initial_cap: usize,
+        defaults: []const Field,
+        context: anytype,
+    ) Error![]u8 {
+        const root_val = try Value.from(arena, context);
+        var state = try RenderState.init(arena, self, defaults, root_val);
+
+        var out: std.ArrayList(u8) = .empty;
+        try out.ensureTotalCapacity(arena, initial_cap);
+        try state.renderParsedDocument(document, &out);
+        return out_allocator.dupe(u8, out.items);
     }
 
     /// Renders an inline template `source` with full access to the engine's components and includes.
@@ -209,6 +308,8 @@ pub const Engine = struct {
         var state = try RenderState.init(arena, self, defaults, root_val);
 
         var out: std.ArrayList(u8) = .empty;
+        // Pre-reserve source length as a lower-bound heuristic to avoid early growth reallocs.
+        try out.ensureTotalCapacity(arena, source.len);
         try state.renderDocument(source, &out);
         return out_allocator.dupe(u8, out.items);
     }
@@ -408,6 +509,17 @@ const RenderState = struct {
         try self.renderAstNodes(document.nodes, out);
     }
 
+    fn renderParsedDocument(self: *RenderState, document: ast_mod.Document, out: *std.ArrayList(u8)) Error!void {
+        if (self.depth >= max_depth) return error.MaxTemplateDepthExceeded;
+        self.depth += 1;
+        defer self.depth -= 1;
+
+        for (document.props) |name| {
+            if (self.lookupVar(name) == null) return error.MissingTemplateProp;
+        }
+        try self.renderAstNodes(document.nodes, out);
+    }
+
     fn renderAstNodes(self: *RenderState, nodes: []const ast_mod.Node, out: *std.ArrayList(u8)) Error!void {
         for (nodes) |node| {
             switch (node) {
@@ -442,8 +554,12 @@ const RenderState = struct {
                 .include => |include| {
                     const path_value = try expr_mod.evaluate(self.evalEnv(), include.path_expression);
                     const path = path_value.rawString() orelse return error.InvalidExpression;
-                    const included = try self.engine.loadSource(self.arena, path);
-                    try self.renderDocument(included, out);
+                    if (self.engine.lookupCompiled(path)) |doc| {
+                        try self.renderParsedDocument(doc, out);
+                    } else {
+                        const included = try self.engine.loadSource(self.arena, path);
+                        try self.renderDocument(included, out);
+                    }
                 },
                 .with_block => |block| {
                     try self.pushScope(false);
@@ -467,9 +583,13 @@ const RenderState = struct {
         switch (iterable) {
             .list => |items| {
                 if (items.len == 0) return self.renderAstNodes(block.empty_body, out);
+                // Push one loop scope and clear it between iterations to reuse the
+                // hash map's backing allocation while keeping per-iteration variables isolated.
+                try self.pushScope(false);
+                defer self.popScope();
+                const loop_scope_idx = self.scopes.items.len - 1;
                 for (items, 0..) |item, index| {
-                    try self.pushScope(false);
-                    defer self.popScope();
+                    self.scopes.items[loop_scope_idx].vars.clearRetainingCapacity();
                     if (block.key_name) |key_name| try self.setVar(key_name, .{ .integer = @intCast(index) });
                     try self.setVar(block.name, item);
                     try self.setVar("loop", try makeLoopObject(self.arena, index, items.len));
@@ -478,9 +598,11 @@ const RenderState = struct {
             },
             .object => |fields| {
                 if (fields.len == 0) return self.renderAstNodes(block.empty_body, out);
+                try self.pushScope(false);
+                defer self.popScope();
+                const loop_scope_idx = self.scopes.items.len - 1;
                 for (fields, 0..) |field, index| {
-                    try self.pushScope(false);
-                    defer self.popScope();
+                    self.scopes.items[loop_scope_idx].vars.clearRetainingCapacity();
                     if (block.key_name) |key_name| try self.setVar(key_name, .{ .string = field.key });
                     try self.setVar(block.name, field.value);
                     try self.setVar("loop", try makeLoopObject(self.arena, index, fields.len));
@@ -496,8 +618,12 @@ const RenderState = struct {
         self.depth += 1;
         defer self.depth -= 1;
 
-        const source = try self.engine.loadComponentSource(self.arena, component.name);
-        const document = try parser_mod.parse(self.arena, source);
+        const document = if (self.engine.lookupCompiledComponent(component.name)) |doc|
+            doc
+        else blk: {
+            const source = try self.engine.loadComponentSource(self.arena, component.name);
+            break :blk try parser_mod.parse(self.arena, source);
+        };
         const caller_scope_len = self.scopes.items.len;
         const attribute_values = try self.arena.alloc(Field, component.attributes.len);
         for (component.attributes, 0..) |attribute, index| {
