@@ -394,7 +394,7 @@ fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
         file.filename,
     });
     if (ctx.storage) |store| {
-        try store.put(key, file.data, file.content_type);
+        try store.put(ctx.arena, key, file.data, file.content_type);
     }
 
     try ctx.created(.{
@@ -437,7 +437,16 @@ fn handleFormFailure(ctx: *korent.Context, errs: []const korent.validation.Field
     });
 }`
 					}
-				]
+				],
+				table: {
+					headers: ['Flash / Multipart API', 'Purpose'],
+					rows: [
+						['`ctx.multipart()` / `ctx.multipartWithLimit(max_bytes)`', 'Parses `multipart/form-data` into `MultipartForm` (`form.field(name)`, `form.file(name)`).'],
+						['`ctx.flash(key, msg)` / `ctx.flashError(msg)`', 'Stores a one-request signed `korent_flash` cookie message.'],
+						['`ctx.setFlashBag(bag)` / `ctx.takeFlash()`', 'Sets or consumes a `korent.FlashBag` (`isEmpty`, `getMessage`, `getError`, `getOld`).'],
+						['`ctx.redirectBack(fallback)` / `ctx.redirectBackWithErrors(...)`', 'Redirects to `Referer` (with open-redirect safety) or `fallback`, preserving validation errors and old inputs.']
+					]
+				}
 			}
 		]
 	},
@@ -461,9 +470,10 @@ fn handleFormFailure(ctx: *korent.Context, errs: []const korent.validation.Field
 						['`!?MyStruct`', '`200 OK` or `404`', 'Sends `200` with JSON if non-null, or `404 Not Found` if `null`.'],
 						['`!korent.Created(T)`', '`201 Created`', 'Serializes `T` with status `201`.'],
 						['`!korent.NoContent`', '`204 No Content`', 'Empty response body with status `204`.'],
-						['`!korent.StatusResponse(T)`', 'Custom status', 'Serializes `T` with any HTTP status code.'],
+						['`!korent.StatusResponse(code, T)`', 'Custom status', 'Serializes `T` with any comptime HTTP status code (e.g. `StatusResponse(202, JobOut)`).'],
+						['`!korent.Json(T)`', '`200 OK`', 'Explicit JSON wrapper around `T`.'],
 						['`!korent.Result(T)`', '`200` / `201` / `4xx` / `5xx`', 'Allows early error returns (`.notFound(...)`, `.forbidden(...)`) while preserving concrete type `T` for OpenAPI & `gen:ts`.'],
-						['`!void`', 'Manual via `ctx`', 'Full control using `ctx.ok(...)`, `ctx.html(...)`, `ctx.render(...)`, `ctx.redirect(...)`.']
+						['`!void` + `.returns(T)`', 'Manual via `ctx`', 'Full control via `ctx.ok(...)`/`ctx.html(...)`/`ctx.render(...)`; attach `.returns(T)` on the route to document `T` in OpenAPI.']
 					]
 				},
 				code: [
@@ -513,18 +523,19 @@ fn deletePost(ctx: *korent.Context, id: korent.Uuid) !korent.NoContent {
     // JSON responses
     try ctx.ok(.{ .status = "ready" });
     try ctx.created(.{ .id = 123 });
-    try ctx.status(korent.status.accepted, .{ .queued = true });
+    try ctx.status(korent.status.HTTP_202_ACCEPTED, .{ .queued = true });
 
     // Dynamic JSON object (keys decided at runtime)
     var obj = ctx.dict();
-    try obj.put("region", "eu-west-1");
-    try obj.put("healthy", true);
+    try obj.set("region", "eu-west-1");
+    try obj.set("healthy", true);
     try ctx.ok(obj);
 
-    // Error helpers
+    // Error helpers (or abort early with error.ResponseAlreadySent)
     try ctx.badRequest("Invalid coupon code");
     try ctx.unauthorized("Missing credentials");
-    try ctx.err(korent.status.conflict, "Email already registered");
+    try ctx.err(korent.status.HTTP_409_CONFLICT, "Email already registered");
+    // return ctx.abort(korent.status.HTTP_403_FORBIDDEN, "Suspended");
 
     // Redirects (302, 301, 303, or by named route)
     ctx.redirect("/login");
@@ -776,13 +787,23 @@ try ctx.redirectTo("posts.show", .{ .id = post.id });`
     korent.Guard(
         requireTenantMember,
         korent.Include("/api/v1/tenants/:tenant_slug", .{
-            korent.Get("/projects", listProjects),
+            korent.Get("/projects", listProjects).returns([]ProjectOut),
             korent.Post("/projects", createProject),
         }).tag("Tenant Projects"),
     ),
 }),`
 					}
-				]
+				],
+				table: {
+					headers: ['Route Modifier / Helper', 'Behavior'],
+					rows: [
+						['`.name("users.show")`', 'Registers the route for `ctx.urlFor(...)`, `ctx.redirectTo(...)`, and Kora `url_for(...)`.'],
+						['`.tag("Users")` / `.tags(&.{ ... })`', 'Groups routes under OpenAPI / Scalar sidebar tags.'],
+						['`.returns(T)`', 'Declares the OpenAPI and `gen:ts` response schema for `!void` handlers.'],
+						['`korent.Guard(mw, route)`', 'Wraps a single route or `Include(...)` group with a middleware guard.'],
+						['`korent.loadUser(User)`', 'Middleware that loads an optional authenticated `User` into `ctx.user(User)` and Kora templates without failing on guests.']
+					]
+				}
 			}
 		]
 	},
@@ -859,8 +880,8 @@ var app = korent.Korent(.{
 				callouts: [
 					{
 						kind: 'technical',
-						title: 'Rate Limit Fallback',
-						body: '`korent.RateLimit` uses Redis for distributed fixed-window counters when `Config.redis` is configured, and automatically falls back to a bounded in-memory limiter (`max_memory_keys = 8192`) on single-node deployments.'
+						title: 'Rate Limit Fallback & Middleware Helpers',
+						body: '`korent.RateLimit` uses Redis for distributed fixed-window counters when `Config.redis` is configured, and automatically falls back to `korent.MemoryRateLimiter` (`max_memory_keys = 8192`) on single-node deployments. Low-level helpers `korent.csrfProtect(origins)`, `korent.middleware.resolveClientIp`, `isSafeRequestId`, and `originMatchesHost` are also exported for custom middleware.'
 					}
 				]
 			}
