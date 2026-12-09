@@ -1,13 +1,13 @@
 export type NavGroup =
 	| 'Getting Started'
-	| 'Tutorial — User Guide'
+	| 'User Guide'
 	| 'Data & Authentication'
 	| 'Batteries Included'
 	| 'Operations';
 
 export const navGroups: NavGroup[] = [
 	'Getting Started',
-	'Tutorial — User Guide',
+	'User Guide',
 	'Data & Authentication',
 	'Batteries Included',
 	'Operations'

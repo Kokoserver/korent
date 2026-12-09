@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Prism from 'prismjs';
+	import Icon from '$lib/components/Icon.svelte';
 	import 'prismjs/components/prism-bash';
 	import 'prismjs/components/prism-docker';
 	import 'prismjs/components/prism-http';
@@ -48,7 +49,8 @@
 					<span class="code-lang">{lang}</span>
 				{/if}
 				<button class="copy-btn" onclick={copyCode} aria-label="Copy code">
-					{copied ? 'Copied' : 'Copy'}
+					<Icon name={copied ? 'copied' : 'copy'} size={13} />
+					<span>{copied ? 'Copied' : 'Copy'}</span>
 				</button>
 			</div>
 		</div>
@@ -106,6 +108,9 @@
 	}
 
 	.copy-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.32rem;
 		background: transparent;
 		border: 1px solid #3f3f46;
 		color: #e4e4e7;

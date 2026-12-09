@@ -74,7 +74,7 @@
 </script>
 
 <svelte:head>
-	<title>Releases — Korent</title>
+	<title>Releases | Korent</title>
 	<meta name="description" content="Korent release notes, newest first." />
 </svelte:head>
 

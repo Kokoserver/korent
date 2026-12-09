@@ -162,9 +162,9 @@ fn requestUploadUrl(ctx: *korent.Context, user: korent.AuthUser) !void {
 					'Choose from three cache configurations in `Config.cache`:'
 				],
 				bullets: [
-					'`korent.MemoryCache(.{ .max_entries = 4096 })` — zero-dependency bounded in-memory TTL cache.',
-					'`korent.RedisCache()` — reuses `Config.redis`.',
-					'`korent.RedisCacheWith(.{ .url = "redis://host:6379/1" })` — opens a dedicated Redis connection and logical DB index isolated from background job queues.'
+					'`korent.MemoryCache(.{ .max_entries = 4096 })`: zero-dependency bounded in-memory TTL cache.',
+					'`korent.RedisCache()`: reuses `Config.redis`.',
+					'`korent.RedisCacheWith(.{ .url = "redis://host:6379/1" })`: opens a dedicated Redis connection and logical DB index isolated from background job queues.'
 				],
 				code: [
 					{

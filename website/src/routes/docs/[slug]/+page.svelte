@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 	import { formatInline } from '$lib/format';
 	import type { CalloutKind } from '$lib/docs/types';
 
@@ -42,7 +43,7 @@
 </script>
 
 <svelte:head>
-	<title>{data.doc.title} — Korent Docs</title>
+	<title>{data.doc.title} | Korent Docs</title>
 	<meta name="description" content={data.doc.description} />
 </svelte:head>
 
@@ -119,7 +120,10 @@
 				{#if section.callouts}
 					{#each section.callouts as c}
 						<div class="callout callout-{c.kind}">
-							<div class="callout-title">{c.title ?? calloutDefaults[c.kind]}</div>
+							<div class="callout-title">
+								<Icon name={c.kind} size={15} />
+								<span>{c.title ?? calloutDefaults[c.kind]}</span>
+							</div>
 							<div class="callout-body">{@html formatInline(c.body)}</div>
 						</div>
 					{/each}
@@ -128,7 +132,10 @@
 				{#if section.details}
 					{#each section.details as d}
 						<details class="tech-details">
-							<summary>{d.summary}</summary>
+							<summary>
+								<Icon name="chevron-right" size={15} class="details-chevron" />
+								<span>{d.summary}</span>
+							</summary>
 							<div class="tech-details-body">
 								<p>{@html formatInline(d.body)}</p>
 								{#if d.code}
@@ -146,7 +153,10 @@
 
 				{#if section.note}
 					<div class="callout callout-info">
-						<div class="callout-title">Note</div>
+						<div class="callout-title">
+							<Icon name="info" size={15} />
+							<span>Note</span>
+						</div>
 						<div class="callout-body">{@html formatInline(section.note)}</div>
 					</div>
 				{/if}
@@ -156,7 +166,10 @@
 		<footer class="pager">
 			{#if data.prev}
 				<a href={resolve('/docs/[slug]', { slug: data.prev.slug })} class="pager-card">
-					<span class="pager-label">&larr; Previous</span>
+					<span class="pager-label">
+						<Icon name="arrow-left" size={13} />
+						<span>Previous</span>
+					</span>
 					<span class="pager-title">{data.prev.title}</span>
 					<span class="pager-group">{data.prev.group}</span>
 				</a>
@@ -166,7 +179,10 @@
 
 			{#if data.next}
 				<a href={resolve('/docs/[slug]', { slug: data.next.slug })} class="pager-card right">
-					<span class="pager-label">Next &rarr;</span>
+					<span class="pager-label">
+						<span>Next</span>
+						<Icon name="arrow-right" size={13} />
+					</span>
 					<span class="pager-title">{data.next.title}</span>
 					<span class="pager-group">{data.next.group}</span>
 				</a>
@@ -377,11 +393,14 @@
 	}
 
 	.callout-title {
+		display: flex;
+		align-items: center;
+		gap: 0.42rem;
 		font-size: 0.76rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		margin-bottom: 0.3rem;
+		margin-bottom: 0.35rem;
 	}
 
 	.callout-body {
@@ -463,17 +482,15 @@
 		list-style: none;
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.45rem;
 	}
 
-	.tech-details summary::before {
-		content: '▸';
+	.tech-details summary :global(.details-chevron) {
 		color: var(--accent);
-		font-size: 0.85rem;
 		transition: transform 140ms ease;
 	}
 
-	.tech-details[open] summary::before {
+	.tech-details[open] summary :global(.details-chevron) {
 		transform: rotate(90deg);
 	}
 
@@ -513,9 +530,13 @@
 
 	.pager-card.right {
 		text-align: right;
+		align-items: flex-end;
 	}
 
 	.pager-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
 		font-size: 0.74rem;
 		color: var(--text-faint);
 	}

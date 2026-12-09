@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { docs, navGroups } from '$lib/docs';
+	import Icon from '$lib/components/Icon.svelte';
 
 	let { children } = $props();
 	let mobileOpen = $state(false);
@@ -9,7 +10,8 @@
 
 <div class="docs-shell">
 	<button class="mobile-toggle" onclick={() => (mobileOpen = !mobileOpen)}>
-		{mobileOpen ? 'Close Menu' : 'Docs Menu'}
+		<Icon name={mobileOpen ? 'close' : 'menu'} size={15} />
+		<span>{mobileOpen ? 'Close Menu' : 'Docs Menu'}</span>
 	</button>
 
 	<aside class="sidebar" class:open={mobileOpen} aria-label="Documentation navigation">
@@ -106,7 +108,9 @@
 			grid-template-columns: 1fr;
 		}
 		.mobile-toggle {
-			display: block;
+			display: inline-flex;
+			align-items: center;
+			gap: 0.45rem;
 			margin: 1rem 1.25rem 0;
 			padding: 0.5rem 0.85rem;
 			border-radius: 7px;
