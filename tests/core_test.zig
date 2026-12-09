@@ -1266,3 +1266,86 @@ test "cli.makeMigration generates Laravel-style Blueprint migration files" {
         korent.cli.makeMigration(io, allocator, "bad_table", .{ .dir = out_dir, .create_table = "1invalid" }),
     );
 }
+
+test "static.mimeType handles uppercase/mixed-case extensions cleanly" {
+    try std.testing.expectEqual(httpz.ContentType.PNG, korent.static.mimeType("logo.PNG"));
+    try std.testing.expectEqual(httpz.ContentType.CSS, korent.static.mimeType("app.Css"));
+    try std.testing.expectEqual(httpz.ContentType.JSON, korent.static.mimeType("data.JSON"));
+    try std.testing.expectEqual(httpz.ContentType.HTML, korent.static.mimeType("index.HTML"));
+    try std.testing.expectEqual(httpz.ContentType.WOFF2, korent.static.mimeType("inter.WOFF2"));
+    try std.testing.expectEqual(httpz.ContentType.BINARY, korent.static.mimeType("blob.UNKNOWN"));
+    try std.testing.expectEqual(httpz.ContentType.BINARY, korent.static.mimeType("README"));
+}
+
+test "Route.name().returns() preserves logical route name on RouteMeta" {
+    const UserOut = struct { id: korent.Uuid };
+    const r = korent.Get("/users/:user_id", testGetUser)
+        .name("users.show")
+        .returns(UserOut);
+
+    try std.testing.expectEqualStrings("users.show", r.path.meta.name.?);
+    try std.testing.expect(r.path.meta.response != null);
+}
+
+test "Form extractor decodes percent-encoded strings, validated fields, duplicates, and unknown keys" {
+    const alloc = std.testing.allocator;
+    const FormDto = struct {
+        email: korent.validation.EmailField,
+        age: i64,
+        remember: bool = false,
+        note: ?[]const u8 = null,
+    };
+    const S = struct {
+        fn submit(ctx: *korent.Context, form: korent.Form(FormDto)) !void {
+            try ctx.ok(.{
+                .email = form.data.email.value,
+                .age = form.data.age,
+                .remember = form.data.remember,
+                .note = form.data.note orelse "",
+            });
+        }
+    };
+
+    var client = korent.TestClient.init(alloc, .{ .io = std.testing.io });
+    const route = korent.Post("/submit", S.submit);
+
+    const res = try client.call(route, .{
+        .body = "email=ada%40example.com&age=10&age=42&remember=true&extra=ignore&note=hello+world",
+    });
+    defer alloc.free(res.body);
+
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"email\":\"ada@example.com\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"age\":42") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"remember\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"note\":\"hello world\"") != null);
+}
+
+test "TestClient does not match /:id on root / and matches bare /* wildcard" {
+    const alloc = std.testing.allocator;
+    const S = struct {
+        fn showItem(ctx: *korent.Context, id: []const u8) !void {
+            try ctx.ok(.{ .id = id });
+        }
+        fn fallback(ctx: *korent.Context) void {
+            ctx.html("wildcard");
+        }
+    };
+
+    const item_only = korent.Routes(.{
+        korent.Get("/:id", S.showItem),
+    });
+    var client = korent.TestClient.init(alloc, .{ .io = std.testing.io });
+
+    const root_miss = try client.request(item_only, .GET, "/", .{});
+    defer root_miss.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 404), root_miss.status);
+
+    const bare_wild = korent.Routes(.{
+        korent.Get("/*", S.fallback),
+    });
+    const wild_hit = try client.request(bare_wild, .GET, "/assets/app.js", .{});
+    defer wild_hit.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), wild_hit.status);
+    try std.testing.expectEqualStrings("wildcard", wild_hit.body);
+}

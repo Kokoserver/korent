@@ -11,4 +11,5 @@ test {
     _ = @import("security_test.zig");
     _ = @import("template_test.zig");
     _ = @import("lifecycle_test.zig");
+    _ = @import("hardening_test.zig");
 }

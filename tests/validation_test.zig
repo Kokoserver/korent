@@ -190,3 +190,39 @@ test "BoolField and BooleanField validate required values and JSON round-trip" {
         std.json.parseFromSliceLeaky(SignupForm, alloc, invalid_type_json, .{}),
     );
 }
+
+test "validateStruct performs zero heap allocations on valid structs and formats nested paths" {
+    const Tag = struct {
+        slug: v.SlugField(.{ .min_len = 2 }),
+    };
+    const Profile = struct {
+        email: v.EmailField,
+    };
+    const Request = struct {
+        profile: Profile,
+        tags: []const Tag,
+    };
+
+    const valid = Request{
+        .profile = .{ .email = .{ .value = "ada@example.com" } },
+        .tags = &.{ .{ .slug = .{ .value = "zig" } }, .{ .slug = .{ .value = "korent" } } },
+    };
+    var valid_errs: std.ArrayList(v.FieldError) = .empty;
+    // failing_allocator guarantees zero heap allocations take place along the valid fast path
+    try v.validateStruct(std.testing.failing_allocator, valid, "", &valid_errs);
+    try std.testing.expectEqual(@as(usize, 0), valid_errs.items.len);
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+
+    const invalid = Request{
+        .profile = .{ .email = .{ .value = "not-an-email" } },
+        .tags = &.{ .{ .slug = .{ .value = "zig" } }, .{ .slug = .{ .value = "BAD!" } } },
+    };
+    var errs: std.ArrayList(v.FieldError) = .empty;
+    try v.validateStruct(alloc, invalid, "", &errs);
+    try std.testing.expectEqual(@as(usize, 2), errs.items.len);
+    try std.testing.expectEqualStrings("profile.email", errs.items[0].field);
+    try std.testing.expectEqualStrings("tags[1].slug", errs.items[1].field);
+}
