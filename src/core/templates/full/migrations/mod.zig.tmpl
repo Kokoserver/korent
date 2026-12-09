@@ -1,0 +1,6 @@
+const korent = @import("korent");
+const User = @import("../models/user.zig").User;
+
+pub const all = korent.Migrations(.{
+    korent.autoMigration(1, "init_schema", .{User}),
+});

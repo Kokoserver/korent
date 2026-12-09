@@ -1,0 +1,8 @@
+const korent = @import("korent");
+const health = @import("health.zig");
+const users = @import("users.zig");
+
+pub const all = korent.Routes(.{
+    korent.Get("/", health.index),
+    korent.Include("/api/v1/users", users.routes),
+});

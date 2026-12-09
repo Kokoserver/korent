@@ -265,7 +265,7 @@ const removed_rows = try q.deleteWhere("published = $1", .{false});`
 				id: 'migrations-and-transactions',
 				heading: 'Migrations (`autoMigration` & `Blueprint`) & Transactions',
 				paragraphs: [
-					'Korent tracks applied migrations in `_korent_migrations` inside a transaction and pins a dedicated PostgreSQL session connection to hold a `pg_advisory_lock` for the entire migration run so concurrent deploys never race. Use `korent.autoMigration(version, name, .{ ModelA, ModelB })` to sync models automatically, or write manual `korent.Migration` callbacks using `Schema` and `Blueprint` for incremental `ALTER TABLE` changes.',
+					'Korent tracks applied migrations in `_korent_migrations` inside a transaction and pins a dedicated PostgreSQL session connection to hold a `pg_advisory_lock` for the entire migration run so concurrent deploys never race. Use `korent.autoMigration(version, name, .{ ModelA, ModelB })` to sync models automatically, or scaffold Laravel-style Blueprint migration files with `korent make:migration create_posts_table` / `korent make:migration add_bio_to_users_table` (also supports `--create <table>`, `--table <table>`, and `--dir <path>`).',
 					'Wrap multi-statement writes in `korent.transaction(db, state, callback)` for automatic commit on success and automatic rollback on any error.'
 				],
 				code: [

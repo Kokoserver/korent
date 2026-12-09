@@ -1,5 +1,5 @@
 //! Built-in CLI subcommand dispatcher for single-binary deployments.
-//! Supports `serve` (default), `migrate`, `migrate:rollback`, `worker`, `routes`, and `new`.
+//! Supports `serve` (default), `migrate`, `migrate:rollback`, `make:migration`, `worker`, `routes`, and `new`.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -8,6 +8,7 @@ const server = @import("server.zig");
 const router_mod = @import("router.zig");
 const templates = @import("templates.zig");
 const dev = @import("dev.zig");
+const date = @import("date.zig");
 const tsgen = @import("../docs/tsgen.zig");
 const valibot = @import("../docs/valibot.zig");
 const db_pool = @import("../db/pool.zig");
@@ -21,6 +22,25 @@ pub const ScaffoldTemplate = enum {
     full,
     /// Minimal single-file starter (`src/main.zig`).
     simple,
+};
+
+/// Options for Laravel-style `korent make:migration <name>`.
+pub const MakeMigrationOptions = struct {
+    /// Output directory for generated migration files (default `"src/migrations"`).
+    dir: []const u8 = "src/migrations",
+    /// Explicit table name for a `CREATE TABLE` Blueprint migration (`--create <table>`).
+    create_table: ?[]const u8 = null,
+    /// Explicit table name for an `ALTER TABLE` Blueprint migration (`--table <table>`).
+    alter_table: ?[]const u8 = null,
+    /// Optional explicit version override (defaults to current UTC `YYYYMMDDHHMMSS`).
+    version: ?i64 = null,
+};
+
+pub const MigrationKind = enum { create, alter, blank };
+
+pub const InferredTarget = struct {
+    kind: MigrationKind,
+    table: ?[]const u8,
 };
 
 /// Parses the first CLI argument from `init` and runs the corresponding Korent mode.
@@ -47,6 +67,8 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         var pool = try db_pool.connect(io, allocator, db_cfg);
         defer pool.deinit();
         try migrate.rollbackLast(pool, allocator, cfg.migrations);
+    } else if (std.mem.eql(u8, cmd, "make:migration")) {
+        try runMakeMigrationArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "worker")) {
         const redis_cfg = cfg.redis orelse return error.RedisNotConfigured;
         if (cfg.workers.len > 0 and cfg.worker_handler != null) return error.WorkerConfigurationConflict;
@@ -118,8 +140,151 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         };
         try scaffoldAppWithTemplate(io, allocator, name, template);
     } else {
-        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
+        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | make:migration <name> [--create <table> | --table <table>] [--dir <path>] | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
     }
+}
+
+/// Parses CLI flags for `make:migration` and writes the generated Blueprint migration file.
+pub fn runMakeMigrationArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    var migration_name: ?[]const u8 = null;
+    var opts = MakeMigrationOptions{};
+
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--create")) {
+            opts.create_table = args.next();
+        } else if (std.mem.eql(u8, arg, "--table")) {
+            opts.alter_table = args.next();
+        } else if (std.mem.eql(u8, arg, "--dir")) {
+            if (args.next()) |d| opts.dir = d;
+        } else if (std.mem.startsWith(u8, arg, "--create=")) {
+            opts.create_table = arg["--create=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--table=")) {
+            opts.alter_table = arg["--table=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--dir=")) {
+            opts.dir = arg["--dir=".len..];
+        } else if (migration_name == null) {
+            migration_name = arg;
+        }
+    }
+
+    const name = migration_name orelse {
+        std.debug.print("Usage: korent make:migration <name> [--create <table> | --table <table>] [--dir <path>]\n", .{});
+        return;
+    };
+
+    const created_path = try makeMigration(io, allocator, name, opts);
+    defer allocator.free(created_path);
+
+    if (!builtin.is_test) {
+        const basename = std.fs.path.basename(created_path);
+        std.debug.print("Created migration: {s}\n", .{created_path});
+        std.debug.print("Register it in {s}/mod.zig:\n    @import(\"{s}\").migration,\n", .{ opts.dir, basename });
+    }
+}
+
+/// Infers whether a Laravel-style migration name targets `create`, `alter`, or `blank`.
+/// Examples:
+/// - `create_posts_table` -> `.{ .kind = .create, .table = "posts" }`
+/// - `add_bio_to_users_table` -> `.{ .kind = .alter, .table = "users" }`
+/// - `remove_legacy_from_orders_table` -> `.{ .kind = .alter, .table = "orders" }`
+pub fn inferMigrationTarget(name: []const u8, opts: MakeMigrationOptions) InferredTarget {
+    if (opts.create_table) |t| return .{ .kind = .create, .table = t };
+    if (opts.alter_table) |t| return .{ .kind = .alter, .table = t };
+
+    if (std.mem.startsWith(u8, name, "create_") and std.mem.endsWith(u8, name, "_table") and name.len > "create__table".len) {
+        return .{ .kind = .create, .table = name["create_".len .. name.len - "_table".len] };
+    }
+    if (std.mem.indexOf(u8, name, "_to_")) |idx| {
+        const after = name[idx + "_to_".len ..];
+        const tbl = if (std.mem.endsWith(u8, after, "_table") and after.len > "_table".len)
+            after[0 .. after.len - "_table".len]
+        else
+            after;
+        if (tbl.len > 0) return .{ .kind = .alter, .table = tbl };
+    }
+    if (std.mem.indexOf(u8, name, "_from_")) |idx| {
+        const after = name[idx + "_from_".len ..];
+        const tbl = if (std.mem.endsWith(u8, after, "_table") and after.len > "_table".len)
+            after[0 .. after.len - "_table".len]
+        else
+            after;
+        if (tbl.len > 0) return .{ .kind = .alter, .table = tbl };
+    }
+    if ((std.mem.startsWith(u8, name, "alter_") or std.mem.startsWith(u8, name, "update_")) and std.mem.endsWith(u8, name, "_table")) {
+        const prefix_len = if (std.mem.startsWith(u8, name, "alter_")) "alter_".len else "update_".len;
+        if (name.len > prefix_len + "_table".len) {
+            return .{ .kind = .alter, .table = name[prefix_len .. name.len - "_table".len] };
+        }
+    }
+    return .{ .kind = .blank, .table = null };
+}
+
+/// Renders a Laravel-style Zig Blueprint migration source file for `version` and `name`.
+pub fn renderMigrationSource(
+    allocator: std.mem.Allocator,
+    version: i64,
+    name: []const u8,
+    target: InferredTarget,
+) ![]u8 {
+    return switch (target.kind) {
+        .create => std.fmt.allocPrint(allocator, templates.migration_create_fmt, .{
+            version,
+            name,
+            target.table.?,
+            target.table.?,
+        }),
+        .alter => std.fmt.allocPrint(allocator, templates.migration_alter_fmt, .{
+            version,
+            name,
+            target.table.?,
+            target.table.?,
+        }),
+        .blank => std.fmt.allocPrint(allocator, templates.migration_blank_fmt, .{
+            version,
+            name,
+        }),
+    };
+}
+
+/// Generates a timestamped Laravel-style Blueprint migration file in `opts.dir` and returns its path.
+/// Caller owns the returned path slice.
+pub fn makeMigration(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    name: []const u8,
+    opts: MakeMigrationOptions,
+) ![]u8 {
+    if (name.len == 0 or name.len > 96) return error.InvalidMigrationName;
+    for (name) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidMigrationName;
+    }
+
+    const version: i64 = opts.version orelse blk: {
+        const dt = date.now(io);
+        break :blk @as(i64, dt.year) * 10_000_000_000 +
+            @as(i64, dt.month) * 100_000_000 +
+            @as(i64, dt.day) * 1_000_000 +
+            @as(i64, dt.hour) * 10_000 +
+            @as(i64, dt.minute) * 100 +
+            @as(i64, dt.second);
+    };
+
+    const target = inferMigrationTarget(name, opts);
+    if (target.table) |tbl| {
+        if (tbl.len == 0 or tbl.len > 63 or std.ascii.isDigit(tbl[0])) return error.InvalidTableName;
+        for (tbl) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidTableName;
+        }
+    }
+
+    const source = try renderMigrationSource(allocator, version, name, target);
+    defer allocator.free(source);
+
+    const filename = try std.fmt.allocPrint(allocator, "{d}_{s}.zig", .{ version, name });
+    defer allocator.free(filename);
+
+    try writeFileRel(io, allocator, &.{opts.dir}, filename, source);
+    return std.fs.path.join(allocator, &.{ opts.dir, filename });
 }
 
 /// Scaffolds a full scalable Korent project (default).

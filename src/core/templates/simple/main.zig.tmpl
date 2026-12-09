@@ -1,0 +1,22 @@
+const std = @import("std");
+const korent = @import("korent");
+
+fn hello(ctx: *korent.Context) !void {
+    try ctx.ok(.{ .message = "Hello from Korent!" });
+}
+
+pub fn main(init: std.process.Init) !void {
+    var env = try korent.Env.load(init, ".env");
+    defer env.deinit();
+
+    var app = korent.Korent(.{
+        .port = env.getInt(u16, "PORT", 8080),
+        .cors = korent.Cors(.{}),
+        .docs = korent.Docs(.{ .title = "My Korent API" }),
+        .routes = korent.Routes(.{
+            korent.Get("/", hello),
+        }),
+    });
+    defer app.deinit();
+    try app.run(init);
+}

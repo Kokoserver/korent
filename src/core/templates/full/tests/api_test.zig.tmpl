@@ -1,0 +1,11 @@
+const std = @import("std");
+const korent = @import("korent");
+const health = @import("../src/routes/health.zig");
+
+test "GET / returns 200 ok" {
+    const allocator = std.testing.allocator;
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+    const res = try client.call(korent.Get("/", health.index), .{});
+    defer allocator.free(res.body);
+    try std.testing.expectEqual(korent.status.OK, res.status);
+}

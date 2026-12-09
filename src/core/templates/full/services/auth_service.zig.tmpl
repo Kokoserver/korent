@@ -1,0 +1,10 @@
+const std = @import("std");
+const korent = @import("korent");
+
+pub fn hashPassword(ctx: *korent.Context, plaintext: []const u8) ![]u8 {
+    return korent.password.hash(ctx.arena, ctx.io, plaintext);
+}
+
+pub fn verifyPassword(ctx: *korent.Context, encoded: []const u8, plaintext: []const u8) bool {
+    return korent.password.verify(ctx.arena, ctx.io, encoded, plaintext);
+}

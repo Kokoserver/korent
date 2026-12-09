@@ -36,6 +36,8 @@ pub fn main(init: std.process.Init) !void {
             return;
         };
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
+    } else if (std.mem.eql(u8, cmd, "make:migration")) {
+        try korent.cli.runMakeMigrationArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
@@ -64,12 +66,14 @@ fn printUsage() void {
         \\Usage:
         \\  korent new <app-name>                 Scaffold a full modular Korent project
         \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
+        \\  korent make:migration <name> [--create <table> | --table <table>] [--dir <path>]
+        \\                                        Generate a Laravel-style Blueprint migration file
         \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>]  Watch src/ & auto-reload
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message
         \\
         \\App binaries compiled with Korent also support:
-        \\  serve | worker | migrate | migrate:rollback | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev
+        \\  serve | worker | migrate | migrate:rollback | make:migration | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev
         \\
     , .{version});
 }

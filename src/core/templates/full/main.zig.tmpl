@@ -1,0 +1,39 @@
+const std = @import("std");
+const korent = @import("korent");
+const routes = @import("routes/mod.zig");
+const migrations = @import("migrations/mod.zig");
+const middleware = @import("middleware/mod.zig");
+
+pub const std_options: std.Options = .{
+    .logFn = korent.jsonLogFn,
+};
+
+pub fn main(init: std.process.Init) !void {
+    var env = try korent.Env.load(init, ".env");
+    defer env.deinit();
+
+    var app = korent.Korent(.{
+        .port = env.getInt(u16, "PORT", 8080),
+        .cors = korent.Cors(.{}),
+        .docs = korent.Docs(.{ .title = "Korent API", .version = "0.1.0" }),
+        .auth = korent.Auth(.{
+            .jwt_secret = env.get("JWT_SECRET", ""),
+            .token_ttl_seconds = 3600,
+        }),
+        .db = korent.Database(.{
+            .host = env.get("DB_HOST", "127.0.0.1"),
+            .port = env.getInt(u16, "DB_PORT", 5432),
+            .username = env.get("DB_USER", "postgres"),
+            .password = env.get("DB_PASS", "postgres"),
+            .database = env.get("DB_NAME", "app_db"),
+        }),
+        .storage = korent.LocalStorage(.{
+            .dir = env.get("UPLOAD_DIR", "./uploads"),
+        }),
+        .middleware = &.{middleware.requestAudit},
+        .migrations = migrations.all,
+        .routes = routes.all,
+    });
+    defer app.deinit();
+    try app.run(init);
+}

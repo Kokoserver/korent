@@ -1,0 +1,18 @@
+const korent = @import("korent");
+
+pub const migration: korent.Migration = .{{
+    .version = {d},
+    .name = "{s}",
+    .up = up,
+    .down = down,
+}};
+
+fn up(s: *korent.Schema) !void {{
+    // Run Blueprint or raw SQL changes here:
+    _ = s;
+}}
+
+fn down(s: *korent.Schema) !void {{
+    // Reverse the migration here:
+    _ = s;
+}}

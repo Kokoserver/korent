@@ -203,6 +203,7 @@ zig build run -- serve                       # Start HTTP server (default)
 zig build run -- routes                      # List all mounted routes
 zig build run -- migrate                     # Apply pending SQL migrations (advisory-locked)
 zig build run -- migrate:rollback            # Roll back the most recent migration
+korent make:migration create_posts_table     # Generate a Laravel-style Blueprint migration file
 zig build run -- worker                      # Start Redis background job worker
 zig build run -- gen:ts src/lib/api.ts       # Generate typed TypeScript API client
 zig build run -- gen:valibot src/lib/v.ts    # Generate Valibot v1 schemas
