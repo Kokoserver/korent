@@ -97,7 +97,6 @@
 				<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
 				<a href={resolve('/releases')} class:active={page.url.pathname.startsWith('/releases')}>Releases</a>
 				<a href={resolve('/contributing')} class:active={page.url.pathname.startsWith('/contributing')}>Contribute</a>
-				<a href={resolve('/llms.txt')}>LLM index</a>
 			</nav>
 		</div>
 
