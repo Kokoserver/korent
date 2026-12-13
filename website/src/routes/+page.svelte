@@ -3,7 +3,7 @@
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 
-	const installCmd = 'zig fetch --save "git+https://github.com/Kokoserver/korent#v0.9.0"';
+	const installCmd = `zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"`;
 	let copied = $state(false);
 
 	async function copyInstall() {
@@ -65,6 +65,11 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 			title: 'Storage, Cache, Jobs & Realtime',
 			desc: 'Local disk and SigV4 S3 presigned uploads, in-memory or dedicated Redis cache, background workers, WebSockets, SSE, and ctx.http().',
 			slug: 'storage'
+		},
+		{
+			title: 'SMTP Email',
+			desc: 'Send transactional email and Kora-rendered HTML through your SMTP relay with TLS and authentication.',
+			slug: 'smtp'
 		}
 	];
 </script>

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.10.0 - 2026-12-13
+
+### Added
+- Built-in outbound SMTP through `korent.smtp.Client` and `ctx.smtp(config)`, with UTF-8 plain-text and HTML messages, multiple recipients, and SMTP relay authentication over verified TLS.
+- STARTTLS by default, implicit TLS support, and an explicit plaintext mode for unauthenticated relays.
+- SMTP website guide covering relay configuration, Kora templates, and submission error handling.
+
 ## v0.9.0 - 2026-12-09
 
 ### Added

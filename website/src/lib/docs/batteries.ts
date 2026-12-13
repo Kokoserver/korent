@@ -2,6 +2,73 @@ import type { DocPage } from './types';
 
 export const batteriesDocs: DocPage[] = [
 	{
+		slug: 'smtp',
+		title: 'SMTP Email',
+		group: 'Batteries Included',
+		description:
+			'Send plain-text and HTML email through your SMTP relay with `korent.smtp.Client` or `ctx.smtp(config)`.',
+		sections: [
+			{
+				id: 'send-email',
+				heading: 'Send an email',
+				paragraphs: [
+					'Load the relay settings from your environment and pass them to the SMTP client. Use bare ASCII email addresses for the sender and recipients. Subjects and bodies support UTF-8.',
+					'In a route handler, `ctx.smtp(config)` uses the request’s I/O and allocator. To send a Kora template, pass the result of `ctx.renderToString(...)` as `.body` and set `.content_type = .html`.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Send an email from a standalone program',
+						code: `const std = @import("std");
+const korent = @import("korent");
+
+pub fn main(init: std.process.Init) !void {
+    var env = try korent.Env.load(init, ".env");
+    defer env.deinit();
+
+    const mailer = korent.smtp.Client.init(init.io, init.gpa, .{
+        .host = try env.require("SMTP_HOST"),
+        .credentials = .{
+            .username = try env.require("SMTP_USERNAME"),
+            .password = try env.require("SMTP_PASSWORD"),
+        },
+    });
+    try mailer.send(.{
+        .from = try env.require("SMTP_FROM"),
+        .to = &.{ "ada@example.com", "grace@example.com" },
+        .subject = "Welcome to Korent",
+        .body = "Thanks for signing up.",
+    });
+}`
+					}
+				]
+			},
+			{
+				id: 'relay-settings',
+				heading: 'Configure the relay',
+				paragraphs: [
+					'Use `.port` to override the default. TLS validates the relay hostname and certificate against the system trust store. Supply `.credentials` to use AUTH PLAIN or AUTH LOGIN over verified TLS.'
+				],
+				table: {
+					headers: ['Security', 'Default port', 'Connection behavior'],
+					rows: [
+						['`.starttls` (default)', '587', 'Requires the relay to upgrade the SMTP connection to TLS.'],
+						['`.implicit_tls`', '465', 'Starts TLS as soon as the connection opens.'],
+						['`.plaintext`', '25', 'Uses unauthenticated SMTP for a local or trusted relay.']
+					]
+				}
+			},
+			{
+				id: 'delivery-results',
+				heading: 'Handle submission results',
+				paragraphs: [
+					'`send` blocks until the relay accepts the message or an error occurs. If any recipient is rejected, the client closes the transaction before transmitting the message body.',
+					'`error.SmtpTemporaryFailure` and `error.SmtpPermanentFailure` correspond to 4xx and 5xx relay replies. If the final delivery acknowledgement is lost, `error.SmtpDeliveryUnknown` indicates that retrying may send a duplicate.'
+				]
+			}
+		]
+	},
+	{
 		slug: 'templates',
 		title: 'Kora Templates & Components',
 		group: 'Batteries Included',

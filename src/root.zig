@@ -92,6 +92,7 @@ pub const date = @import("core/date.zig");
 pub const DateTime = date.DateTime;
 pub const http = @import("core/http_client.zig");
 pub const HttpClient = http.Client;
+pub const smtp = @import("core/smtp.zig");
 /// Kora: Korent's built-in HTML template engine (strict variables, escaped interpolation, control flow, slot components, and `url_for`).
 pub const kora = @import("template/engine.zig");
 pub const Kora = kora.Engine;
