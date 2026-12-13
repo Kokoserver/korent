@@ -6,7 +6,7 @@
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
   <a href="https://ziglang.org/"><img src="https://img.shields.io/badge/Zig-0.16.0-f7a41d?style=flat-square&logo=zig&logoColor=white" alt="Zig 0.16.0" /></a>
   <a href="https://github.com/Kokoserver/korent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kokoserver/korent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.9.0-blue?style=flat-square" alt="Version v0.9.0" /></a>
+  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.10.0-blue?style=flat-square" alt="Version v0.10.0" /></a>
   <a href="https://github.com/Kokoserver/korent/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-52525b?style=flat-square" alt="Supported Platforms" />
 </p>
@@ -43,6 +43,7 @@
 - **Realtime, HTTP Client & Utilities**: WebSocket room `WsHub`, Server-Sent Events (`sse.Stream`), LiveKit WebRTC tokens/recording/webhooks, outbound `ctx.http()`, and built-in `date`/`DateTime`, `str`, `utils`, `Uuid`, and `Dict` modules
 - **Observability & Single-Binary Deploy**: Lock-free Prometheus `/metrics`, `/health` and `/ready` probes, structured JSON logging, lifecycle hooks (`AppState`), built-in CLI, and static Linux/Docker builds
 - **Cross-Platform**: Linux, Windows, and macOS on Zig 0.16.0
+- **[SMTP](docs/smtp.md)** sends plain-text and HTML email through an SMTP relay with TLS and authentication.
 
 ---
 
@@ -51,7 +52,7 @@
 Requires **Zig 0.16.0**. Add Korent to your `build.zig.zon`:
 
 ```bash
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.9.0"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
 ```
 
 Wire the module in your `build.zig`:

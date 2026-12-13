@@ -34,6 +34,7 @@ const sse_mod = @import("../realtime/sse.zig");
 const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
 const http_client = @import("http_client.zig");
+const smtp_client = @import("smtp.zig");
 const template_mod = @import("../template/engine.zig");
 const template_val = @import("../template/value.zig");
 const lifecycle = @import("lifecycle.zig");
@@ -105,6 +106,11 @@ pub const Context = struct {
     /// (Paystack, Stripe, Resend, OpenAI, webhooks, etc.).
     pub fn http(self: *Context) http_client.Client {
         return http_client.Client.init(self.io, self.arena);
+    }
+
+    /// Creates a request-scoped SMTP client for the given relay.
+    pub fn smtp(self: *Context, cfg: smtp_client.Config) smtp_client.Client {
+        return smtp_client.Client.init(self.io, self.arena, cfg);
     }
 
     /// Attaches a typed user struct (`context.user`) to the current request (allocated in `ctx.arena`).
