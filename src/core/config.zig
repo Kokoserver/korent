@@ -175,6 +175,8 @@ pub const TemplatesConfig = struct {
     context: ?TemplateContextFn = null,
     /// Optional compile-time embedded templates (checked before filesystem directories).
     embedded: []const template_mod.EmbeddedTemplate = &.{},
+    /// Logical template names loaded and compiled at startup when debug is disabled.
+    precompile: []const []const u8 = &.{},
 };
 
 /// Function signature for background job workers invoked by `korent worker`.

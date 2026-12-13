@@ -127,6 +127,7 @@ pub const Omit = @import("db/model.zig").Omit;
 pub const Pick = @import("db/model.zig").Pick;
 pub const Query = @import("db/query.zig").Query;
 pub const Page = @import("db/query.zig").Page;
+pub const CursorPage = @import("db/query.zig").CursorPage;
 pub const OrderDir = @import("db/query.zig").OrderDir;
 pub const transaction = @import("db/query.zig").transaction;
 pub const Schema = @import("db/schema.zig").Schema;

@@ -69,6 +69,14 @@ pub fn Page(comptime T: type) type {
     };
 }
 
+/// A page of rows and the cursor to pass to the next request, if more rows exist.
+pub fn CursorPage(comptime T: type, comptime Key: type) type {
+    return struct {
+        items: []T,
+        next_cursor: ?Key,
+    };
+}
+
 /// Chainable SQL query builder with optional projection (`OutT` defaults to `BaseT`).
 pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
     const cols = projection.columnList(OutT);
@@ -281,12 +289,20 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         /// Executes the query using chained `.where*()` filters and returns all matching rows.
         pub fn all(self: Self) ![]OutT {
+            return self.hydrateRows(try self.filteredRows());
+        }
+
+        fn filteredRows(self: Self) ![]db_iface.Row {
             const db = self.db orelse return error.DatabaseNotConfigured;
             const sql = try self.buildFilteredSelectForDialect(db.dialect);
             defer self.allocator.free(sql);
 
-            const rows = try db.queryAll(self.allocator, sql, self.filter_values[0..self.filter_count]);
+            return db.queryAll(self.allocator, sql, self.filter_values[0..self.filter_count]);
+        }
+
+        fn hydrateRows(self: Self, rows: []const db_iface.Row) ![]OutT {
             const items = try self.allocator.alloc(OutT, rows.len);
+            errdefer self.allocator.free(items);
             for (rows, 0..) |row, i| {
                 items[i] = try model_mod.hydrateStruct(OutT, row, self.allocator);
             }
@@ -395,11 +411,48 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             defer if (formatted.owned) self.allocator.free(formatted.sql);
 
             const rows = try db.queryAll(self.allocator, formatted.sql, params);
-            const items = try self.allocator.alloc(OutT, rows.len);
-            for (rows, 0..) |row, i| {
-                items[i] = try model_mod.hydrateStruct(OutT, row, self.allocator);
+            return self.hydrateRows(rows);
+        }
+
+        /// Reads one page using a unique, non-null key included in the projection.
+        /// Pass null for the first page and keep the same filters, key and direction
+        /// for subsequent pages. This controls the query's ordering and limit.
+        pub fn paginateAfter(
+            self: Self,
+            comptime column: std.meta.FieldEnum(BaseT),
+            direction: OrderDir,
+            after: ?cursorKey(column),
+            per_page: usize,
+        ) !CursorPage(OutT, cursorKey(column)) {
+            const page_size = if (per_page == 0) 20 else per_page;
+            var query = self.orderBy(column, direction).limit(try std.math.add(usize, page_size, 1));
+            query.offset_val = null;
+            if (after) |key| {
+                const value = if (comptime isFieldWrapper(cursorKey(column))) key.value else key;
+                if (comptime @typeInfo(@TypeOf(value)) == .int) {
+                    if (std.math.cast(i64, value) == null) return error.IntegerOutOfRange;
+                }
+                query = query.addFilter(column, if (direction == .asc) .gt else .lt, key);
             }
-            return items;
+            const rows = try query.filteredRows();
+            const items = try self.hydrateRows(rows[0..@min(rows.len, page_size)]);
+            return .{
+                .items = items,
+                .next_cursor = if (rows.len > page_size) @field(items[items.len - 1], @tagName(column)) else null,
+            };
+        }
+
+        fn cursorKey(comptime column: std.meta.FieldEnum(BaseT)) type {
+            const name = @tagName(column);
+            if (!@hasField(OutT, name)) @compileError("The cursor column must be selected: " ++ name);
+            const Key = @FieldType(OutT, name);
+            const ValueType = if (isFieldWrapper(Key)) Key.ValueType else Key;
+            if (@typeInfo(ValueType) == .optional) @compileError("The cursor column must be non-null: " ++ name);
+            return Key;
+        }
+
+        fn isFieldWrapper(comptime T: type) bool {
+            return @typeInfo(T) == .@"struct" and (@hasDecl(T, "is_db_field") or @hasDecl(T, "is_validated_field"));
         }
 
         /// Fetches a 1-indexed page of results along with `total` and `total_pages`.

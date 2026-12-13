@@ -79,7 +79,8 @@ pub fn main(init: std.process.Init) !void {
 				id: 'kora-config',
 				heading: 'Configure Kora Templates',
 				paragraphs: [
-					'Enable `Config.templates = korent.Templates(.{ ... })`. Setting `.dir = "templates"` is all you need when deploying a `templates/` directory next to your binary. Use `.embedded` only when shipping a single-file binary with no `templates/` folder on disk (or gate it with `if (debug) &.{} else embedded` so dev mode keeps live disk reloads).'
+					'Set `.dir = "templates"` when deploying a template directory beside your binary, or use `.embedded` to ship the templates inside the binary.',
+					'On `main`, set `.precompile = &.{"components/Card.kora.html"}` to load selected filesystem templates once at production startup. Debug mode reads filesystem templates on each render. Repeated includes and components reuse their parsed template within the same render.'
 				],
 				code: [
 					{
@@ -434,7 +435,8 @@ fn livekitWebhook(ctx: *korent.Context) !void {
 				id: 'handler-http',
 				heading: 'Outbound Requests Inside Handlers',
 				paragraphs: [
-					'Call `ctx.http()` to get a pre-configured client backed by your request arena. Chain `.withBaseUrl(...)`, `.withBearer(...)`, or `.withHeaders(...)` and decode typed JSON responses with `res.json(T, ctx.arena)`.'
+					'`ctx.http()` allocates response data in the request arena. On `main`, it also reuses the application’s outbound connections by default. Set `.keep_alive = false` for a one-shot request.',
+					'To use connection pooling in standalone code on `main`, own a `korent.http.Pool` and pass it to `korent.http.Client.initPooled(&pool, request_allocator)`. Call `pool.deinit()` after all borrowers finish.'
 				],
 				code: [
 					{

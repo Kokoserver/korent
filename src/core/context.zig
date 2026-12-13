@@ -105,6 +105,9 @@ pub const Context = struct {
     /// Creates an arena-backed outbound HTTP client (`korent.http.Client`) for calling external APIs
     /// (Paystack, Stripe, Resend, OpenAI, webhooks, etc.).
     pub fn http(self: *Context) http_client.Client {
+        if (self.app) |app| {
+            if (app.http_pool) |*pool| return http_client.Client.initPooled(pool, self.arena);
+        }
         return http_client.Client.init(self.io, self.arena);
     }
 
