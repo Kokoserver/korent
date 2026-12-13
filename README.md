@@ -33,17 +33,12 @@
 
 ## Features
 
-- **Comptime Routing & Extractors**: Zero-reflection route matching, typed path/query/body/form extractors, `Result(T)` typed returns, named routes (`url_for`), route groups (`Include`), and `Guard` middleware
-- **Built-in Validation**: Declarative field, array, nested struct, cross-field, and dynamic JSON object validation with automatic `422` errors
-- **Automatic OpenAPI, TypeScript & Valibot**: Auto-generated OpenAPI 3.1 spec with embedded Scalar `/docs` UI, plus `gen:ts` TypeScript client and `gen:valibot` schema generation
-- **Comptime ORM & Migrations**: Declarative models with primary key `.default` support, auto-DDL, hidden columns, comptime projections (`select`/`excludeFields`), `ModelRegistry` N+1-free batch loading, fluent `Query(T)` filters/pagination/bulk writes, advisory-locked `autoMigration`, and `Blueprint` migrations
-- **Auth & Security**: Argon2id passwords, HS256 JWT access/refresh tokens, HttpOnly cookies, Redis token revocation, OAuth2/OIDC PKCE (`google`, `github`, custom), CORS, runtime CSRF, security headers with HSTS, and Redis/in-memory rate limiting
-- **Kora Templates, Flash & Error Negotiation**: Built-in `.kora` / `.kora.html` / `.html` template engine with strict escaping, `@if`/`@for`/`@with`, `@props` slot components, signed `HttpOnly` flash messages (`FlashBag`), and automatic HTML/JSON error negotiation
-- **Storage, Cache & Background Jobs**: Local disk (with path-traversal protection), pure-Zig SigV4 S3/R2 presigned URLs, bounded in-memory or dedicated Redis cache (`getOrSet`), and Redis worker queues
-- **Realtime, HTTP Client & Utilities**: WebSocket room `WsHub`, Server-Sent Events (`sse.Stream`), LiveKit WebRTC tokens/recording/webhooks, outbound `ctx.http()`, and built-in `date`/`DateTime`, `str`, `utils`, `Uuid`, and `Dict` modules
-- **Observability & Single-Binary Deploy**: Lock-free Prometheus `/metrics`, `/health` and `/ready` probes, structured JSON logging, lifecycle hooks (`AppState`), built-in CLI, and static Linux/Docker builds
-- **Cross-Platform**: Linux, Windows, and macOS on Zig 0.16.0
-- **[SMTP](docs/smtp.md)** sends plain-text and HTML email through an SMTP relay with TLS and authentication.
+- Typed routing, request validation, and automatic OpenAPI, TypeScript, and Valibot generation.
+- Postgres ORM and migrations, plus session and OAuth2 authentication.
+- Kora HTML templates and built-in SMTP for sending email over TLS. [SMTP guide](docs/smtp.md)
+- Local and S3 storage, caching, and Redis background jobs.
+- WebSockets, server-sent events, and an outbound HTTP client.
+- Health checks, metrics, and single-binary deploys. [Deployment guide](docs/deployment.md)
 
 ---
 
