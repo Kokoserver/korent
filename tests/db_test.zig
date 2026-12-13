@@ -879,6 +879,86 @@ test "migrate.runUp pins a single session connection for pg_advisory_lock and un
     try std.testing.expect(st.unlocked_before_release);
 }
 
+test "Query.paginateAfter uses one filtered query with an exclusive cursor and lookahead" {
+    const Mock = struct {
+        calls: usize = 0,
+        const vtable = korent.Db.VTable{
+            .exec = unexpectedExec,
+            .queryOne = unexpectedQuery,
+            .queryAll = queryAll,
+            .begin = unexpectedBegin,
+            .commit = noop,
+            .rollback = noop,
+            .release = release,
+            .deinit = release,
+        };
+
+        fn unexpectedExec(_: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {
+            return error.UnexpectedQuery;
+        }
+        fn unexpectedQuery(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return error.UnexpectedQuery;
+        }
+        fn unexpectedBegin(_: *anyopaque) anyerror!korent.Db {
+            return error.UnexpectedQuery;
+        }
+        fn noop(_: *anyopaque) anyerror!void {}
+        fn release(_: *anyopaque) void {}
+
+        fn queryAll(ptr: *anyopaque, allocator: std.mem.Allocator, sql: []const u8, params: []const korent.DbValue) anyerror![]korent.DbRow {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const call = self.calls;
+            self.calls += 1;
+            const ids: []const i64 = switch (call) {
+                0 => blk: {
+                    try std.testing.expectEqualStrings("SELECT id FROM items WHERE category = $1 ORDER BY id ASC LIMIT 3", sql);
+                    try std.testing.expectEqual(@as(usize, 1), params.len);
+                    break :blk &.{ 4, 6, 9 };
+                },
+                1 => blk: {
+                    try std.testing.expectEqualStrings("SELECT id FROM items WHERE category = $1 AND id > $2 ORDER BY id ASC LIMIT 3", sql);
+                    try std.testing.expectEqual(@as(usize, 2), params.len);
+                    try std.testing.expectEqual(@as(i64, 6), params[1].int);
+                    break :blk &.{9};
+                },
+                2 => blk: {
+                    try std.testing.expectEqualStrings("SELECT id FROM items WHERE category = ? AND id < ? ORDER BY id DESC LIMIT 3", sql);
+                    try std.testing.expectEqual(@as(usize, 2), params.len);
+                    try std.testing.expectEqual(@as(i64, 4), params[1].int);
+                    break :blk &.{};
+                },
+                else => return error.UnexpectedQuery,
+            };
+            try std.testing.expectEqualStrings("books", params[0].text);
+            const rows = try allocator.alloc(korent.DbRow, ids.len);
+            for (rows, ids) |*row, id| row.* = .{ .values = try allocator.dupe(korent.DbValue, &.{.{ .int = id }}) };
+            return rows;
+        }
+    };
+    const Item = struct {
+        pub const table_name = "items";
+        id: i64,
+        category: []const u8,
+    };
+    const Query = korent.Query(Item).select(&.{.id});
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var mock = Mock{};
+    var db = korent.Db{ .ptr = &mock, .vtable = &Mock.vtable, .dialect = .postgres };
+    const query = Query.init(db, arena.allocator()).whereEq(.category, "books").offset(50);
+    const first = try query.paginateAfter(.id, .asc, null, 2);
+    try std.testing.expectEqualSlices(Query.Output, &.{ .{ .id = 4 }, .{ .id = 6 } }, first.items);
+    try std.testing.expectEqual(@as(?i64, 6), first.next_cursor);
+    const last = try query.paginateAfter(.id, .asc, first.next_cursor, 2);
+    try std.testing.expectEqualSlices(Query.Output, &.{.{ .id = 9 }}, last.items);
+    try std.testing.expectEqual(@as(?i64, null), last.next_cursor);
+    db.dialect = .sqlite;
+    const empty = try Query.init(db, arena.allocator()).whereEq(.category, "books").paginateAfter(.id, .desc, 4, 2);
+    try std.testing.expectEqual(@as(usize, 0), empty.items.len);
+    try std.testing.expectEqual(@as(?i64, null), empty.next_cursor);
+    try std.testing.expectEqual(@as(usize, 3), mock.calls);
+}
+
 test "Query.addFilter returns TooManyQueryFilters when more than 16 filters are chained" {
     const DummyDb = struct {
         fn exec(_: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {

@@ -13,6 +13,7 @@ const cache_mod = @import("../cache/cache.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const template_mod = @import("../template/engine.zig");
+const http_client = @import("http_client.zig");
 const router_mod = @import("router.zig");
 
 /// Lifecycle hook signature: receives the mutable application instance.
@@ -43,9 +44,16 @@ pub const AppState = struct {
     owned_cache_redis: ?redis_mod.Client = null,
     owned_mem_cache: ?cache_mod.MemoryCache = null,
     owned_templates: ?template_mod.Engine = null,
+    http_pool: ?http_client.Pool = null,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const config.Config) AppState {
-        return .{ .io = io, .allocator = allocator, .cfg = cfg, .debug = cfg.debug };
+        return .{
+            .io = io,
+            .allocator = allocator,
+            .cfg = cfg,
+            .debug = cfg.debug,
+            .http_pool = http_client.Pool.init(io, allocator),
+        };
     }
 
     /// Connects the database from `Config.db` and stores it on the app (Korent closes it on exit).
@@ -131,12 +139,14 @@ pub const AppState = struct {
     /// from `Config.routes` for `url_for(...)` in templates and `ctx.urlFor(...)` in handlers.
     pub fn initTemplates(self: *AppState) !void {
         const t_cfg = self.cfg.templates orelse return;
-        if (self.owned_templates) |*t| t.deinit();
         var eng = try template_mod.Engine.initEmbedded(self.allocator, t_cfg.embedded);
         errdefer eng.deinit();
         eng.io = self.io;
         eng.dir = t_cfg.dir;
         eng.dirs = t_cfg.dirs;
+        if (!self.debug) {
+            for (t_cfg.precompile) |name| try eng.precompile(name);
+        }
         for (t_cfg.globals) |g| try eng.addGlobal(g.key, g.value);
         for (t_cfg.helpers) |h| try eng.addHelper(h.name, h.func);
         if (self.cfg.routes.len > 0) {
@@ -155,6 +165,7 @@ pub const AppState = struct {
                 try eng.addRoute(kv.key_ptr.*, kv.value_ptr.*);
             }
         }
+        if (self.owned_templates) |*t| t.deinit();
         self.owned_templates = eng;
         self.templates = &self.owned_templates.?;
     }
@@ -183,6 +194,8 @@ pub const AppState = struct {
 
     /// Releases every resource Korent opened (user-managed resources set via `setDb` are left alone).
     pub fn deinit(self: *AppState) void {
+        if (self.http_pool) |*pool| pool.deinit();
+        self.http_pool = null;
         if (self.owned_templates) |*t| t.deinit();
         self.owned_templates = null;
         if (self.owned_mem_cache) |*mc| mc.deinit();

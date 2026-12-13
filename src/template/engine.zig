@@ -483,6 +483,8 @@ const RenderState = struct {
     defaults: []const Field = &.{},
     scopes: std.ArrayList(Scope) = .empty,
     slot_stack: std.ArrayList(SlotFrame) = .empty,
+    included_docs: std.StringHashMapUnmanaged(ast_mod.Document) = .empty,
+    component_docs: std.StringHashMapUnmanaged(ast_mod.Document) = .empty,
     depth: usize = 0,
 
     fn init(
@@ -578,15 +580,26 @@ const RenderState = struct {
     }
 
     fn renderDocument(self: *RenderState, source: []const u8, out: *std.ArrayList(u8)) Error!void {
-        if (self.depth >= max_depth) return error.MaxTemplateDepthExceeded;
-        self.depth += 1;
-        defer self.depth -= 1;
-
         const document = try parser_mod.parse(self.arena, source);
-        for (document.props) |name| {
-            if (self.lookupVar(name) == null) return error.MissingTemplateProp;
-        }
-        try self.renderAstNodes(document.nodes, out);
+        try self.renderParsedDocument(document, out);
+    }
+
+    fn includedDocument(self: *RenderState, path: []const u8) Error!ast_mod.Document {
+        if (self.included_docs.get(path)) |doc| return doc;
+        const source = try self.engine.loadSource(self.arena, path);
+        const doc = try parser_mod.parse(self.arena, source);
+        // The path can be the result of an expression or a custom helper.
+        const key = try self.arena.dupe(u8, path);
+        try self.included_docs.put(self.arena, key, doc);
+        return doc;
+    }
+
+    fn componentDocument(self: *RenderState, name: []const u8) Error!ast_mod.Document {
+        if (self.component_docs.get(name)) |doc| return doc;
+        const source = try self.engine.loadComponentSource(self.arena, name);
+        const doc = try parser_mod.parse(self.arena, source);
+        try self.component_docs.put(self.arena, name, doc);
+        return doc;
     }
 
     fn renderParsedDocument(self: *RenderState, document: ast_mod.Document, out: *std.ArrayList(u8)) Error!void {
@@ -634,12 +647,8 @@ const RenderState = struct {
                 .include => |include| {
                     const path_value = try expr_mod.evaluate(self.evalEnv(), include.path_expression);
                     const path = path_value.rawString() orelse return error.InvalidExpression;
-                    if (self.engine.lookupCompiled(path)) |doc| {
-                        try self.renderParsedDocument(doc, out);
-                    } else {
-                        const included = try self.engine.loadSource(self.arena, path);
-                        try self.renderDocument(included, out);
-                    }
+                    const doc = self.engine.lookupCompiled(path) orelse try self.includedDocument(path);
+                    try self.renderParsedDocument(doc, out);
                 },
                 .with_block => |block| {
                     try self.pushScope(false);
@@ -700,12 +709,8 @@ const RenderState = struct {
         self.depth += 1;
         defer self.depth -= 1;
 
-        const document = if (self.engine.lookupCompiledComponent(component.name)) |doc|
-            doc
-        else blk: {
-            const source = try self.engine.loadComponentSource(self.arena, component.name);
-            break :blk try parser_mod.parse(self.arena, source);
-        };
+        const document = self.engine.lookupCompiledComponent(component.name) orelse
+            try self.componentDocument(component.name);
         const caller_scope_len = self.scopes.items.len;
         const attribute_values = try self.arena.alloc(Field, component.attributes.len);
         for (component.attributes, 0..) |attribute, index| {

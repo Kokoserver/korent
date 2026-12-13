@@ -70,3 +70,17 @@ const page = try query
 ```
 
 Request handlers use the request-bound allocator automatically. For non-request code, use the corresponding `*WithAllocator` model methods and `Query.init(db, allocator)` or `Query.fromDatabaseWithAllocator(db, allocator)`.
+
+For feeds and lists that only need a next page, use `paginateAfter` with a unique, indexed, non-null column included in the result. It fetches one extra row to determine whether there is a next page and avoids a count query and offsets.
+
+```zig
+const query = try korent.Query(Post).fromDatabase(ctx.db);
+const posts = query.whereEq(.user_id, user_id);
+const first = try posts.paginateAfter(.id, .asc, null, 20);
+if (first.next_cursor) |cursor| {
+    const second = try posts.paginateAfter(.id, .asc, cursor, 20);
+    _ = second;
+}
+```
+
+Keep the filters, cursor column, and sort direction consistent across pages. An increasing ID can also be used with `.desc` to show the newest IDs first.

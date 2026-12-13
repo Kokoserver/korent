@@ -183,6 +183,7 @@ const posts_with_authors = try Registry.Model(Post).loadMany(User, ctx.db, posts
 						['`.all()` / `.first()` / `.countFiltered()`', 'Executes chained `.where*()` filters'],
 						['`.fetch(where_sql, args)` / `.count(where_sql, args)`', 'Executes custom parameterized `WHERE` clause'],
 						['`.paginate(where_sql, args, page, per_page)`', 'Returns `korent.Page(OutT)` (`items`, `total`, `page`, `per_page`, `total_pages`)'],
+						['`.paginateAfter(column, direction, cursor, per_page)`', 'Available on `main`. Returns `items` and `next_cursor` in one query. Use a unique, indexed, non-null column included in the result and pass `null` on the first page.'],
 						['`.updateWhere(patch, where_sql, args)`', 'Bulk `UPDATE ... SET ... WHERE ...` with automatic `$N` placeholder shifting'],
 						['`.deleteWhere(where_sql, args)`', 'Bulk `DELETE FROM ... WHERE ...` returning affected row count']
 					]

@@ -555,6 +555,51 @@ test "Kora supports directory-only config, multi-dir fallback, default globals, 
     try std.testing.expectEqualStrings("[Custom:2026]=$5.00", overridden);
 }
 
+test "Kora reuses filesystem components within a render and precompiles selected production templates" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const cwd = std.Io.Dir.cwd();
+    const dir = ".zig-cache/kora_component_cache";
+    const path = dir ++ "/components/Label.kora";
+    try cwd.createDirPath(io, dir ++ "/components");
+    defer cwd.deleteTree(io, dir) catch {};
+    try cwd.writeFile(io, .{ .sub_path = path, .data = "original" });
+
+    const Helper = struct {
+        fn replace(_: std.mem.Allocator, _: korent.kora.CallArgs) korent.kora.Error!korent.kora.Value {
+            std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = "updated" }) catch
+                return error.InvalidExpression;
+            return .{ .string = "" };
+        }
+    };
+    const cfg = korent.Config{
+        .templates = korent.Templates(.{
+            .dir = dir,
+            .precompile = &.{"components/Label.kora"},
+            .helpers = &.{.{ .name = "replace", .func = Helper.replace }},
+        }),
+    };
+    var app = korent.AppState.init(io, allocator, &cfg);
+    defer app.deinit();
+    try app.initTemplates();
+
+    var debug_cfg = cfg;
+    debug_cfg.debug = true;
+    var debug_app = korent.AppState.init(io, allocator, &debug_cfg);
+    defer debug_app.deinit();
+    try debug_app.initTemplates();
+    const repeated = try debug_app.templates.?.renderString("<Label />{replace()}<Label />", .{});
+    defer allocator.free(repeated);
+    try std.testing.expectEqualStrings("originaloriginal", repeated);
+
+    const refreshed = try debug_app.templates.?.renderString("<Label />", .{});
+    defer allocator.free(refreshed);
+    try std.testing.expectEqualStrings("updated", refreshed);
+    const compiled = try app.templates.?.renderString("<Label />", .{});
+    defer allocator.free(compiled);
+    try std.testing.expectEqualStrings("original", compiled);
+}
+
 test "template Value.fromPublic strips hidden fields recursively in nested structs and slices" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

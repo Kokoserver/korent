@@ -50,8 +50,9 @@ pub const RequestOptions = struct {
     form: []const QueryParam = &.{},
     /// Maximum response body size in bytes (default 10 MB).
     max_body_bytes: usize = 10 * 1024 * 1024,
-    /// Whether to request HTTP keep-alive (default `false` for one-shot fetches).
-    keep_alive: bool = false,
+    /// Defaults to enabled for pooled clients and disabled for one-shot fetches.
+    /// Set false to bypass the pool for this request.
+    keep_alive: ?bool = null,
 };
 
 pub const Response = struct {
@@ -91,6 +92,73 @@ pub const Response = struct {
     }
 };
 
+/// Shares outbound connections and TLS trust data between requests.
+pub const Pool = struct {
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    mutex: std.Io.Mutex = .init,
+    current: ?*Generation = null,
+    active_requests: usize = 0,
+
+    // Zig 0.16 uses one certificate verification time per std.http.Client.
+    // Rotate the client periodically while allowing in-flight requests to finish.
+    const max_age_ms = std.time.ms_per_min;
+    const Generation = struct {
+        client: std.http.Client,
+        created_at: i64,
+        requests: usize = 0,
+    };
+
+    /// Uses a thread-safe allocator for data that can outlive individual requests.
+    pub fn init(io: std.Io, allocator: std.mem.Allocator) Pool {
+        return .{ .io = io, .allocator = allocator };
+    }
+
+    /// Releases idle connections. All borrowers must have finished their requests.
+    pub fn deinit(self: *Pool) void {
+        std.debug.assert(self.active_requests == 0);
+        if (self.current) |generation| self.destroy(generation);
+        self.current = null;
+    }
+
+    fn acquire(self: *Pool) !*Generation {
+        try self.mutex.lock(self.io);
+        defer self.mutex.unlock(self.io);
+        const now = std.Io.Clock.awake.now(self.io).toMilliseconds();
+        const generation = generation: {
+            if (self.current) |current| {
+                if (now - current.created_at < max_age_ms) break :generation current;
+            }
+            const fresh = try self.allocator.create(Generation);
+            fresh.* = .{
+                .client = .{ .io = self.io, .allocator = self.allocator },
+                .created_at = now,
+            };
+            if (self.current) |old| {
+                if (old.requests == 0) self.destroy(old);
+            }
+            self.current = fresh;
+            break :generation fresh;
+        };
+        generation.requests += 1;
+        self.active_requests += 1;
+        return generation;
+    }
+
+    fn release(self: *Pool, generation: *Generation) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.active_requests -= 1;
+        generation.requests -= 1;
+        if (generation.requests == 0 and self.current != generation) self.destroy(generation);
+    }
+
+    fn destroy(self: *Pool, generation: *Generation) void {
+        generation.client.deinit();
+        self.allocator.destroy(generation);
+    }
+};
+
 /// Outbound HTTP client with optional `base_url`, `bearer_token`, and `default_headers`.
 /// Lightweight value type — chain `.withBaseUrl(...)`, `.withBearer(...)`, `.withHeaders(...)` freely.
 pub const Client = struct {
@@ -99,9 +167,15 @@ pub const Client = struct {
     base_url: []const u8 = "",
     bearer_token: ?[]const u8 = null,
     default_headers: []const Header = &.{},
+    pool: ?*Pool = null,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator) Client {
         return .{ .io = io, .allocator = allocator };
+    }
+
+    /// Borrows a long-lived pool. Responses use the supplied request allocator.
+    pub fn initPooled(pool: *Pool, allocator: std.mem.Allocator) Client {
+        return .{ .io = pool.io, .allocator = allocator, .pool = pool };
     }
 
     pub fn withBaseUrl(self: Client, base_url: []const u8) Client {
@@ -156,11 +230,15 @@ pub const Client = struct {
             try extra_headers.append(self.allocator, .{ .name = h.name, .value = h.value });
         }
 
-        var std_client: std.http.Client = .{
+        var local_client: std.http.Client = .{
             .allocator = self.allocator,
             .io = self.io,
         };
-        defer std_client.deinit();
+        defer local_client.deinit();
+        const keep_alive = opts.keep_alive orelse (self.pool != null);
+        const lease = if (keep_alive and self.pool != null) try self.pool.?.acquire() else null;
+        defer if (lease) |generation| self.pool.?.release(generation);
+        const std_client = if (lease) |generation| &generation.client else &local_client;
 
         var aw: std.Io.Writer.Allocating = .init(self.allocator);
         defer aw.deinit();
@@ -173,15 +251,27 @@ pub const Client = struct {
             fetch_headers.authorization = .{ .override = ah };
         }
 
-        const res = try std_client.fetch(.{
+        var fetch_options: std.http.Client.FetchOptions = .{
             .location = .{ .url = full_url },
             .method = method,
             .payload = payload,
             .headers = fetch_headers,
             .extra_headers = extra_headers.items,
             .response_writer = &aw.writer,
-            .keep_alive = opts.keep_alive,
-        });
+            .keep_alive = keep_alive,
+        };
+        const res = std_client.fetch(fetch_options) catch |err| retry: {
+            if (lease == null or payload != null or (method != .GET and method != .HEAD) or
+                aw.written().len != 0 or
+                (err != error.HttpConnectionClosing and err != error.ReadFailed and err != error.WriteFailed))
+            {
+                return err;
+            }
+            // An upstream may close an idle persistent connection without notice.
+            try self.io.checkCancel();
+            fetch_options.keep_alive = false;
+            break :retry try local_client.fetch(fetch_options);
+        };
 
         if (aw.written().len > opts.max_body_bytes) return error.ResponseBodyTooLarge;
 

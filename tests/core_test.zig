@@ -620,6 +620,69 @@ test "korent.http.Client performs real loopback POST JSON request with Bearer au
     try std.testing.expectEqualStrings("r_1", parsed.value.ref);
 }
 
+test "ctx.http reuses an application connection across request arenas and recovers from an idle close" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var srv = try addr.listen(io, .{});
+    const port = srv.socket.address.getPort();
+    var closed: std.Io.Event = .unset;
+
+    const Upstream = struct {
+        fn run(server: *std.Io.net.Server, first_closed: *std.Io.Event) !void {
+            defer server.deinit(io);
+            defer first_closed.set(io);
+            const first = try server.accept(io);
+            defer first.close(io);
+            try serve(first, &.{ "/one", "/two" }, &.{ "one", "two" });
+            try first.shutdown(io, .send);
+            first_closed.set(io);
+            const second = try server.accept(io);
+            defer second.close(io);
+            try serve(second, &.{"/three"}, &.{"tri"});
+        }
+
+        fn serve(stream: std.Io.net.Stream, paths: []const []const u8, bodies: []const []const u8) !void {
+            var read_buf: [2048]u8 = undefined;
+            var write_buf: [256]u8 = undefined;
+            var reader = stream.reader(io, &read_buf);
+            var writer = stream.writer(io, &write_buf);
+            for (paths, bodies) |path, body| {
+                var line_buf: [32]u8 = undefined;
+                const expected = try std.fmt.bufPrint(&line_buf, "GET {s} HTTP/1.1\r\n", .{path});
+                try std.testing.expectEqualStrings(expected, try reader.interface.takeDelimiterInclusive('\n'));
+                while (!std.mem.eql(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n")) {}
+                try writer.interface.print("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{s}", .{body});
+                try writer.interface.flush();
+            }
+        }
+    };
+    var future = io.concurrent(Upstream.run, .{ &srv, &closed }) catch |err| {
+        srv.deinit(io);
+        return err;
+    };
+    defer _ = future.cancel(io) catch {};
+
+    const cfg = korent.Config{};
+    var app = korent.AppState.init(io, allocator, &cfg);
+    defer app.deinit();
+    var url_buf: [40]u8 = undefined;
+    const base = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}", .{port});
+    for ([_][]const u8{ "/one", "/two" }, [_][]const u8{ "one", "two" }) |path, body| {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var ctx = korent.Context{ .req = undefined, .res = undefined, .io = io, .arena = arena.allocator(), .app = &app };
+        const response = try ctx.http().withBaseUrl(base).get(path, .{});
+        try std.testing.expectEqualStrings(body, response.body);
+    }
+    try closed.wait(io);
+    var ctx = korent.Context{ .req = undefined, .res = undefined, .io = io, .arena = allocator, .app = &app };
+    var response = try ctx.http().withBaseUrl(base).get("/three", .{});
+    defer response.deinit();
+    try std.testing.expectEqualStrings("tri", response.body);
+    try future.await(io);
+}
+
 test "Context.redirect helpers set Location header and expected 3xx status codes" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
