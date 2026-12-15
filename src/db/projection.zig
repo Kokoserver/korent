@@ -1,10 +1,10 @@
 //! Comptime struct projection & SQL column-list utilities for Korent's ORM (`Model(T)` & `Query(T)`).
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Compile-time type construction (`@Struct` / `@typeInfo`):
-//!   https://ziglang.org/documentation/0.16.0/#Type-Reflection
+//!   https://ziglang.org/documentation/0.17.0/#Type-Reflection
 //! - `std.meta.FieldEnum`: derives an enum whose variants match a struct's field names
-//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
 //!
 //! Assumptions & invariants:
 //! - `Omit`, `Pick`, `OmitHidden*`, and `withFieldType` synthesize new anonymous `.auto`
@@ -25,20 +25,20 @@ pub const hidden_fields_marker = "__korent_hidden_fields";
 /// fields in a single O(N) comptime pass.
 pub inline fn columnList(comptime T: type) []const u8 {
     return comptime blk: {
-        const fields = @typeInfo(T).@"struct".fields;
-        if (fields.len == 0) break :blk "";
-        var total_len: usize = (fields.len - 1) * 2;
-        for (fields) |f| total_len += f.name.len;
+        const field_names = @typeInfo(T).@"struct".field_names;
+        if (field_names.len == 0) break :blk "";
+        var total_len: usize = (field_names.len - 1) * 2;
+        for (field_names) |name| total_len += name.len;
         var buf: [total_len]u8 = undefined;
         var pos: usize = 0;
-        for (fields, 0..) |f, i| {
+        for (field_names, 0..) |name, i| {
             if (i > 0) {
                 buf[pos] = ',';
                 buf[pos + 1] = ' ';
                 pos += 2;
             }
-            @memcpy(buf[pos .. pos + f.name.len], f.name);
-            pos += f.name.len;
+            @memcpy(buf[pos .. pos + name.len], name);
+            pos += name.len;
         }
         const final = buf;
         break :blk &final;
@@ -48,13 +48,13 @@ pub inline fn columnList(comptime T: type) []const u8 {
 /// Creates a projected struct type containing all fields of `T` EXCEPT those listed in `excluded`.
 pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) type {
     @setEvalBranchQuota(500_000);
-    const all_fields = @typeInfo(T).@"struct".fields;
+    const field_names = @typeInfo(T).@"struct".field_names;
     const keep_count = comptime blk: {
         var n: usize = 0;
-        for (all_fields) |f| {
+        for (field_names) |name| {
             var skip = false;
             for (excluded) |ex| {
-                if (std.mem.eql(u8, f.name, @tagName(ex))) {
+                if (std.mem.eql(u8, name, @tagName(ex))) {
                     skip = true;
                     break;
                 }
@@ -67,13 +67,13 @@ pub fn Omit(comptime T: type, comptime excluded: []const std.meta.FieldEnum(T)) 
 
     comptime var names: [keep_count][]const u8 = undefined;
     comptime var idx: usize = 0;
-    inline for (all_fields) |f| {
+    inline for (field_names) |name| {
         comptime var skip = false;
         inline for (excluded) |ex| {
-            if (comptime std.mem.eql(u8, f.name, @tagName(ex))) skip = true;
+            if (comptime std.mem.eql(u8, name, @tagName(ex))) skip = true;
         }
         if (!skip) {
-            names[idx] = f.name;
+            names[idx] = name;
             idx += 1;
         }
     }
@@ -86,9 +86,9 @@ pub fn hiddenFieldEnums(comptime T: type) []const std.meta.FieldEnum(T) {
     comptime var fields: [T.hidden.len]std.meta.FieldEnum(T) = undefined;
     inline for (T.hidden, 0..) |hidden_name, i| {
         var found = false;
-        inline for (@typeInfo(T).@"struct".fields) |field| {
-            if (std.mem.eql(u8, hidden_name, field.name)) {
-                fields[i] = @field(std.meta.FieldEnum(T), field.name);
+        inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+            if (std.mem.eql(u8, hidden_name, field_name)) {
+                fields[i] = @field(std.meta.FieldEnum(T), field_name);
                 found = true;
             }
         }
@@ -152,20 +152,16 @@ pub fn Pick(comptime T: type, comptime included: []const std.meta.FieldEnum(T)) 
 }
 
 pub fn projectStruct(comptime T: type, comptime names: []const []const u8) type {
-    const all_fields = @typeInfo(T).@"struct".fields;
+    const s = @typeInfo(T).@"struct";
     comptime var types: [names.len]type = undefined;
-    comptime var attrs: [names.len]std.builtin.Type.StructField.Attributes = undefined;
+    comptime var attrs: [names.len]std.lang.Type.Struct.FieldAttributes = undefined;
 
     inline for (names, 0..) |name, idx| {
         var found = false;
-        inline for (all_fields) |f| {
-            if (comptime std.mem.eql(u8, f.name, name)) {
-                types[idx] = f.type;
-                attrs[idx] = .{
-                    .@"comptime" = f.is_comptime,
-                    .@"align" = f.alignment,
-                    .default_value_ptr = f.default_value_ptr,
-                };
+        inline for (s.field_names, s.field_types, s.field_attrs) |field_name, field_type, field_attr| {
+            if (comptime std.mem.eql(u8, field_name, name)) {
+                types[idx] = field_type;
+                attrs[idx] = field_attr;
                 found = true;
             }
         }
@@ -176,40 +172,36 @@ pub fn projectStruct(comptime T: type, comptime names: []const []const u8) type 
 
 pub fn projectValue(comptime OutT: type, value: anytype) OutT {
     var output: OutT = undefined;
-    inline for (@typeInfo(OutT).@"struct".fields) |field| {
-        @field(output, field.name) = @field(value, field.name);
+    inline for (@typeInfo(OutT).@"struct".field_names) |field_name| {
+        @field(output, field_name) = @field(value, field_name);
     }
     return output;
 }
 
 pub fn withFieldType(comptime T: type, comptime field_name: []const u8, comptime FieldT: type) type {
-    const fields = @typeInfo(T).@"struct".fields;
-    inline for (fields) |field| {
-        if (std.mem.eql(u8, field.name, field_name)) {
+    const s = @typeInfo(T).@"struct";
+    inline for (s.field_names) |existing_name| {
+        if (std.mem.eql(u8, existing_name, field_name)) {
             @compileError("Cannot load relation '" ++ field_name ++ "' because " ++ @typeName(T) ++ " already has that field");
         }
     }
     const has_hidden_marker = @hasField(T, hidden_fields_marker);
     const extra_fields: usize = if (has_hidden_marker) 1 else 2;
 
-    comptime var names: [fields.len + extra_fields][]const u8 = undefined;
-    comptime var types: [fields.len + extra_fields]type = undefined;
-    comptime var attrs: [fields.len + extra_fields]std.builtin.Type.StructField.Attributes = undefined;
-    inline for (fields, 0..) |field, i| {
-        names[i] = field.name;
-        types[i] = field.type;
-        attrs[i] = .{
-            .@"comptime" = field.is_comptime,
-            .@"align" = field.alignment,
-            .default_value_ptr = field.default_value_ptr,
-        };
+    comptime var names: [s.field_names.len + extra_fields][]const u8 = undefined;
+    comptime var types: [s.field_names.len + extra_fields]type = undefined;
+    comptime var attrs: [s.field_names.len + extra_fields]std.lang.Type.Struct.FieldAttributes = undefined;
+    inline for (s.field_names, s.field_types, s.field_attrs, 0..) |existing_name, existing_type, existing_attr, i| {
+        names[i] = existing_name;
+        types[i] = existing_type;
+        attrs[i] = existing_attr;
     }
     if (!has_hidden_marker) {
-        names[fields.len] = hidden_fields_marker;
-        types[fields.len] = []const []const u8;
-        attrs[fields.len] = .{ .@"comptime" = false, .@"align" = @alignOf([]const []const u8), .default_value_ptr = null };
+        names[s.field_names.len] = hidden_fields_marker;
+        types[s.field_names.len] = []const []const u8;
+        attrs[s.field_names.len] = .{ .@"comptime" = false, .@"align" = @alignOf([]const []const u8), .default_value_ptr = null };
     }
-    const relation_index = fields.len + @intFromBool(!has_hidden_marker);
+    const relation_index = s.field_names.len + @intFromBool(!has_hidden_marker);
     names[relation_index] = field_name;
     types[relation_index] = FieldT;
     attrs[relation_index] = .{ .@"comptime" = false, .@"align" = @alignOf(FieldT), .default_value_ptr = null };
@@ -229,8 +221,8 @@ pub fn withFieldValue(
     hidden_fields: []const []const u8,
 ) OutT {
     var output: OutT = undefined;
-    inline for (@typeInfo(@TypeOf(parent)).@"struct".fields) |field| {
-        @field(output, field.name) = @field(parent, field.name);
+    inline for (@typeInfo(@TypeOf(parent)).@"struct".field_names) |parent_field_name| {
+        @field(output, parent_field_name) = @field(parent, parent_field_name);
     }
     @field(output, hidden_fields_marker) = hidden_fields;
     @field(output, field_name) = field_value;

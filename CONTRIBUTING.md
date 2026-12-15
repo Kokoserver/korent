@@ -4,7 +4,7 @@ Thanks for contributing to Korent!
 
 ## Prerequisites
 
-- **Zig 0.16.0**
+- **Zig 0.17.0**
 - Optional for live integration runs: Docker (`examples/blog-api/docker-compose.yml` starts Postgres 16, Redis 7, and MinIO).
 
 ## Project Layout
@@ -40,13 +40,13 @@ Understanding how a request flows through Korent makes it much easier to contrib
    - **Hidden fields & immutability**: Both JSON (`PublicView`) and Kora (`Value.fromPublic`) strip `pub const hidden` and `projection.hidden_fields_marker` fields recursively. Chained `Route` builders (`.name().tag().returns()`) must forward every `RouteMeta` field.
    - **Stack fast paths**: `validation.validateStruct` allocates zero heap memory on valid structs; `Query` caps structured `.whereEq`/filter chains at 16 filters (`error.TooManyQueryFilters`).
 
-## Zig 0.16.0 Language & Stdlib References
+## Zig 0.17.0 Language & Stdlib References
 
-- Language Reference: https://ziglang.org/documentation/0.16.0/
-- Standard Library Docs: https://ziglang.org/documentation/0.16.0/std/
-- `comptime` & `@Type` / `@typeInfo`: https://ziglang.org/documentation/0.16.0/#comptime
-- `std.heap.stackFallback` & `ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.stackFallback
-- `std.Io.RwLock`, `Mutex`, and Networking: https://ziglang.org/documentation/0.16.0/std/#std.Io
+- Language Reference: https://ziglang.org/documentation/0.17.0/
+- Standard Library Docs: https://ziglang.org/documentation/0.17.0/std/
+- `comptime` & `@Type` / `@typeInfo`: https://ziglang.org/documentation/0.17.0/#comptime
+- `std.heap.stackFallback` & `ArenaAllocator`: https://ziglang.org/documentation/0.17.0/std/#std.heap.stackFallback
+- `std.Io.RwLock`, `Mutex`, and Networking: https://ziglang.org/documentation/0.17.0/std/#std.Io
 
 ## Performance Guidelines for Contributors
 

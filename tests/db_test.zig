@@ -469,7 +469,7 @@ test "Custom Database driver (SQLite dialect) plugs into Model(T) and rewrites p
         mock.last_sql,
     );
 
-    var second_id_bytes = [_]u8{0} ** 16;
+    var second_id_bytes: [16]u8 = @splat(0);
     second_id_bytes[0] = 1;
     const second_user = User{
         .id = .{ .bytes = second_id_bytes },

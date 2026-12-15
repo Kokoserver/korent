@@ -3,9 +3,9 @@
 //! Translates Korent's comptime `RouteMeta` & validation fields into zero-duplication
 //! `v.object(...)` / `v.pipe(...)` schemas with inferred TypeScript types.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.fmt.bufPrint`: https://ziglang.org/documentation/0.16.0/std/#std.fmt.bufPrint
-//! - `std.ArrayList`: https://ziglang.org/documentation/0.16.0/std/#std.array_list.ArrayList
+//! Zig 0.17.0 learning references:
+//! - `std.fmt.bufPrint`: https://ziglang.org/documentation/0.17.0/std/#std.fmt.bufPrint
+//! - `std.ArrayList`: https://ziglang.org/documentation/0.17.0/std/#std.array_list.ArrayList
 //!
 //! Assumptions & invariants:
 //! - Integer and string length bounds are formatted into stack `[64]u8` buffers without heap allocation.

@@ -246,7 +246,7 @@ pub const DateTime = struct {
         const days = @divFloor(self.toTimestamp(), seconds_per_day);
         // 1970-01-01 was a Thursday (4).
         const idx: u3 = @intCast(@mod(days + 4, 7));
-        return @enumFromInt(idx);
+        return @fromBackingInt(idx);
     }
 
     /// Custom JSON parser accepting an ISO-8601 string or Unix integer timestamp.

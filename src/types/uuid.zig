@@ -1,10 +1,10 @@
 //! RFC 4122 UUID value type with v4 generation, fast hyphenated string parsing,
 //! formatting, validation integration, and JSON serialization.
 //!
-//! Zig 0.16.0 learning references:
-//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
-//! - Loop unrolling (`inline for`): https://ziglang.org/documentation/0.16.0/#inline-for
-//! - Bitwise operators & shifts: https://ziglang.org/documentation/0.16.0/#Operators
+//! Zig 0.17.0 learning references:
+//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
+//! - Loop unrolling (`inline for`): https://ziglang.org/documentation/0.17.0/#inline-for
+//! - Bitwise operators & shifts: https://ziglang.org/documentation/0.17.0/#Operators
 //! - RFC 4122 UUID specification: https://datatracker.ietf.org/doc/html/rfc4122
 //!
 //! Assumptions & invariants:

@@ -3,7 +3,7 @@
 const std = @import("std");
 const korent = @import("korent");
 
-pub const version = "0.10.0";
+pub const version = "0.11.0";
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn printUsage() void {
     std.debug.print(
-        \\korent {s} - Batteries-included Zig 0.16 web framework CLI
+        \\korent {s} - Batteries-included Zig 0.17 web framework CLI
         \\
         \\Usage:
         \\  korent new <app-name>                 Scaffold a full modular Korent project

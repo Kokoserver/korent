@@ -2,10 +2,10 @@
 //! Extracted from `expr.zig` for maintainability and O(1) comptime dispatch via
 //! `std.StaticStringMap`.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - `std.StaticStringMap`: comptime perfect/binary-search string-to-enum dispatch
 //! - Saturating/checked arithmetic (`std.math.negate`):
-//!   https://ziglang.org/documentation/0.16.0/#Integer-Overflow
+//!   https://ziglang.org/documentation/0.17.0/#Integer-Overflow
 //!
 //! Assumptions & invariants:
 //! - All allocations use the per-render arena `allocator`; intermediate slices (such as

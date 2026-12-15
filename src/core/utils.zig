@@ -2,9 +2,9 @@
 //! URL slugification, cryptographically secure random tokens, email masking,
 //! string truncation, and open-redirect URL safety checks.
 //!
-//! Zig 0.16.0 learning references:
-//! - Cryptographic randomness (`std.Io.random`): https://ziglang.org/documentation/0.16.0/std/#std.Io.random
-//! - `std.base64.url_safe_no_pad`: https://ziglang.org/documentation/0.16.0/std/#std.base64
+//! Zig 0.17.0 learning references:
+//! - Cryptographic randomness (`std.Io.random`): https://ziglang.org/documentation/0.17.0/std/#std.Io.random
+//! - `std.base64.url_safe_no_pad`: https://ziglang.org/documentation/0.17.0/std/#std.base64
 //!
 //! Assumptions & invariants:
 //! - `randomHex` and `randomToken` use OS CSPRNG entropy via `io.random` and avoid

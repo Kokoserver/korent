@@ -1,11 +1,11 @@
 //! Database-agnostic runtime driver interface (`Database`), typed `Value` / `Row`
 //! abstractions, and SQL `Dialect` helpers (PostgreSQL, SQLite, MySQL, or mock drivers).
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Type-erased vtables via `*anyopaque` + function pointers:
-//!   https://ziglang.org/documentation/0.16.0/#Pointers
-//! - Tagged unions (`Value`): https://ziglang.org/documentation/0.16.0/#Tagged-union
-//! - Compile-time SQL rewriting (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//!   https://ziglang.org/documentation/0.17.0/#Pointers
+//! - Tagged unions (`Value`): https://ziglang.org/documentation/0.17.0/#Tagged-union
+//! - Compile-time SQL rewriting (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
 //!
 //! Assumptions & invariants:
 //! - **Arena lifetime for query results**: `Row` and `[]Row` returned by `queryOne` / `queryAll`
@@ -92,11 +92,11 @@ pub const Value = union(enum) {
 };
 
 /// Converts a Zig tuple of query arguments (e.g. `.{ id, true }`) into a stack-allocated `[N]Value`.
-pub fn tupleToValues(args: anytype) [@typeInfo(@TypeOf(args)).@"struct".fields.len]Value {
-    const fields = @typeInfo(@TypeOf(args)).@"struct".fields;
-    var out: [fields.len]Value = undefined;
-    inline for (fields, 0..) |f, i| {
-        out[i] = Value.from(@field(args, f.name));
+pub fn tupleToValues(args: anytype) [@typeInfo(@TypeOf(args)).@"struct".field_names.len]Value {
+    const field_names = @typeInfo(@TypeOf(args)).@"struct".field_names;
+    var out: [field_names.len]Value = undefined;
+    inline for (field_names, 0..) |name, i| {
+        out[i] = Value.from(@field(args, name));
     }
     return out;
 }

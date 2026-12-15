@@ -1,8 +1,8 @@
 //! Zero-dependency RFC 7578 `multipart/form-data` parser for browser `FormData` file uploads.
 //!
-//! Zig 0.16.0 learning references:
-//! - Slices & zero-copy parsing: https://ziglang.org/documentation/0.16.0/#Slices
-//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
+//! Zig 0.17.0 learning references:
+//! - Slices & zero-copy parsing: https://ziglang.org/documentation/0.17.0/#Slices
+//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.17.0/#errdefer
 //!
 //! Assumptions & invariants:
 //! - Returned `Field.name`, `Field.value`, and `MultipartFile` slices borrow directly from

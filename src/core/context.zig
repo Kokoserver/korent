@@ -2,9 +2,9 @@
 //! Provides ergonomic JSON/error response helpers, access to configured services
 //! (DB, Storage, Redis, Jobs, WebSocket Hub), and automatic `pub const hidden` field filtering.
 //!
-//! Zig 0.16.0 learning references:
-//! - Thread-local variables (`threadlocal`): https://ziglang.org/documentation/0.16.0/#Thread-Local-Variables
-//! - Custom JSON serialization (`jsonStringify`): https://ziglang.org/documentation/0.16.0/std/#std.json.Stringify
+//! Zig 0.17.0 learning references:
+//! - Thread-local variables (`threadlocal`): https://ziglang.org/documentation/0.17.0/#Thread-Local-Variables
+//! - Custom JSON serialization (`jsonStringify`): https://ziglang.org/documentation/0.17.0/std/#std.json.Stringify
 //!
 //! Contributor notes:
 //! - **Arena lifetime**: `ctx.arena` is backed by `http.zig`'s per-request arena and is
@@ -759,13 +759,13 @@ pub fn PublicView(comptime T: type) type {
 
         pub fn jsonStringify(self: @This(), jw: anytype) !void {
             switch (@typeInfo(T)) {
-                .@"struct" => {
+                .@"struct" => |s| {
                     try jw.beginObject();
-                    inline for (@typeInfo(T).@"struct".fields) |f| {
-                        if (comptime !isHiddenField(T, f.name) and !std.mem.eql(u8, f.name, projection.hidden_fields_marker)) {
-                            if (!isDynamicHiddenField(self.inner, f.name)) {
-                                try jw.objectField(f.name);
-                                try jw.write(wrapPublic(@field(self.inner, f.name)));
+                    inline for (s.field_names) |field_name| {
+                        if (comptime !isHiddenField(T, field_name) and !std.mem.eql(u8, field_name, projection.hidden_fields_marker)) {
+                            if (!isDynamicHiddenField(self.inner, field_name)) {
+                                try jw.objectField(field_name);
+                                try jw.write(wrapPublic(@field(self.inner, field_name)));
                             }
                         }
                     }
@@ -814,10 +814,10 @@ fn isHiddenField(comptime T: type, comptime name: []const u8) bool {
 
 fn needsPublicWrap(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .@"struct" => blk: {
+        .@"struct" => |s| blk: {
             if (@hasDecl(T, "hidden") or @hasField(T, projection.hidden_fields_marker)) break :blk true;
-            inline for (@typeInfo(T).@"struct".fields) |field| {
-                if (needsPublicWrap(field.type)) break :blk true;
+            inline for (s.field_types) |field_type| {
+                if (needsPublicWrap(field_type)) break :blk true;
             }
             break :blk false;
         },

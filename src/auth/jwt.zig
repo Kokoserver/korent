@@ -1,9 +1,9 @@
 //! HS256 JSON Web Token (JWT) signing and constant-time verification (RFC 7519).
 //! Uses `std.crypto.auth.hmac.sha2.HmacSha256` and `std.base64.url_safe_no_pad`.
 //!
-//! Zig 0.16.0 learning references:
-//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
-//! - `errdefer` cleanup on error paths: https://ziglang.org/documentation/0.16.0/#errdefer
+//! Zig 0.17.0 learning references:
+//! - Compile-time evaluation (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
+//! - `errdefer` cleanup on error paths: https://ziglang.org/documentation/0.17.0/#errdefer
 //! - `std.heap.StackFallbackAllocator`: stack buffer with heap fallback for temporary allocations
 //! - `std.crypto.timing_safe.eql`: constant-time MAC comparison preventing timing side-channels
 //!
@@ -294,8 +294,9 @@ fn verifySignatureAndHeader(
 pub fn verifyAt(allocator: std.mem.Allocator, secret: []const u8, token: []const u8, now_sec: i64) Error!Claims {
     // Use a 4 KiB stack fallback for temporary JSON parser internals so standard JWTs
     // only allocate the returned Claims strings on `allocator`.
-    var parse_sfa = std.heap.stackFallback(4096, allocator);
-    const parse_alloc = parse_sfa.get();
+    var parse_buf: [4096]u8 = undefined;
+    var parse_sfa = std.heap.BufferFirstAllocator.init(&parse_buf, allocator);
+    const parse_alloc = parse_sfa.allocator();
 
     const payload_b64 = try verifySignatureAndHeader(parse_alloc, secret, token);
 

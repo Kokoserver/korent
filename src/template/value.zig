@@ -2,10 +2,10 @@
 //! Supports primitives, optionals, slices/arrays, nested structs, Korent DB/validation
 //! field wrappers (`.value`), `korent.Uuid`, enums, and safe (pre-escaped) HTML strings.
 //!
-//! Zig 0.16.0 learning references:
-//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
-//! - Compile-time type reflection (`@typeInfo`): https://ziglang.org/documentation/0.16.0/#Type-Reflection
-//! - Switch expressions: https://ziglang.org/documentation/0.16.0/#switch
+//! Zig 0.17.0 learning references:
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.17.0/#Tagged-union
+//! - Compile-time type reflection (`@typeInfo`): https://ziglang.org/documentation/0.17.0/#Type-Reflection
+//! - Switch expressions: https://ziglang.org/documentation/0.17.0/#switch
 //!
 //! Assumptions & invariants:
 //! - **XSS safety**: `.string` values are always HTML-escaped when rendered via
@@ -119,22 +119,22 @@ pub const Value = union(enum) {
                     break :blk try convertZigValue(allocator, input.value, strip_hidden);
                 }
                 if (info.is_tuple) {
-                    const items = try allocator.alloc(Value, info.fields.len);
-                    inline for (info.fields, 0..) |f, i| {
-                        items[i] = try convertZigValue(allocator, @field(input, f.name), strip_hidden);
+                    const items = try allocator.alloc(Value, info.field_names.len);
+                    inline for (info.field_names, 0..) |field_name, i| {
+                        items[i] = try convertZigValue(allocator, @field(input, field_name), strip_hidden);
                     }
                     break :blk .{ .list = items };
                 }
 
                 if (comptime strip_hidden and @hasField(T, "__korent_hidden_fields")) {
                     var list: std.ArrayList(Field) = .empty;
-                    try list.ensureTotalCapacity(allocator, info.fields.len);
-                    inline for (info.fields) |f| {
-                        if (comptime !std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name)) {
-                            if (!isRuntimeHidden(input, f.name)) {
+                    try list.ensureTotalCapacity(allocator, info.field_names.len);
+                    inline for (info.field_names) |field_name| {
+                        if (comptime !std.mem.eql(u8, field_name, "__korent_hidden_fields") and !isComptimeHidden(T, field_name)) {
+                            if (!isRuntimeHidden(input, field_name)) {
                                 try list.append(allocator, .{
-                                    .key = f.name,
-                                    .value = try convertZigValue(allocator, @field(input, f.name), true),
+                                    .key = field_name,
+                                    .value = try convertZigValue(allocator, @field(input, field_name), true),
                                 });
                             }
                         }
@@ -145,11 +145,11 @@ pub const Value = union(enum) {
                 const visible_count = comptime countVisibleFields(T, strip_hidden);
                 const fields = try allocator.alloc(Field, visible_count);
                 comptime var out_idx: usize = 0;
-                inline for (info.fields) |f| {
-                    if (comptime !strip_hidden or (!std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name))) {
+                inline for (info.field_names) |field_name| {
+                    if (comptime !strip_hidden or (!std.mem.eql(u8, field_name, "__korent_hidden_fields") and !isComptimeHidden(T, field_name))) {
                         fields[out_idx] = .{
-                            .key = f.name,
-                            .value = try convertZigValue(allocator, @field(input, f.name), strip_hidden),
+                            .key = field_name,
+                            .value = try convertZigValue(allocator, @field(input, field_name), strip_hidden),
                         };
                         out_idx += 1;
                     }
@@ -177,10 +177,10 @@ pub const Value = union(enum) {
 
     fn countVisibleFields(comptime T: type, comptime strip_hidden: bool) usize {
         const info = @typeInfo(T).@"struct";
-        if (!strip_hidden) return info.fields.len;
+        if (!strip_hidden) return info.field_names.len;
         var n: usize = 0;
-        for (info.fields) |f| {
-            if (!std.mem.eql(u8, f.name, "__korent_hidden_fields") and !isComptimeHidden(T, f.name)) {
+        for (info.field_names) |field_name| {
+            if (!std.mem.eql(u8, field_name, "__korent_hidden_fields") and !isComptimeHidden(T, field_name)) {
                 n += 1;
             }
         }

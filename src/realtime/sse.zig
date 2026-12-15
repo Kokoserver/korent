@@ -1,9 +1,9 @@
 //! Server-Sent Events (SSE) builder for `text/event-stream` responses.
 //! Safely formats multi-line `data:` frames for AI token streaming and live updates.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - `std.ArrayList.ensureUnusedCapacity`:
-//!   https://ziglang.org/documentation/0.16.0/std/#std.array_list.ArrayList
+//!   https://ziglang.org/documentation/0.17.0/std/#std.array_list.ArrayList
 //!
 //! Assumptions & invariants:
 //! - `id` and `event` header fields MUST NOT contain `\r` or `\n` (rejected with

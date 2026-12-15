@@ -3,10 +3,10 @@
 //! Inspects each handler's function signature at comptime to generate both the runtime
 //! `http.zig` adapter and OpenAPI 3.1 metadata with zero boilerplate.
 //!
-//! Zig 0.16.0 learning references:
-//! - Comptime type reflection & closures: https://ziglang.org/documentation/0.16.0/#comptime
-//! - `std.StaticStringMap`: https://ziglang.org/documentation/0.16.0/std/#std.static_string_map.StaticStringMap
-//! - `std.heap.stackFallback`: https://ziglang.org/documentation/0.16.0/std/#std.heap.stackFallback
+//! Zig 0.17.0 learning references:
+//! - Comptime type reflection & closures: https://ziglang.org/documentation/0.17.0/#comptime
+//! - `std.StaticStringMap`: https://ziglang.org/documentation/0.17.0/std/#std.static_string_map.StaticStringMap
+//! - `std.heap.stackFallback`: https://ziglang.org/documentation/0.17.0/std/#std.heap.stackFallback
 //!
 //! Assumptions & invariants:
 //! - Path patterns passed to `Get`/`Post`/`Put`/`Patch`/`Delete` are comptime literals whose
@@ -130,8 +130,17 @@ pub fn Param(comptime param_name: []const u8, comptime T: type) type {
 }
 
 /// JSON request body extractor (`body: korent.Body(CreateUser)`).
-/// Deserializes JSON from `req.json(T)` into `req.arena`, runs `validation.validateStruct`,
-/// and short-circuits with `400` (malformed/missing JSON) or `422` (validation errors).
+///
+/// Deserializes JSON into `req.arena`, runs `validation.validateStruct`, and automatically
+/// returns `400` on malformed JSON or `422` with structured field errors on validation failure.
+///
+/// Example:
+/// ```zig
+/// fn createPost(ctx: *korent.Context, body: korent.Body(CreatePost)) !korent.Created(Post) {
+///     const title = body.data.title.value;
+///     // ...
+/// }
+/// ```
 pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
@@ -162,7 +171,18 @@ pub const AuthUser = struct {
     jti: ?[]const u8 = null,
 };
 
-/// Typed URL query string extractor (e.g. `q: korent.QueryParams(ListQuery)`).
+/// Typed URL query string extractor (`q: korent.QueryParams(ListQuery)`).
+///
+/// Parses query parameters into `T` (supporting optionals, defaults, integers, booleans,
+/// UUIDs, and validated fields) and runs `validation.validateStruct`.
+///
+/// Example:
+/// ```zig
+/// const ListQuery = struct { page: usize = 1, per_page: usize = 20, search: ?[]const u8 = null };
+/// fn listPosts(ctx: *korent.Context, q: korent.QueryParams(ListQuery)) !korent.Page(Post) {
+///     return korent.Query(Post).fromDatabase(ctx.db).paginate(q.data.page, q.data.per_page);
+/// }
+/// ```
 pub fn QueryParams(comptime T: type) type {
     return struct {
         pub const is_query_extractor = true;
@@ -410,22 +430,52 @@ pub const Route = union(enum) {
     }
 };
 
+/// Registers an HTTP `GET` route with comptime handler wrapping and OpenAPI metadata inference.
+///
+/// Example:
+/// ```zig
+/// korent.Get("/posts/:id", getPost).name("posts.show").tag("Posts")
+/// ```
 pub fn Get(comptime pattern: []const u8, comptime handler: anytype) Route {
     return methodRoute(.GET, pattern, handler);
 }
 
+/// Registers an HTTP `POST` route with comptime handler wrapping and OpenAPI metadata inference.
+///
+/// Example:
+/// ```zig
+/// korent.Post("/posts", createPost).tag("Posts")
+/// ```
 pub fn Post(comptime pattern: []const u8, comptime handler: anytype) Route {
     return methodRoute(.POST, pattern, handler);
 }
 
+/// Registers an HTTP `PUT` route with comptime handler wrapping and OpenAPI metadata inference.
+///
+/// Example:
+/// ```zig
+/// korent.Put("/posts/:id", replacePost).tag("Posts")
+/// ```
 pub fn Put(comptime pattern: []const u8, comptime handler: anytype) Route {
     return methodRoute(.PUT, pattern, handler);
 }
 
+/// Registers an HTTP `PATCH` route with comptime handler wrapping and OpenAPI metadata inference.
+///
+/// Example:
+/// ```zig
+/// korent.Patch("/posts/:id", updatePost).tag("Posts")
+/// ```
 pub fn Patch(comptime pattern: []const u8, comptime handler: anytype) Route {
     return methodRoute(.PATCH, pattern, handler);
 }
 
+/// Registers an HTTP `DELETE` route with comptime handler wrapping and OpenAPI metadata inference.
+///
+/// Example:
+/// ```zig
+/// korent.Delete("/posts/:id", deletePost).tag("Posts")
+/// ```
 pub fn Delete(comptime pattern: []const u8, comptime handler: anytype) Route {
     return methodRoute(.DELETE, pattern, handler);
 }
@@ -439,21 +489,29 @@ fn methodRoute(comptime method: httpz.Method, comptime pattern: []const u8, comp
     } };
 }
 
-/// Converts a tuple of routes into a slice, making reusable route groups easier to declare.
+/// Converts a comptime tuple of routes into a `[]const Route` slice for `Config.routes` or `Include(...)`.
+///
+/// Example:
+/// ```zig
+/// const api_routes = korent.Routes(.{
+///     korent.Get("/health", health),
+///     korent.Include("/api/v1", v1_routes),
+/// });
+/// ```
 pub fn Routes(comptime routes: anytype) []const Route {
     @setEvalBranchQuota(500_000);
-    const fields = switch (@typeInfo(@TypeOf(routes))) {
-        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Routes() expects a tuple literal"),
+    const tuple = switch (@typeInfo(@TypeOf(routes))) {
+        .@"struct" => |t| if (t.is_tuple) t else @compileError("Routes() expects a tuple literal"),
         else => @compileError("Routes() expects a tuple literal"),
     };
 
     const RouteStorage = struct {
-        const items: [fields.len]Route = blk: {
+        const items: [tuple.field_names.len]Route = blk: {
             @setEvalBranchQuota(500_000);
-            var result: [fields.len]Route = undefined;
-            for (fields, 0..) |field, i| {
-                if (field.type != Route) @compileError("Routes() items must be Route values");
-                result[i] = @field(routes, field.name);
+            var result: [tuple.field_names.len]Route = undefined;
+            for (tuple.field_names, tuple.field_types, 0..) |field_name, field_type, i| {
+                if (field_type != Route) @compileError("Routes() items must be Route values");
+                result[i] = @field(routes, field_name);
             }
             break :blk result;
         };
@@ -462,7 +520,14 @@ pub fn Routes(comptime routes: anytype) []const Route {
     return &RouteStorage.items;
 }
 
-/// Includes a route slice under `prefix`.
+/// Mounts a group of child `routes` under a shared URL `prefix` (e.g. `"/api/v1"`).
+///
+/// Chain `.tag("...")` or `.name("...")` to tag or prefix all nested routes, or wrap with `Guard(...)`.
+///
+/// Example:
+/// ```zig
+/// korent.Include("/api/v1/posts", post_routes).tag("Posts").name("posts")
+/// ```
 pub fn Include(prefix: []const u8, routes: []const Route) Route {
     return .{ .include = .{ .prefix = prefix, .routes = routes } };
 }
@@ -602,8 +667,8 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
             var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
             comptime var param_idx: usize = 0;
 
-            inline for (fn_info.params, 0..) |p, i| {
-                const ParamT = p.type.?;
+            inline for (fn_info.param_types, 0..) |maybe_param_t, i| {
+                const ParamT = maybe_param_t.?;
                 if (ParamT == *Context) {
                     args[i] = &ctx;
                 } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_permission_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
@@ -802,19 +867,20 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
 const QueryParseError = error{ MissingQueryParam, InvalidQueryParam };
 
 fn parseQueryStruct(comptime T: type, qs: anytype) QueryParseError!T {
+    const s = @typeInfo(T).@"struct";
     var out: T = undefined;
-    inline for (@typeInfo(T).@"struct".fields) |f| {
-        const is_opt = @typeInfo(f.type) == .optional;
-        const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
+    inline for (s.field_names, s.field_types, s.field_attrs) |field_name, FieldT, attr| {
+        const is_opt = @typeInfo(FieldT) == .optional;
+        const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
 
-        if (qs.get(f.name)) |raw| {
+        if (qs.get(field_name)) |raw| {
             const parsed = parseQueryScalar(BaseT, raw) catch return error.InvalidQueryParam;
-            @field(out, f.name) = parsed;
-        } else if (f.default_value_ptr) |def_ptr| {
-            const def: *const f.type = @ptrCast(@alignCast(def_ptr));
-            @field(out, f.name) = def.*;
+            @field(out, field_name) = parsed;
+        } else if (attr.default_value_ptr) |def_ptr| {
+            const def: *const FieldT = @ptrCast(@alignCast(def_ptr));
+            @field(out, field_name) = def.*;
         } else if (is_opt) {
-            @field(out, f.name) = null;
+            @field(out, field_name) = null;
         } else {
             return error.MissingQueryParam;
         }
@@ -884,20 +950,21 @@ pub fn urlDecodeForm(allocator: std.mem.Allocator, input: []const u8) std.mem.Al
 /// Uses a comptime `StaticStringMap` of `T`'s fields so no heap hash map is allocated,
 /// and decodes keys/scalars through a stack-backed scratch arena.
 pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body: []const u8) FormParseError!T {
-    const fields = @typeInfo(T).@"struct".fields;
-    if (fields.len == 0) return .{};
+    const s = @typeInfo(T).@"struct";
+    if (s.field_names.len == 0) return .{};
 
     const field_map = comptime blk: {
-        var entries: [fields.len]struct { []const u8, usize } = undefined;
-        for (fields, 0..) |f, idx| {
-            entries[idx] = .{ f.name, idx };
+        var entries: [s.field_names.len]struct { []const u8, usize } = undefined;
+        for (s.field_names, 0..) |field_name, idx| {
+            entries[idx] = .{ field_name, idx };
         }
         break :blk std.StaticStringMap(usize).initComptime(entries);
     };
 
-    var raw_values: [fields.len]?[]const u8 = @splat(null);
-    var scratch_sfa = std.heap.stackFallback(512, allocator);
-    var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+    var raw_values: [s.field_names.len]?[]const u8 = @splat(null);
+    var scratch_buf: [512]u8 = undefined;
+    var scratch_sfa = std.heap.BufferFirstAllocator.init(&scratch_buf, allocator);
+    var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.allocator());
     defer scratch_arena.deinit();
     const scratch = scratch_arena.allocator();
 
@@ -916,9 +983,9 @@ pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body:
     }
 
     var out: T = undefined;
-    inline for (fields, 0..) |f, idx| {
-        const is_opt = @typeInfo(f.type) == .optional;
-        const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
+    inline for (s.field_names, s.field_types, s.field_attrs, 0..) |field_name, FieldT, attr, idx| {
+        const is_opt = @typeInfo(FieldT) == .optional;
+        const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
 
         if (raw_values[idx]) |raw_val| {
             const InnerT = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_validated_field") and @hasField(BaseT, "value"))
@@ -928,12 +995,12 @@ pub fn parseFormStruct(comptime T: type, allocator: std.mem.Allocator, raw_body:
             const borrows_output = comptime (InnerT == []const u8 or InnerT == []u8);
             const val_alloc = if (borrows_output) allocator else scratch;
             const decoded_val = try urlDecodeForm(val_alloc, raw_val);
-            @field(out, f.name) = parseQueryScalar(BaseT, decoded_val) catch return error.InvalidFormField;
-        } else if (f.default_value_ptr) |def_ptr| {
-            const def: *const f.type = @ptrCast(@alignCast(def_ptr));
-            @field(out, f.name) = def.*;
+            @field(out, field_name) = parseQueryScalar(BaseT, decoded_val) catch return error.InvalidFormField;
+        } else if (attr.default_value_ptr) |def_ptr| {
+            const def: *const FieldT = @ptrCast(@alignCast(def_ptr));
+            @field(out, field_name) = def.*;
         } else if (is_opt) {
-            @field(out, f.name) = null;
+            @field(out, field_name) = null;
         } else {
             return error.MissingFormField;
         }

@@ -4,10 +4,10 @@
 //! comptime projections (`exclude`, `select`, `Omit`, `Pick` from `projection.zig`),
 //! and relationships (`hasMany`, `hasOne`, `belongsTo`, `ModelRegistry`).
 //!
-//! Zig 0.16.0 learning references:
-//! - Compile-time SQL generation (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
-//! - `inline for` & `@typeInfo`: https://ziglang.org/documentation/0.16.0/#inline-for
-//! - Pointer/alignment casts (`@ptrCast`, `@alignCast`): https://ziglang.org/documentation/0.16.0/#Type-Coercion
+//! Zig 0.17.0 learning references:
+//! - Compile-time SQL generation (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
+//! - `inline for` & `@typeInfo`: https://ziglang.org/documentation/0.17.0/#inline-for
+//! - Pointer/alignment casts (`@ptrCast`, `@alignCast`): https://ziglang.org/documentation/0.17.0/#Type-Coercion
 //!
 //! Assumptions & invariants:
 //! - **Primary key**: `findById`, `update`, `deleteById`, and `ModelRegistry` relations
@@ -123,16 +123,19 @@ pub fn ProjectedModel(comptime BaseT: type, comptime OutT: type) type {
 
 /// Hydrates any Zig struct `OutT` from a driver-neutral `Row`.
 pub fn hydrateStruct(comptime OutT: type, row: Row, allocator: std.mem.Allocator) !OutT {
-    const out_fields = @typeInfo(OutT).@"struct".fields;
+    const out_s = @typeInfo(OutT).@"struct";
     var item: OutT = undefined;
-    inline for (out_fields, 0..) |f, i| {
-        @field(item, f.name) = try row.get(f.type, i, allocator);
+    inline for (out_s.field_names, out_s.field_types, 0..) |field_name, FieldT, i| {
+        @field(item, field_name) = try row.get(FieldT, i, allocator);
     }
     return item;
 }
 
+/// Pagination options for `hasManyPaginated` and relation queries.
 pub const LoadOptions = struct {
+    /// Maximum number of child rows to return (`LIMIT`).
     limit: ?usize = null,
+    /// Number of child rows to skip (`OFFSET`).
     offset: ?usize = null,
 };
 
@@ -146,12 +149,13 @@ fn foreignKeyModel(comptime FieldT: type) type {
 
 fn findForeignKeyField(comptime SourceT: type, comptime TargetT: type) ?[]const u8 {
     comptime var name: ?[]const u8 = null;
-    inline for (@typeInfo(SourceT).@"struct".fields) |field| {
-        if (foreignKeyModel(field.type) == TargetT) {
+    const src_s = @typeInfo(SourceT).@"struct";
+    inline for (src_s.field_names, src_s.field_types) |field_name, FieldT| {
+        if (foreignKeyModel(FieldT) == TargetT) {
             if (name != null) {
                 @compileError("Multiple foreign keys from " ++ @typeName(SourceT) ++ " to " ++ @typeName(TargetT) ++ "; specify a foreign-key field");
             }
-            name = field.name;
+            name = field_name;
         }
     }
     return name;
@@ -398,16 +402,32 @@ pub fn ModelRegistry(comptime Models: anytype) type {
     };
 }
 
+/// Comptime-typed ORM facade for a model struct `T` (which must declare `pub const table_name`).
+///
+/// Generates SQL at comptime, strips any `pub const hidden` columns on reads by default
+/// (use `.includeAll()` when you explicitly need hidden fields like `password_hash`),
+/// and supports partial `create`, `upsert`, `update`, `findById`, `findBy`, `all`, and relations.
+///
+/// Example:
+/// ```zig
+/// const user = try korent.Model(User).findById(ctx.db, user_id);
+/// const created = try korent.Model(User).create(ctx.db, .{
+///     .id = korent.Uuid.v4(ctx.io),
+///     .username = .{ .value = "ada" },
+///     .email = .{ .value = "ada@example.com" },
+///     .password_hash = .{ .value = hash },
+/// });
+/// ```
 pub fn Model(comptime T: type) type {
     @setEvalBranchQuota(500_000);
-    const fields = @typeInfo(T).@"struct".fields;
+    const struct_info = @typeInfo(T).@"struct";
     const DefaultOutT = OmitHidden(T);
 
     // Build full write columns and safe default read columns at comptime.
     const cols = projection.columnList(T);
     const default_cols = projection.columnList(DefaultOutT);
     comptime var placeholders: []const u8 = "";
-    inline for (fields, 0..) |_, i| {
+    inline for (struct_info.field_names, 0..) |_, i| {
         if (i > 0) placeholders = placeholders ++ ", ";
         placeholders = placeholders ++ std.fmt.comptimePrint("${d}", .{i + 1});
     }
@@ -455,19 +475,19 @@ pub fn Model(comptime T: type) type {
 
         pub fn updateSql(comptime PatchT: type) []const u8 {
             return comptime blk: {
-                const p_fields = @typeInfo(PatchT).@"struct".fields;
-                if (p_fields.len == 0) @compileError("update() patch struct cannot be empty");
+                const p_names = @typeInfo(PatchT).@"struct".field_names;
+                if (p_names.len == 0) @compileError("update() patch struct cannot be empty");
 
                 var set_clause: []const u8 = "";
-                for (p_fields, 0..) |pf, i| {
-                    if (!@hasField(T, pf.name)) {
-                        @compileError("Field '" ++ pf.name ++ "' does not exist on model " ++ @typeName(T));
+                for (p_names, 0..) |pf_name, i| {
+                    if (!@hasField(T, pf_name)) {
+                        @compileError("Field '" ++ pf_name ++ "' does not exist on model " ++ @typeName(T));
                     }
                     if (i > 0) set_clause = set_clause ++ ", ";
-                    set_clause = set_clause ++ pf.name ++ " = " ++ std.fmt.comptimePrint("${d}", .{i + 1});
+                    set_clause = set_clause ++ pf_name ++ " = " ++ std.fmt.comptimePrint("${d}", .{i + 1});
                 }
 
-                const id_placeholder = std.fmt.comptimePrint("${d}", .{p_fields.len + 1});
+                const id_placeholder = std.fmt.comptimePrint("${d}", .{p_names.len + 1});
                 break :blk "UPDATE " ++ T.table_name ++ " SET " ++ set_clause ++ " WHERE id = " ++ id_placeholder ++ " RETURNING " ++ cols;
             };
         }
@@ -477,12 +497,17 @@ pub fn Model(comptime T: type) type {
             return @typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "default_sql") and BaseT.default_sql != null;
         }
 
-        fn fieldIncludedInInsert(comptime ItemT: type, comptime f: std.builtin.Type.StructField) bool {
-            if (@hasField(ItemT, f.name)) return true;
-            if (fieldHasDbDefault(f.type)) return false;
-            if (@typeInfo(f.type) == .optional) return false;
-            if (f.default_value_ptr != null) return true;
-            @compileError("Model.create() missing required field '" ++ f.name ++ "' on " ++ @typeName(T));
+        fn fieldIncludedInInsert(
+            comptime ItemT: type,
+            comptime field_name: []const u8,
+            comptime FieldT: type,
+            comptime attr: std.lang.Type.Struct.FieldAttributes,
+        ) bool {
+            if (@hasField(ItemT, field_name)) return true;
+            if (fieldHasDbDefault(FieldT)) return false;
+            if (@typeInfo(FieldT) == .optional) return false;
+            if (attr.default_value_ptr != null) return true;
+            @compileError("Model.create() missing required field '" ++ field_name ++ "' on " ++ @typeName(T));
         }
 
         /// Generates the `INSERT INTO ... RETURNING ...` SQL at comptime for a full or partial input struct.
@@ -493,22 +518,22 @@ pub fn Model(comptime T: type) type {
                 if (@typeInfo(ItemT) != .@"struct") {
                     @compileError("Model.create() expects a struct of field values");
                 }
-                for (@typeInfo(ItemT).@"struct".fields) |f| {
-                    if (!@hasField(T, f.name)) {
-                        @compileError("Field '" ++ f.name ++ "' does not exist on model " ++ @typeName(T));
+                for (@typeInfo(ItemT).@"struct".field_names) |field_name| {
+                    if (!@hasField(T, field_name)) {
+                        @compileError("Field '" ++ field_name ++ "' does not exist on model " ++ @typeName(T));
                     }
                 }
 
                 var col_list: []const u8 = "";
                 var ph_list: []const u8 = "";
                 var param_idx: usize = 0;
-                for (fields) |f| {
-                    if (fieldIncludedInInsert(ItemT, f)) {
+                for (struct_info.field_names, struct_info.field_types, struct_info.field_attrs) |field_name, FieldT, attr| {
+                    if (fieldIncludedInInsert(ItemT, field_name, FieldT, attr)) {
                         if (param_idx > 0) {
                             col_list = col_list ++ ", ";
                             ph_list = ph_list ++ ", ";
                         }
-                        col_list = col_list ++ f.name;
+                        col_list = col_list ++ field_name;
                         ph_list = ph_list ++ std.fmt.comptimePrint("${d}", .{param_idx + 1});
                         param_idx += 1;
                     }
@@ -536,19 +561,19 @@ pub fn Model(comptime T: type) type {
             const param_count = comptime blk: {
                 @setEvalBranchQuota(500_000);
                 var n: usize = 0;
-                for (fields) |f| {
-                    if (fieldIncludedInInsert(ItemT, f)) n += 1;
+                for (struct_info.field_names, struct_info.field_types, struct_info.field_attrs) |field_name, FieldT, attr| {
+                    if (fieldIncludedInInsert(ItemT, field_name, FieldT, attr)) n += 1;
                 }
                 break :blk n;
             };
             var params: [param_count]Value = undefined;
             comptime var idx: usize = 0;
-            inline for (fields) |f| {
-                if (comptime fieldIncludedInInsert(ItemT, f)) {
-                    if (comptime @hasField(ItemT, f.name)) {
-                        params[idx] = Value.from(@field(item, f.name));
+            inline for (struct_info.field_names, struct_info.field_types, struct_info.field_attrs) |field_name, FieldT, attr| {
+                if (comptime fieldIncludedInInsert(ItemT, field_name, FieldT, attr)) {
+                    if (comptime @hasField(ItemT, field_name)) {
+                        params[idx] = Value.from(@field(item, field_name));
                     } else {
-                        const default_val = @as(*const f.type, @ptrCast(@alignCast(f.default_value_ptr.?))).*;
+                        const default_val = @as(*const FieldT, @ptrCast(@alignCast(attr.default_value_ptr.?))).*;
                         params[idx] = Value.from(default_val);
                     }
                     idx += 1;
@@ -573,17 +598,17 @@ pub fn Model(comptime T: type) type {
 
                 var update_set: []const u8 = "";
                 var set_count: usize = 0;
-                for (fields) |f| {
+                for (struct_info.field_names) |field_name| {
                     var is_conflict = false;
                     for (conflict_cols) |cc| {
-                        if (std.mem.eql(u8, f.name, @tagName(cc))) {
+                        if (std.mem.eql(u8, field_name, @tagName(cc))) {
                             is_conflict = true;
                             break;
                         }
                     }
                     if (!is_conflict) {
                         if (set_count > 0) update_set = update_set ++ ", ";
-                        update_set = update_set ++ f.name ++ " = EXCLUDED." ++ f.name;
+                        update_set = update_set ++ field_name ++ " = EXCLUDED." ++ field_name;
                         set_count += 1;
                     }
                 }
@@ -602,9 +627,9 @@ pub fn Model(comptime T: type) type {
         /// INSERT or UPDATE on conflict with an explicit allocator.
         pub fn upsertWithAllocator(source: anytype, allocator: std.mem.Allocator, item: anytype, comptime conflict_cols: []const std.meta.FieldEnum(T)) !T {
             const db = try db_iface.resolveDatabase(source);
-            var params: [fields.len]Value = undefined;
-            inline for (fields, 0..) |f, i| {
-                params[i] = Value.from(@field(item, f.name));
+            var params: [struct_info.field_names.len]Value = undefined;
+            inline for (struct_info.field_names, 0..) |field_name, i| {
+                params[i] = Value.from(@field(item, field_name));
             }
             const q = db_iface.sqlForDialect(comptime upsertSql(conflict_cols), db.dialect);
             const row = (try db.queryOne(allocator, q, &params)) orelse return error.InsertFailed;
@@ -621,14 +646,14 @@ pub fn Model(comptime T: type) type {
         pub fn updateWithAllocator(source: anytype, allocator: std.mem.Allocator, id: anytype, patch: anytype) !?T {
             const db = try db_iface.resolveDatabase(source);
             const PatchT = @TypeOf(patch);
-            const p_fields = @typeInfo(PatchT).@"struct".fields;
+            const p_names = @typeInfo(PatchT).@"struct".field_names;
             const q = db_iface.sqlForDialect(comptime updateSql(PatchT), db.dialect);
 
-            var params: [p_fields.len + 1]Value = undefined;
-            inline for (p_fields, 0..) |pf, i| {
-                params[i] = Value.from(@field(patch, pf.name));
+            var params: [p_names.len + 1]Value = undefined;
+            inline for (p_names, 0..) |pf_name, i| {
+                params[i] = Value.from(@field(patch, pf_name));
             }
-            params[p_fields.len] = Value.from(id);
+            params[p_names.len] = Value.from(id);
 
             const row = (try db.queryOne(allocator, q, &params)) orelse return null;
             return try hydrate(row, allocator);

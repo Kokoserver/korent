@@ -1,10 +1,10 @@
 //! Declarative Django-style model fields + comptime `CREATE TABLE` DDL generator,
 //! alongside an Eloquent-style imperative `Blueprint` and `Schema` runner.
 //!
-//! Zig 0.16.0 references:
-//! - Comptime type reflection (`@typeInfo`, `@TypeOf`): https://ziglang.org/documentation/0.16.0/#comptime
-//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
-//! - `std.Io.Writer.Allocating`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.Allocating
+//! Zig 0.17.0 references:
+//! - Comptime type reflection (`@typeInfo`, `@TypeOf`): https://ziglang.org/documentation/0.17.0/#comptime
+//! - Error handling & `errdefer`: https://ziglang.org/documentation/0.17.0/#errdefer
+//! - `std.Io.Writer.Allocating`: https://ziglang.org/documentation/0.17.0/std/#std.Io.Writer.Allocating
 //!
 //! Assumptions & Invariants:
 //! - Identifier validation (`validateIdentifier`) restricts table and column names to
@@ -19,11 +19,21 @@ const Uuid = @import("../types/uuid.zig").Uuid;
 const validation = @import("../validation/fields.zig");
 const Database = @import("database.zig").Database;
 
+/// Referential action applied when a referenced parent row is deleted.
+///
+/// Used with `ForeignKey(ParentModel, .{ .on_delete = ... })`:
+/// ```zig
+/// user_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
+/// ```
 pub const OnDelete = enum {
+    /// Automatically delete child rows when the parent row is deleted (`ON DELETE CASCADE`).
     cascade,
+    /// Set the foreign key column to `NULL` when the parent row is deleted (`ON DELETE SET NULL`).
     set_null,
+    /// Prevent deleting the parent row while referencing child rows exist (`ON DELETE RESTRICT`).
     restrict,
 
+    /// Returns the uppercase SQL keyword (`"CASCADE"`, `"SET NULL"`, or `"RESTRICT"`).
     pub fn toSql(self: OnDelete) []const u8 {
         return switch (self) {
             .cascade => "CASCADE",
@@ -33,20 +43,30 @@ pub const OnDelete = enum {
     }
 };
 
-/// Declarative composite/group, partial, or functional index definition for model structs:
+/// Declarative composite, partial, or functional index definition for model structs.
+///
+/// Declare `pub const indexes` on your model struct and Korent's `Schema.sync` / `autoMigration`
+/// will emit the corresponding `CREATE [UNIQUE] INDEX IF NOT EXISTS ...` statements:
 /// ```zig
-/// pub const indexes = &[_]korent.models.Index{
-///     .{ .columns = &.{ "user_id", "slug" }, .unique = true, .where = "deleted_at IS NULL" },
-///     .{ .name = "uq_tenants_lower_name", .expressions = &.{ "tenant_id", "LOWER(name)" }, .unique = true },
+/// const Post = struct {
+///     pub const table_name = "posts";
+///     pub const indexes = &[_]korent.Index{
+///         .{ .columns = &.{ "user_id", "slug" }, .unique = true, .where = "deleted_at IS NULL" },
+///         .{ .name = "uq_posts_lower_slug", .expressions = &.{ "user_id", "LOWER(slug)" }, .unique = true },
+///     };
+///     // ...
 /// };
 /// ```
 pub const Index = struct {
+    /// Column names included in the index in order (e.g. `&.{ "user_id", "slug" }`).
     columns: []const []const u8 = &.{},
-    /// Optional raw index expressions (e.g. `&.{ "tenant_id", "LOWER(name)" }`) for functional indexes.
+    /// Raw SQL expressions for functional indexes (e.g. `&.{ "tenant_id", "LOWER(name)" }`).
     expressions: []const []const u8 = &.{},
+    /// Optional explicit index name. Auto-generated from table + columns when `null`.
     name: ?[]const u8 = null,
+    /// When `true`, creates a `UNIQUE INDEX`.
     unique: bool = false,
-    /// Optional SQL predicate for partial indexes (e.g. `"deleted_at IS NULL"`).
+    /// Optional SQL `WHERE` predicate for partial indexes (e.g. `"deleted_at IS NULL"`).
     where: ?[]const u8 = null,
 };
 
@@ -54,14 +74,31 @@ pub const Index = struct {
 // Django-Style Declarative Model Fields (comptime DDL + validation + JSON)
 // ============================================================================
 
+/// Configuration options for `UuidField`.
 pub const UuidFieldOpts = struct {
+    /// Marks this column as `PRIMARY KEY`.
     primary_key: bool = false,
+    /// Adds a `UNIQUE` constraint to the column.
     unique: bool = false,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
-    /// Optional SQL default expression (e.g. `"gen_random_uuid()"`).
+    /// Optional raw SQL `DEFAULT` expression (e.g. `"gen_random_uuid()"`).
+    /// Fields with a SQL default may be omitted in `Model(T).create(...)`.
     default: ?[]const u8 = null,
 };
 
+/// UUID model field (`UUID` in PostgreSQL, RFC 4122 `korent.Uuid` in Zig & JSON).
+///
+/// Wraps a `korent.Uuid` in `.value` and serializes directly as a hyphenated UUID string
+/// in JSON responses and OpenAPI schemas (`type: "string", format: "uuid"`).
+///
+/// Example:
+/// ```zig
+/// const User = struct {
+///     pub const table_name = "users";
+///     id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+/// };
+/// ```
 pub fn UuidField(comptime opts: UuidFieldOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -84,19 +121,43 @@ pub fn UuidField(comptime opts: UuidFieldOpts) type {
     };
 }
 
+/// Configuration options for `CharField`.
 pub const CharFieldOpts = struct {
+    /// Minimum allowed byte length when validated (default `0`).
     min_len: usize = 0,
+    /// Maximum allowed length; also sets the SQL column type to `VARCHAR(max_len)` (default `255`).
     max_len: u16 = 255,
+    /// Rejects strings that are empty or contain only whitespace when `true`.
     not_blank: bool = false,
+    /// Restricts characters to ASCII letters and digits (`A-Z`, `a-z`, `0-9`) when `true`.
     alphanumeric: bool = false,
+    /// Requires the string to start with this prefix when set.
     prefix: ?[]const u8 = null,
+    /// Requires the string to end with this suffix when set.
     suffix: ?[]const u8 = null,
+    /// Marks this column as `PRIMARY KEY`.
     primary_key: bool = false,
+    /// Adds a `UNIQUE` constraint to the column.
     unique: bool = false,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
+    /// Optional SQL string default (quoted automatically, e.g. `.default = "member"` -> `DEFAULT 'member'`).
     default: ?[]const u8 = null,
 };
 
+/// Bounded string model field (`VARCHAR(max_len)` in SQL) with built-in request validation and JSON support.
+///
+/// Combines DDL metadata (`VARCHAR(N)`, `UNIQUE`, `PRIMARY KEY`, `DEFAULT`) with `validation.StringField`
+/// rules (`min_len`, `max_len`, `not_blank`, `alphanumeric`, `prefix`, `suffix`) and OpenAPI schema generation.
+///
+/// Example:
+/// ```zig
+/// const User = struct {
+///     pub const table_name = "users";
+///     username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
+///     role: m.CharField(.{ .max_len = 32, .default = "member" }),
+/// };
+/// ```
 pub fn CharField(comptime opts: CharFieldOpts) type {
     const Validator = validation.StringField(.{
         .min_len = opts.min_len,
@@ -137,11 +198,23 @@ pub fn CharField(comptime opts: CharFieldOpts) type {
     };
 }
 
+/// Configuration options for `EmailField`.
 pub const EmailFieldOpts = struct {
+    /// Adds a `UNIQUE` constraint to the email column.
     unique: bool = false,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
 };
 
+/// Email model field (`VARCHAR(255)` in SQL) with built-in email validation and OpenAPI `format: "email"`.
+///
+/// Validates basic email syntax (`local@domain.tld`, no whitespace/control chars, max 254 bytes)
+/// and serializes directly as a JSON string.
+///
+/// Example:
+/// ```zig
+/// email: m.EmailField(.{ .unique = true }),
+/// ```
 pub fn EmailField(comptime opts: EmailFieldOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -172,12 +245,26 @@ pub fn EmailField(comptime opts: EmailFieldOpts) type {
     };
 }
 
+/// Configuration options for `TextField`.
 pub const TextFieldOpts = struct {
+    /// Marks this column as `PRIMARY KEY`.
     primary_key: bool = false,
+    /// Optional SQL string default (quoted automatically, e.g. `.default = ""` -> `DEFAULT ''`).
     default: ?[]const u8 = null,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
 };
 
+/// Unbounded text model field (`TEXT` in SQL, `[]const u8` in Zig & JSON).
+///
+/// Use for long-form content (article bodies, bios, password hashes, serialized blobs).
+/// Wrap in `?m.TextField(.{})` to make the column nullable.
+///
+/// Example:
+/// ```zig
+/// body: m.TextField(.{}),
+/// bio: ?m.TextField(.{}) = null,
+/// ```
 pub fn TextField(comptime opts: TextFieldOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -201,11 +288,22 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
     };
 }
 
+/// Configuration options for `BoolField`.
 pub const BoolFieldOpts = struct {
+    /// Optional SQL boolean default (`true` -> `DEFAULT true`, `false` -> `DEFAULT false`).
+    /// Fields with a default may be omitted in `Model(T).create(...)`.
     default: ?bool = null,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
 };
 
+/// Boolean model field (`BOOLEAN` in SQL, `bool` in Zig & JSON).
+///
+/// Example:
+/// ```zig
+/// is_active: m.BoolField(.{ .default = true }),
+/// published: m.BoolField(.{ .default = false, .index = true }),
+/// ```
 pub fn BoolField(comptime opts: BoolFieldOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -228,20 +326,36 @@ pub fn BoolField(comptime opts: BoolFieldOpts) type {
     };
 }
 
-/// Typed integer model field. Defaults to `i32` (`INTEGER`); pass `.type = u6` (or any Zig int) to optimize.
-/// Example: `IntField(.{ .default = 0 })` or `IntField(.{ .min = 1, .max = 50, .default = 5, .type = u6 })`.
+/// Typed integer model field with comptime range validation and SQL type mapping.
+///
+/// Defaults to `i32` (`INTEGER` in PostgreSQL). Pass `.type = u8` / `i16` / `i64` (or any Zig int)
+/// to pick the backing integer type (`SMALLINT`, `INTEGER`, or `BIGINT`).
+///
+/// Supported options in `opts`:
+/// - `.type`: Zig integer type (default `i32`).
+/// - `.min` / `.max`: Inclusive validation bounds.
+/// - `.primary_key`: Marks column as `PRIMARY KEY` (default `false`).
+/// - `.unique`: Adds `UNIQUE` constraint (default `false`).
+/// - `.index`: Creates a B-tree index during `Schema.sync` (default `false`).
+/// - `.default`: Integer literal or raw SQL default expression (e.g. `.default = 0`).
+///
+/// Example:
+/// ```zig
+/// views: m.IntField(.{ .default = 0 }),
+/// rating: m.IntField(.{ .min = 1, .max = 5, .type = u8 }),
+/// ```
 pub fn IntField(comptime opts: anytype) type {
     const OptsT = @TypeOf(opts);
-    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
-        if (!std.mem.eql(u8, f.name, "min") and
-            !std.mem.eql(u8, f.name, "max") and
-            !std.mem.eql(u8, f.name, "primary_key") and
-            !std.mem.eql(u8, f.name, "unique") and
-            !std.mem.eql(u8, f.name, "index") and
-            !std.mem.eql(u8, f.name, "default") and
-            !std.mem.eql(u8, f.name, "type"))
+    inline for (@typeInfo(OptsT).@"struct".field_names) |field_name| {
+        if (!std.mem.eql(u8, field_name, "min") and
+            !std.mem.eql(u8, field_name, "max") and
+            !std.mem.eql(u8, field_name, "primary_key") and
+            !std.mem.eql(u8, field_name, "unique") and
+            !std.mem.eql(u8, field_name, "index") and
+            !std.mem.eql(u8, field_name, "default") and
+            !std.mem.eql(u8, field_name, "type"))
         {
-            @compileError("Unknown models.IntField option: '" ++ f.name ++ "'");
+            @compileError("Unknown models.IntField option: '" ++ field_name ++ "'");
         }
     }
     const T: type = if (@hasField(OptsT, "type")) opts.type else i32;
@@ -292,11 +406,22 @@ pub fn IntField(comptime opts: anytype) type {
     };
 }
 
+/// Configuration options for `TimestampField`.
 pub const TimestampFieldOpts = struct {
+    /// When `true`, emits `DEFAULT NOW()` in SQL so the column can be omitted in `Model(T).create(...)`.
     auto_now_add: bool = false,
+    /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
 };
 
+/// Timestamp model field (`TIMESTAMPTZ` in PostgreSQL, Unix epoch `i64` in Zig & JSON).
+///
+/// Set `.auto_now_add = true` to let PostgreSQL populate the column via `DEFAULT NOW()` on insert.
+///
+/// Example:
+/// ```zig
+/// created_at: m.TimestampField(.{ .auto_now_add = true, .index = true }),
+/// ```
 pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -319,13 +444,29 @@ pub fn TimestampField(comptime opts: TimestampFieldOpts) type {
     };
 }
 
+/// Configuration options for `ForeignKey`.
 pub const ForeignKeyOpts = struct {
+    /// Target column name on `ParentModel`'s table (default `"id"`).
     ref_column: []const u8 = "id",
+    /// Referential action on parent deletion (`OnDelete.cascade`, `.set_null`, `.restrict`, or `null` for none).
     on_delete: ?OnDelete = .cascade,
+    /// Creates a non-unique B-tree index on this foreign key column during `Schema.sync` (recommended).
     index: bool = false,
 };
 
-/// Declarative Django-style ForeignKey referencing `ParentModel` (e.g. `ForeignKey(User, .{ .on_delete = .cascade })`).
+/// Declarative Django-style foreign key referencing `ParentModel` (`UUID` + `FOREIGN KEY (...) REFERENCES ...`).
+///
+/// Automatically wires table-level `FOREIGN KEY` DDL in `createTableSql` / `Schema.sync` and
+/// enables N+1-free relation loading via `ModelRegistry`.
+///
+/// Example:
+/// ```zig
+/// const Post = struct {
+///     pub const table_name = "posts";
+///     id: m.UuidField(.{ .primary_key = true }),
+///     user_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
+/// };
+/// ```
 pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) type {
     return struct {
         pub const is_db_field = true;
@@ -376,21 +517,21 @@ fn columnConstraintSuffix(
 pub fn createTableSql(comptime T: type) []const u8 {
     return comptime blk: {
         @setEvalBranchQuota(500_000);
-        const fields = @typeInfo(T).@"struct".fields;
+        const s = @typeInfo(T).@"struct";
         var sql: []const u8 = "CREATE TABLE IF NOT EXISTS " ++ T.table_name ++ " (\n";
         var fk_clauses: []const u8 = "";
 
-        for (fields, 0..) |f, i| {
+        for (s.field_names, s.field_types, 0..) |field_name, FieldT, i| {
             if (i > 0) sql = sql ++ ",\n";
 
-            const is_nullable = @typeInfo(f.type) == .optional;
-            const BaseT = if (is_nullable) @typeInfo(f.type).optional.child else f.type;
+            const is_nullable = @typeInfo(FieldT) == .optional;
+            const BaseT = if (is_nullable) @typeInfo(FieldT).optional.child else FieldT;
 
             const col_sql_type = inferSqlType(BaseT);
             const is_primary = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
                 BaseT.is_primary
             else
-                std.mem.eql(u8, f.name, "id");
+                std.mem.eql(u8, field_name, "id");
             const is_unique = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
                 BaseT.is_unique
             else
@@ -400,11 +541,11 @@ pub fn createTableSql(comptime T: type) []const u8 {
             else
                 null;
 
-            sql = sql ++ "    " ++ f.name ++ " " ++ col_sql_type;
+            sql = sql ++ "    " ++ field_name ++ " " ++ col_sql_type;
             sql = sql ++ columnConstraintSuffix(is_primary, is_nullable, is_unique, default_expr);
 
             if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_foreign_key")) {
-                fk_clauses = fk_clauses ++ ",\n    FOREIGN KEY (" ++ f.name ++ ") REFERENCES " ++ BaseT.fk_table ++ "(" ++ BaseT.fk_column ++ ")";
+                fk_clauses = fk_clauses ++ ",\n    FOREIGN KEY (" ++ field_name ++ ") REFERENCES " ++ BaseT.fk_table ++ "(" ++ BaseT.fk_column ++ ")";
                 if (BaseT.fk_on_delete) |act| {
                     fk_clauses = fk_clauses ++ " ON DELETE " ++ act.toSql();
                 }
@@ -671,13 +812,14 @@ pub const Schema = struct {
         const sql = comptime createTableSql(ModelT);
         _ = try self.db.exec(sql, &.{});
 
-        inline for (@typeInfo(ModelT).@"struct".fields) |field| {
-            const BaseT = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+        const model_s = @typeInfo(ModelT).@"struct";
+        inline for (model_s.field_names, model_s.field_types) |field_name, FieldT| {
+            const BaseT = if (@typeInfo(FieldT) == .optional) @typeInfo(FieldT).optional.child else FieldT;
             if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field")) {
                 if (@hasDecl(BaseT, "is_indexed") and BaseT.is_indexed and !BaseT.is_unique and !BaseT.is_primary) {
-                    const index_name = try std.fmt.allocPrint(self.allocator, "idx_{s}_{s}", .{ ModelT.table_name, field.name });
+                    const index_name = try std.fmt.allocPrint(self.allocator, "idx_{s}_{s}", .{ ModelT.table_name, field_name });
                     defer self.allocator.free(index_name);
-                    try self.createIndex(ModelT.table_name, index_name, &.{field.name}, false);
+                    try self.createIndex(ModelT.table_name, index_name, &.{field_name}, false);
                 }
             }
         }

@@ -1,9 +1,9 @@
 //! Automatic OpenAPI 3.1.0 specification generator and Scalar UI HTML renderer.
 //! Walks the configured route tree at startup and emits JSON schemas from comptime `RouteMeta`.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.json.Value` dynamic JSON tree construction: https://ziglang.org/documentation/0.16.0/std/#std.json.Value
-//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//! Zig 0.17.0 learning references:
+//! - `std.json.Value` dynamic JSON tree construction: https://ziglang.org/documentation/0.17.0/std/#std.json.Value
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.17.0/std/#std.heap.ArenaAllocator
 //!
 //! Assumptions & invariants:
 //! - All JSON nodes are built inside a short-lived `ArenaAllocator` and serialized once into

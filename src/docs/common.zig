@@ -1,9 +1,9 @@
 //! Shared codegen & API documentation helpers for OpenAPI, TypeScript client,
 //! and Valibot schema generators (`openapi.zig`, `tsgen.zig`, `valibot.zig`).
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.ArrayList.appendNTimes`: https://ziglang.org/documentation/0.16.0/std/#std.array_list.ArrayList
-//! - `std.ascii` character helpers: https://ziglang.org/documentation/0.16.0/std/#std.ascii
+//! Zig 0.17.0 learning references:
+//! - `std.ArrayList.appendNTimes`: https://ziglang.org/documentation/0.17.0/std/#std.array_list.ArrayList
+//! - `std.ascii` character helpers: https://ziglang.org/documentation/0.17.0/std/#std.ascii
 //!
 //! Assumptions & invariants:
 //! - All route path patterns use Express-style `:param` segments separated by `/`.

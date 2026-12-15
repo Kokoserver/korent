@@ -2,9 +2,9 @@
 //! Inspects Korent's comptime `RouteMeta` to emit typed interfaces, `KorentError` /
 //! `toFieldErrors()` for `422` validation forms, and a cookie-ready `createApiClient()`.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
-//! - `std.ArrayList`: https://ziglang.org/documentation/0.16.0/std/#std.array_list.ArrayList
+//! Zig 0.17.0 learning references:
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.17.0/std/#std.heap.ArenaAllocator
+//! - `std.ArrayList`: https://ziglang.org/documentation/0.17.0/std/#std.array_list.ArrayList
 //!
 //! Assumptions & invariants:
 //! - Wildcard routes (`*`) and bare WebSocket routes (`/ws/...` without params/response)

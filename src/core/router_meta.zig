@@ -1,11 +1,11 @@
 //! Comptime route metadata extraction for OpenAPI 3.1, TypeScript client generation,
 //! Valibot schema generation, and reverse URL routing (`ParamMeta`, `FieldSchema`, `RouteMeta`).
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Compile-time reflection (`@typeInfo`, `@hasDecl`):
-//!   https://ziglang.org/documentation/0.16.0/#Type-Reflection
+//!   https://ziglang.org/documentation/0.17.0/#Type-Reflection
 //! - Compile-time evaluation & branch quota (`@setEvalBranchQuota`):
-//!   https://ziglang.org/documentation/0.16.0/#comptime
+//!   https://ziglang.org/documentation/0.17.0/#comptime
 //!
 //! Assumptions & invariants:
 //! - Every extractor or response wrapper used in handler signatures exposes a known boolean
@@ -68,8 +68,8 @@ pub fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) Rout
         var requires_auth = false;
         var param_idx: usize = 0;
 
-        for (fn_info.params) |p| {
-            const ParamT = p.type.?;
+        for (fn_info.param_types) |maybe_param_t| {
+            const ParamT = maybe_param_t.?;
             if (ParamT == *Context) {
                 continue;
             } else if (@typeInfo(ParamT) == .@"struct" and (@hasDecl(ParamT, "is_auth_extractor") or @hasDecl(ParamT, "is_role_extractor") or @hasDecl(ParamT, "is_permission_extractor") or @hasDecl(ParamT, "is_current_user_extractor"))) {
@@ -172,13 +172,14 @@ fn extractQueryParams(comptime T: type) []const ParamMeta {
     comptime {
         const info = @typeInfo(T);
         if (info != .@"struct") return &.{};
+        const s = info.@"struct";
         var out: []const ParamMeta = &.{};
-        for (info.@"struct".fields) |f| {
-            const is_opt = @typeInfo(f.type) == .optional;
-            const BaseT = if (is_opt) @typeInfo(f.type).optional.child else f.type;
-            const required = !is_opt and f.default_value_ptr == null;
+        for (s.field_names, s.field_types, s.field_attrs) |field_name, FieldT, attr| {
+            const is_opt = @typeInfo(FieldT) == .optional;
+            const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
+            const required = !is_opt and attr.default_value_ptr == null;
             out = out ++ &[_]ParamMeta{.{
-                .name = f.name,
+                .name = field_name,
                 .schema_type = jsonTypeFor(BaseT),
                 .format = jsonFormatFor(BaseT),
                 .required = required,
@@ -194,18 +195,18 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
         const info = @typeInfo(T);
         if (info != .@"struct") return &.{};
 
+        const s = info.@"struct";
         var out: []const FieldSchema = &.{};
-        for (info.@"struct".fields) |f| {
-            if (isHiddenField(T, f.name)) continue;
+        for (s.field_names, s.field_types, s.field_attrs) |field_name, FieldT, attr| {
+            if (isHiddenField(T, field_name)) continue;
 
-            const FieldT = f.type;
             const is_opt = @typeInfo(FieldT) == .optional;
             const BaseT = if (is_opt) @typeInfo(FieldT).optional.child else FieldT;
-            const required = !is_opt and f.default_value_ptr == null;
+            const required = !is_opt and attr.default_value_ptr == null;
 
             if (BaseT == Uuid) {
                 out = out ++ &[_]FieldSchema{.{
-                    .name = f.name,
+                    .name = field_name,
                     .schema_type = "string",
                     .format = "uuid",
                     .required = required,
@@ -219,7 +220,7 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                     const choice_list: []const []const u8 = if (@hasDecl(BaseT, "allowed_choices")) BaseT.allowed_choices else &.{};
                     const oa_type: []const u8 = if (@hasDecl(BaseT, "openapi_type")) BaseT.openapi_type else "string";
                     out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
+                        .name = field_name,
                         .schema_type = oa_type,
                         .format = jsonFormatFor(BaseT),
                         .min_len = min_l,
@@ -232,14 +233,14 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                 } else if (@hasDecl(BaseT, "is_db_field")) {
                     const Inner = BaseT.ValueType;
                     out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
+                        .name = field_name,
                         .schema_type = jsonTypeFor(Inner),
                         .format = if (Inner == Uuid) "uuid" else jsonFormatFor(BaseT),
                         .required = required,
                     }};
                 } else {
                     out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
+                        .name = field_name,
                         .schema_type = "object",
                         .required = required,
                         .nested = extractStructFields(BaseT),
@@ -249,7 +250,7 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                 const Elem = @typeInfo(BaseT).pointer.child;
                 if (@typeInfo(Elem) == .@"struct" and Elem != Uuid and !@hasDecl(Elem, "is_validated_field") and !@hasDecl(Elem, "is_db_field")) {
                     out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
+                        .name = field_name,
                         .schema_type = "object",
                         .required = required,
                         .is_array = true,
@@ -257,7 +258,7 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                     }};
                 } else {
                     out = out ++ &[_]FieldSchema{.{
-                        .name = f.name,
+                        .name = field_name,
                         .schema_type = jsonTypeFor(Elem),
                         .format = if (Elem == Uuid) "uuid" else jsonFormatFor(Elem),
                         .required = required,
@@ -266,7 +267,7 @@ fn extractStructFields(comptime T: type) []const FieldSchema {
                 }
             } else {
                 out = out ++ &[_]FieldSchema{.{
-                    .name = f.name,
+                    .name = field_name,
                     .schema_type = jsonTypeFor(BaseT),
                     .format = jsonFormatFor(BaseT),
                     .required = required,

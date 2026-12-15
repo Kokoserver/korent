@@ -47,7 +47,7 @@ test "middleware.isSafeRequestId rejects CRLF, whitespace, and oversized IDs" {
     try std.testing.expect(!korent.middleware.isSafeRequestId(""));
     try std.testing.expect(!korent.middleware.isSafeRequestId("bad\r\nX-Evil: 1"));
     try std.testing.expect(!korent.middleware.isSafeRequestId("has space"));
-    try std.testing.expect(!korent.middleware.isSafeRequestId("a" ** 129));
+    try std.testing.expect(!korent.middleware.isSafeRequestId(&@as([129]u8, @splat('a'))));
 }
 
 test "jwt rejects empty secret and oversized tokens" {
@@ -65,7 +65,7 @@ test "AuthConfig rejects JWT secrets shorter than 32 bytes" {
         error.WeakJwtSecret,
         (korent.Auth(.{ .jwt_secret = "short" })).validate(),
     );
-    try (korent.Auth(.{ .jwt_secret = "a" ** 32 })).validate();
+    try (korent.Auth(.{ .jwt_secret = &@as([32]u8, @splat('a')) })).validate();
 }
 
 test "jwt revocation lookup propagates Redis failures" {

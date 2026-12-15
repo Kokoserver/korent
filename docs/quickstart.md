@@ -1,11 +1,11 @@
 # Quickstart
 
-## 1. Install Korent (Zig 0.16.0)
+## 1. Install Korent (Zig 0.17.0)
 
 ```bash
 mkdir my-api && cd my-api
 zig init
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.11.0"
 ```
 
 Wire Korent into `build.zig`:

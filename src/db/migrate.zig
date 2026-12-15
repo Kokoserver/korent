@@ -2,11 +2,11 @@
 //! Tracks applied versions in `_korent_migrations` and supports both
 //! Django-style `autoMigration` and manual `Schema` / `Blueprint` migrations.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Compile-time `inline while` / `inline for`:
-//!   https://ziglang.org/documentation/0.16.0/#inline-for
+//!   https://ziglang.org/documentation/0.17.0/#inline-for
 //! - `errdefer` rollback on transaction errors:
-//!   https://ziglang.org/documentation/0.16.0/#errdefer
+//!   https://ziglang.org/documentation/0.17.0/#errdefer
 //!
 //! Assumptions & invariants:
 //! - **Advisory lock**: `runUp` and `rollbackLast` acquire PostgreSQL session advisory
@@ -32,17 +32,17 @@ pub const Migration = struct {
 
 /// Converts a tuple of migrations into a slice for application configuration.
 pub fn Migrations(comptime migrations: anytype) []const Migration {
-    const fields = switch (@typeInfo(@TypeOf(migrations))) {
-        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Migrations() expects a tuple literal"),
+    const tuple = switch (@typeInfo(@TypeOf(migrations))) {
+        .@"struct" => |t| if (t.is_tuple) t else @compileError("Migrations() expects a tuple literal"),
         else => @compileError("Migrations() expects a tuple literal"),
     };
 
     const MigrationStorage = struct {
-        const items: [fields.len]Migration = blk: {
-            var result: [fields.len]Migration = undefined;
-            for (fields, 0..) |field, i| {
-                if (field.type != Migration) @compileError("Migrations() items must be Migration values");
-                result[i] = @field(migrations, field.name);
+        const items: [tuple.field_names.len]Migration = blk: {
+            var result: [tuple.field_names.len]Migration = undefined;
+            for (tuple.field_names, tuple.field_types, 0..) |field_name, field_type, i| {
+                if (field_type != Migration) @compileError("Migrations() items must be Migration values");
+                result[i] = @field(migrations, field_name);
             }
             break :blk result;
         };

@@ -46,8 +46,8 @@
 		<h2 id="first-steps">Start with the project</h2>
 		<ol class="steps">
 			<li>
-				<h3>Install Zig 0.16.0</h3>
-				<p>Korent currently targets Zig 0.16.0.</p>
+				<h3>Install Zig 0.17.0</h3>
+				<p>Korent currently targets Zig 0.17.0.</p>
 			</li>
 			<li>
 				<h3>Find the right place to work</h3>

@@ -333,14 +333,14 @@ test "hardening: multipart handles quoted and >128-byte boundaries, LF endings, 
     }));
 
     // 140-byte boundary exceeds 128-byte cap cleanly; 128-byte boundary parses
-    const too_long_boundary = "b" ** 140;
+    const too_long_boundary: [140]u8 = @splat('b');
     try std.testing.expectError(
         error.MissingBoundary,
-        korent.multipart.parse(alloc, "multipart/form-data; boundary=" ++ too_long_boundary, "--a--", 1024),
+        korent.multipart.parse(alloc, "multipart/form-data; boundary=" ++ &too_long_boundary, "--a--", 1024),
     );
-    const max_boundary = "b" ** 128;
-    const max_ct = "multipart/form-data; boundary=" ++ max_boundary;
-    const max_body = "--" ++ max_boundary ++ "\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--" ++ max_boundary ++ "--\r\n";
+    const max_boundary: [128]u8 = @splat('b');
+    const max_ct = "multipart/form-data; boundary=" ++ &max_boundary;
+    const max_body = "--" ++ &max_boundary ++ "\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--" ++ &max_boundary ++ "--\r\n";
     const parsed_max = try korent.multipart.parse(alloc, max_ct, max_body, 1024);
     defer alloc.free(parsed_max.fields);
     defer alloc.free(parsed_max.files);
@@ -353,8 +353,8 @@ test "hardening: FlashBag rejects oversized/tampered cookies and isSafeRedirectU
     const arena = arena_state.allocator();
 
     // Oversized (>4096B) flash cookie returns empty bag
-    const huge = "A" ** 4097;
-    try std.testing.expect(korent.flash.decode(arena, huge, "sec").isEmpty());
+    const huge: [4097]u8 = @splat('A');
+    try std.testing.expect(korent.flash.decode(arena, &huge, "sec").isEmpty());
     try std.testing.expect(korent.flash.decode(arena, "nodot", "sec").isEmpty());
     try std.testing.expect(korent.flash.decode(arena, "!!!.!!!", "sec").isEmpty());
 
@@ -854,10 +854,10 @@ test "hardening: S3Backend URI-encodes keys, preserves non-default port in Host,
     try local.put(alloc, "cap.txt", "0123456789");
     try std.testing.expectError(error.StreamTooLong, local.get(alloc, "cap.txt", 4));
 
-    const valid_nested = "dir/" ++ ("a" ** 100);
+    const valid_nested = "dir/" ++ &@as([100]u8, @splat('a'));
     try local.put(alloc, valid_nested, "ok");
     try local.delete(alloc, valid_nested);
-    try std.testing.expectError(error.InvalidStorageKey, local.put(alloc, "a" ** 1025, "x"));
+    try std.testing.expectError(error.InvalidStorageKey, local.put(alloc, &@as([1025]u8, @splat('a')), "x"));
     for ([_][]const u8{ "bad\x00k", "bad\rk", "bad\nk", "bad\tk" }) |ctrl_key| {
         try std.testing.expectError(error.InvalidStorageKey, local.put(alloc, ctrl_key, "x"));
     }

@@ -1,11 +1,11 @@
-//! Ergonomic outbound HTTP client (`korent.http` / `ctx.http()`) built on Zig 0.16.0's `std.http.Client`.
+//! Ergonomic outbound HTTP client (`korent.http` / `ctx.http()`) built on Zig 0.17.0's `std.http.Client`.
 //! Supports JSON request/response helpers, query/form URL encoding, Bearer & Basic auth,
 //! custom headers, reusable base-URL clients (for Paystack, Stripe, Resend, OpenAI, webhooks, etc.),
 //! and automatic response size limits.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.http.Client`: https://ziglang.org/documentation/0.16.0/std/#std.http.Client
-//! - `std.Io.Writer.Allocating.toOwnedSlice`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.Allocating
+//! Zig 0.17.0 learning references:
+//! - `std.http.Client`: https://ziglang.org/documentation/0.17.0/std/#std.http.Client
+//! - `std.Io.Writer.Allocating.toOwnedSlice`: https://ziglang.org/documentation/0.17.0/std/#std.Io.Writer.Allocating
 //!
 //! Assumptions & invariants:
 //! - `Response.body` is owned by the caller unless `allocator` is a request arena (`ctx.arena`);
@@ -100,7 +100,7 @@ pub const Pool = struct {
     current: ?*Generation = null,
     active_requests: usize = 0,
 
-    // Zig 0.16 uses one certificate verification time per std.http.Client.
+    // Zig 0.17 uses one certificate verification time per std.http.Client.
     // Rotate the client periodically while allowing in-flight requests to finish.
     const max_age_ms = std.time.ms_per_min;
     const Generation = struct {
@@ -276,7 +276,7 @@ pub const Client = struct {
         if (aw.written().len > opts.max_body_bytes) return error.ResponseBodyTooLarge;
 
         return .{
-            .status = @intFromEnum(res.status),
+            .status = @backingInt(res.status),
             .body = try aw.toOwnedSlice(),
             .allocator = self.allocator,
         };

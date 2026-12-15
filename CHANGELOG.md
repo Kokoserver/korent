@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.11.0 - 2026-12-15
+
+### Changed
+- Upgraded Korent to **Zig 0.17.0** (preserving the previous Zig 0.16.0 release on the `zig-0.16.0` branch).
+- Updated `httpz` and `pg` dependencies to their Zig 0.17.0 `master` commits and set `.minimum_zig_version = "0.17.0"` in `build.zig.zon`.
+- Migrated `build.zig` and CLI scaffold templates to `addPassthruArgs()`, enum builtins to `@backingInt` / `@fromBackingInt`, array repetition to `@splat`, `std.heap.stackFallback` to `std.heap.BufferFirstAllocator`, and `@typeInfo` struct/function reflection to Zig 0.17.0's SoA `std.lang.Type` layout.
+- Updated CI workflows, release workflow, `Dockerfile`, README, and documentation website to Zig 0.17.0.
+
+### Added
+- Rich hover doc comments (`///`) with per-option descriptions and usage examples across model fields (`src/db/schema.zig`), validation fields (`src/validation/fields.zig`), ORM `Model` / `Query` APIs, and routing constructors/extractors (`src/core/router.zig`).
+
 ## v0.10.0 - 2026-12-13
 
 ### Added

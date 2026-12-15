@@ -1,10 +1,10 @@
 //! Thread-safe pure-Zig RESP2 Redis client over `std.Io.net.Stream`.
 //! Supports `get`, `setEx`, `incr`, `expire`, `incrWithExpiry`, `lpush`, and blocking `brpop`.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - `std.Io.net.Stream` & buffered readers/writers:
-//!   https://ziglang.org/documentation/0.16.0/std/#std.Io.net.Stream
-//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Mutex
+//!   https://ziglang.org/documentation/0.17.0/std/#std.Io.net.Stream
+//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.17.0/std/#std.Io.Mutex
 //!
 //! Assumptions & invariants:
 //! - All socket operations serialize on `self.mutex`; callers may share one `*Client`
