@@ -182,7 +182,8 @@ pub fn main(init: std.process.Init) !void {
 						['`korent.kora.render(alloc, source, data)`', 'One-shot render of an inline Kora template string.'],
 						['`Kora.init(alloc)` / `Kora.initDir(io, alloc, dir)` / `Kora.initEmbedded(...)`', 'Constructs a standalone template engine.'],
 						['`engine.addTemplate` / `engine.precompile` / `engine.addGlobal` / `engine.addHelper` / `engine.addRoute`', 'Registers templates, precompiled ASTs, globals, custom Zig helpers, and named routes.'],
-						['`engine.render(name, data)` / `engine.renderString(src, data)` / `engine.urlFor(...)`', 'Renders named or inline templates and resolves route URLs.']
+						['`engine.render(name, data)` / `engine.renderString(src, data)` / `engine.urlFor(...)`', 'Renders named or inline templates and resolves route URLs.'],
+						['`{! csrf_field() !}` / `{! csrf_field("_token") !}` / `{csrf_token()}`', 'Built-in Kora helpers rendering a hidden CSRF `<input>` tag or raw token populated by `ctx.session()` or `ctx.setCsrfToken(...)`.']
 					]
 				}
 			}
@@ -335,6 +336,44 @@ fn inviteUser(ctx: *korent.Context) !void {
 						lang: 'bash',
 						title: 'Run the worker process',
 						code: `zig build run -- worker`
+					}
+				]
+			},
+			{
+				id: 'retries-dlq-cron',
+				heading: 'Retries, Dead-Letter Queues, Delayed Jobs & Cron Schedules',
+				paragraphs: [
+					'Every worker supports exponential-backoff retries and automatic dead-letter queuing via `.withRetry(.{ ... })`. Failed jobs are scheduled in `<queue>:delayed` (Redis sorted set) and promoted atomically with `ZREM` when due; exhausted jobs move to `<queue>:dead` with failure metadata and can be inspected or replayed.',
+					'You can also schedule recurring 5-field UTC cron jobs (`*`, `*/N`, `A-B`, `A-B/N`, comma lists) on `Config.schedules` — they run alongside queue workers (or standalone without Redis) inside `zig build run -- worker`.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Retries, delayed jobs, DLQ replay & cron schedules',
+						code: `fn cleanupSessions(allocator: std.mem.Allocator) !void {
+    _ = allocator;
+    // Runs every 15 minutes UTC
+}
+
+var app = korent.Korent(.{
+    .redis = korent.Redis(.{ .url = "redis://127.0.0.1:6379" }),
+    .workers = korent.Workers(.{
+        korent.Worker("emails", sendEmail).withRetry(.{
+            .max_retries = 5,
+            .base_delay_secs = 10,
+            .max_delay_secs = 600,
+        }),
+    }),
+    .schedules = korent.Schedules(.{
+        korent.Schedule("cleanup_sessions", "*/15 * * * *", cleanupSessions),
+        korent.Schedule("daily_digest", "0 8 * * *", sendDailyDigest),
+    }),
+});
+
+// Enqueue with delay or replay dead letters:
+try jobs.enqueueIn(ctx.arena, "emails", .{ .to = "ada@example.com" }, 60);
+const failed_count = try jobs.deadLetterCount(ctx.arena, "emails");
+const replayed = try jobs.replayDeadLetters(ctx.arena, "emails", 50);`
 					}
 				]
 			},
