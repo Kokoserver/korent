@@ -1072,3 +1072,95 @@ test "Seeders and migrate.runSeeders run all or filtered seeders and report miss
         korent.migrate.runSeeders(std.testing.io, std.testing.allocator, db, &.{}, null),
     );
 }
+
+test "built-in SQLite driver supports autoMigration, Model CRUD, Query pagination, transactions, and reset" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Account = struct {
+        pub const table_name = "accounts";
+        pub const hidden = &.{"secret"};
+
+        id: m.UuidField(.{ .primary_key = true }),
+        username: m.CharField(.{ .min_len = 2, .max_len = 50, .unique = true }),
+        secret: m.TextField(.{}),
+        active: m.BoolField(.{ .default = true }),
+        score: m.IntField(.{ .default = 0 }),
+    };
+
+    // Connect via korent.Database(.{ .url = "sqlite://:memory:" })
+    const cfg = korent.Database(.{ .url = "sqlite://:memory:" });
+    try std.testing.expectEqualStrings(":memory:", cfg.sqlite_path.?);
+
+    const db = try korent.db.connect(io, allocator, cfg);
+    defer db.deinit();
+    try std.testing.expectEqual(korent.Dialect.sqlite, db.dialect);
+
+    // 1. Run autoMigration up -> creates table + _korent_migrations
+    const migs = korent.Migrations(.{
+        korent.autoMigration(1, "init_accounts", .{Account}),
+    });
+    try korent.migrate.runUp(db, allocator, migs);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 2. Model(Account).create, findById, findBy, update, count
+    const id1 = korent.Uuid.v4(io);
+    const created = try korent.Model(Account).createWithAllocator(db, arena, .{
+        .id = id1,
+        .username = "ada",
+        .secret = "top-secret",
+    });
+    try std.testing.expectEqualStrings("ada", created.username.value);
+    try std.testing.expect(created.active.value);
+    try std.testing.expectEqual(@as(i32, 0), created.score.value);
+
+    const fetched = (try korent.Model(Account).findByIdWithAllocator(db, arena, id1)).?;
+    try std.testing.expectEqualStrings("ada", fetched.username.value);
+
+    const updated = (try korent.Model(Account).updateWithAllocator(db, arena, id1, .{
+        .score = @as(i32, 42),
+    })).?;
+    try std.testing.expectEqual(@as(i32, 42), updated.score.value);
+
+    // 3. Query(Account) filtering + pagination
+    const id2 = korent.Uuid.v4(io);
+    _ = try korent.Model(Account).createWithAllocator(db, arena, .{
+        .id = id2,
+        .username = "grace",
+        .secret = "other-secret",
+        .score = @as(i32, 99),
+    });
+
+    const page = try korent.Query(Account).init(db, arena)
+        .whereGte(.score, @as(i32, 40))
+        .orderBy(.score, .desc)
+        .paginate(null, .{}, 1, 10);
+    try std.testing.expectEqual(@as(i64, 2), page.total);
+    try std.testing.expectEqualStrings("grace", page.items[0].username.value);
+    try std.testing.expectEqualStrings("ada", page.items[1].username.value);
+
+    // 4. Transaction rollback on error
+    const RollbackCtx = struct {
+        id: korent.Uuid,
+        arena: std.mem.Allocator,
+    };
+    const tx_res = korent.transaction(db, RollbackCtx{ .id = korent.Uuid.v4(io), .arena = arena }, struct {
+        fn run(tx: korent.Db, state: RollbackCtx) !void {
+            _ = try korent.Model(Account).createWithAllocator(tx, state.arena, .{
+                .id = state.id,
+                .username = "rolled_back",
+                .secret = "x",
+            });
+            return error.ForceRollback;
+        }
+    }.run);
+    try std.testing.expectError(error.ForceRollback, tx_res);
+    try std.testing.expectEqual(@as(i64, 2), try korent.Model(Account).count(db));
+
+    // 5. migrate.reset rolls back and re-applies cleanly
+    try korent.migrate.reset(db, allocator, migs);
+    try std.testing.expectEqual(@as(i64, 0), try korent.Model(Account).count(db));
+}
