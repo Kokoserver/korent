@@ -6,6 +6,7 @@ Every Korent app binary exposes built-in subcommands via `zig build run -- <cmd>
 | --- | --- |
 | `serve` | Starts the HTTP server (default when no subcommand is passed) |
 | `dev [--ts <api.ts>] [--valibot <schemas.ts>]` | Watches `src/`, rebuilds & restarts on save, and regenerates TS/Valibot clients |
+| `test [args...]` | Runs the project test suite (`zig build test`, forwarding any extra flags like `--summary all`) |
 | `worker` | Starts the Redis background job worker & cron scheduler |
 | `migrate` | Applies pending database migrations (`Config.migrations`) |
 | `migrate:rollback` | Rolls back the most recently applied migration |
