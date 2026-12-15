@@ -44,10 +44,14 @@
 
 ## Installation
 
-Requires **Zig 0.17.0**. Add Korent to your `build.zig.zon`:
+Requires a [compatible Zig version](#versions) (currently **Zig 0.17.0**). Add Korent to your `build.zig.zon`:
 
 ```bash
+# Zig 0.17.x (latest)
 zig fetch --save "git+https://github.com/Kokoserver/korent#v0.11.0"
+
+# Zig 0.16.0
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
 ```
 
 Wire the module in your `build.zig`:
@@ -60,6 +64,14 @@ const korent_dep = b.dependency("korent", .{
 
 exe.root_module.addImport("korent", korent_dep.module("korent"));
 ```
+
+## Versions
+
+| Zig | Korent | Branch | Status |
+| --- | --- | --- | --- |
+| `0.17.x` | | `main` | Development |
+| `0.17.x` | [`v0.11.0`](https://github.com/Kokoserver/korent/releases/tag/v0.11.0) | | **Latest** |
+| `0.16.0` | [`v0.10.0`](https://github.com/Kokoserver/korent/releases/tag/v0.10.0) | [`zig-0.16.0`](https://github.com/Kokoserver/korent/tree/zig-0.16.0) | Legacy |
 
 ---
 
