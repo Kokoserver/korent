@@ -659,6 +659,63 @@ pub const Context = struct {
         self.res.header("Content-Disposition", disp);
     }
 
+    /// Streams a file from disk in fixed 64 KiB HTTP chunks (`Transfer-Encoding: chunked`)
+    /// without buffering the entire file in `ctx.arena`. Ideal for large media/archive downloads.
+    pub fn streamFile(self: *Context, file_path: []const u8) !void {
+        var file = std.Io.Dir.cwd().openFile(self.io, file_path, .{}) catch |err_val| switch (err_val) {
+            error.FileNotFound, error.IsDir => {
+                self.res.status = 404;
+                self.res.content_type = .JSON;
+                self.res.body = "{\"detail\":\"File Not Found\"}";
+                return;
+            },
+            else => return err_val,
+        };
+        defer file.close(self.io);
+
+        self.res.status = 200;
+        self.res.content_type = static_mod.mimeType(file_path);
+
+        var file_buf: [4096]u8 = undefined;
+        var fr = file.reader(self.io, &file_buf);
+        const reader = &fr.interface;
+
+        var chunk_buf: [64 * 1024]u8 = undefined;
+        while (true) {
+            const n = try reader.readSliceShort(&chunk_buf);
+            if (n == 0) break;
+            try self.res.chunk(chunk_buf[0..n]);
+        }
+    }
+
+    /// Streams a file from disk as a chunked browser attachment (`Content-Disposition: attachment`).
+    pub fn streamDownload(self: *Context, file_path: []const u8, download_name: []const u8) !void {
+        const clean = try self.arena.alloc(u8, download_name.len);
+        var clean_len: usize = 0;
+        for (download_name) |c| {
+            if (c == '\r' or c == '\n' or c == '"' or c == '\\' or c == '/' or c == 0) continue;
+            clean[clean_len] = c;
+            clean_len += 1;
+        }
+        const safe_name = if (clean_len > 0) clean[0..clean_len] else "download";
+        const disp = try std.fmt.allocPrint(self.arena, "attachment; filename=\"{s}\"", .{safe_name});
+        self.res.header("Content-Disposition", disp);
+        try self.streamFile(file_path);
+    }
+
+    /// Streams uploaded `multipart/form-data` files directly to `dest_dir` on disk with
+    /// incremental validation (`max_file_bytes`, `allowed_types`, `allowed_extensions`).
+    pub fn saveMultipartTo(
+        self: *Context,
+        dest_dir: []const u8,
+        opts: multipart_mod.StreamSaveOptions,
+    ) !multipart_mod.StreamResult {
+        const ct = self.header("content-type") orelse return error.MissingBoundary;
+        const raw_body = self.req.body() orelse "";
+        var fixed_reader = std.Io.Reader.fixed(raw_body);
+        return multipart_mod.streamToDir(self.io, self.arena, ct, &fixed_reader, dest_dir, opts);
+    }
+
     /// Sends a `200 OK` HTML response (`text/html; charset=utf-8`).
     pub fn html(self: *Context, body: []const u8) void {
         self.htmlStatus(200, body);

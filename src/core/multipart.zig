@@ -288,3 +288,353 @@ fn extractDispositionParam(header_val: []const u8, param_name: []const u8) ?[]co
     }
     return null;
 }
+
+// ============================================================================
+// Streaming Multipart Upload to Disk (`streamToDir`)
+// ============================================================================
+
+/// Metadata for a file streamed directly to disk by `streamToDir`.
+pub const SavedFile = struct {
+    name: []u8,
+    filename: []u8,
+    saved_path: []u8,
+    content_type: []u8,
+    size: usize,
+};
+
+/// Owned text field parsed during `streamToDir`.
+pub const OwnedField = struct {
+    name: []u8,
+    value: []u8,
+};
+
+/// Options controlling streaming multipart uploads to disk.
+pub const StreamSaveOptions = struct {
+    max_file_bytes: usize = 50 * 1024 * 1024,
+    max_total_bytes: usize = 100 * 1024 * 1024,
+    max_field_bytes: usize = 1 * 1024 * 1024,
+    allowed_types: []const []const u8 = &.{},
+    allowed_extensions: []const []const u8 = &.{},
+};
+
+/// Result returned by `streamToDir`. Call `deinit(allocator)` when done.
+pub const StreamResult = struct {
+    fields: []OwnedField,
+    files: []SavedFile,
+
+    pub fn field(self: StreamResult, name: []const u8) ?[]const u8 {
+        for (self.fields) |f| {
+            if (std.mem.eql(u8, f.name, name)) return f.value;
+        }
+        return null;
+    }
+
+    pub fn file(self: StreamResult, name: []const u8) ?SavedFile {
+        for (self.files) |f| {
+            if (std.mem.eql(u8, f.name, name)) return f;
+        }
+        return null;
+    }
+
+    pub fn deinit(self: StreamResult, allocator: std.mem.Allocator) void {
+        for (self.fields) |f| {
+            allocator.free(f.name);
+            allocator.free(f.value);
+        }
+        allocator.free(self.fields);
+        for (self.files) |f| {
+            allocator.free(f.name);
+            allocator.free(f.filename);
+            allocator.free(f.saved_path);
+            allocator.free(f.content_type);
+        }
+        allocator.free(self.files);
+    }
+};
+
+fn sanitizeFilename(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    const base = std.fs.path.basename(raw);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (base) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '.' or c == '-' or c == '_') {
+            try out.append(allocator, c);
+        } else {
+            try out.append(allocator, '_');
+        }
+    }
+    if (out.items.len == 0 or std.mem.eql(u8, out.items, ".") or std.mem.eql(u8, out.items, "..")) {
+        out.clearRetainingCapacity();
+        try out.appendSlice(allocator, "upload.bin");
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Streams a `multipart/form-data` payload from `reader` directly to files in `dest_dir`
+/// in fixed chunks without buffering full uploaded files in memory.
+pub fn streamToDir(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    content_type_header: []const u8,
+    reader: *std.Io.Reader,
+    dest_dir: []const u8,
+    opts: StreamSaveOptions,
+) !StreamResult {
+    const boundary = try extractBoundary(content_type_header);
+    if (boundary.len == 0 or boundary.len > 128) return error.MissingBoundary;
+
+    try std.Io.Dir.cwd().createDirPath(io, dest_dir);
+
+    var delim_buf: [134]u8 = undefined;
+    const delim = std.fmt.bufPrint(&delim_buf, "--{s}", .{boundary}) catch return error.MissingBoundary;
+
+    var fields_list: std.ArrayList(OwnedField) = .empty;
+    errdefer {
+        for (fields_list.items) |f| {
+            allocator.free(f.name);
+            allocator.free(f.value);
+        }
+        fields_list.deinit(allocator);
+    }
+    var files_list: std.ArrayList(SavedFile) = .empty;
+    errdefer {
+        for (files_list.items) |f| {
+            std.Io.Dir.cwd().deleteFile(io, f.saved_path) catch {};
+            allocator.free(f.name);
+            allocator.free(f.filename);
+            allocator.free(f.saved_path);
+            allocator.free(f.content_type);
+        }
+        files_list.deinit(allocator);
+    }
+
+    // Incremental sliding buffer (holds at most ~64 KiB + boundary tail while streaming file parts to disk).
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(allocator);
+    var total_read: usize = 0;
+    var eof = false;
+
+    const fillBuf = struct {
+        fn fill(
+            r: *std.Io.Reader,
+            alloc: std.mem.Allocator,
+            b: *std.ArrayList(u8),
+            total: *usize,
+            max_total: usize,
+            at_eof: *bool,
+        ) !void {
+            if (at_eof.*) return;
+            var tmp: [16 * 1024]u8 = undefined;
+            const n = r.readSliceShort(&tmp) catch |err| switch (err) {
+                error.ReadFailed => return err,
+            };
+            if (n == 0) {
+                at_eof.* = true;
+                return;
+            }
+            total.* += n;
+            if (total.* > max_total) return error.BodyTooLarge;
+            try b.appendSlice(alloc, tmp[0..n]);
+        }
+    }.fill;
+
+    // Seek first boundary
+    while (std.mem.indexOf(u8, buf.items, delim) == null) {
+        if (eof) return error.MalformedMultipart;
+        try fillBuf(reader, allocator, &buf, &total_read, opts.max_total_bytes, &eof);
+    }
+    const first_pos = std.mem.indexOf(u8, buf.items, delim).? + delim.len;
+    std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - first_pos], buf.items[first_pos..]);
+    buf.items.len -= first_pos;
+
+    var part_counter: usize = 0;
+    while (true) {
+        while (buf.items.len < 2 and !eof) {
+            try fillBuf(reader, allocator, &buf, &total_read, opts.max_total_bytes, &eof);
+        }
+        if (buf.items.len >= 2 and std.mem.eql(u8, buf.items[0..2], "--")) break;
+
+        // Consume CRLF or LF after boundary
+        const skip_nl: usize = if (buf.items.len >= 2 and buf.items[0] == '\r' and buf.items[1] == '\n')
+            2
+        else if (buf.items.len >= 1 and buf.items[0] == '\n')
+            1
+        else
+            0;
+        if (skip_nl > 0) {
+            std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - skip_nl], buf.items[skip_nl..]);
+            buf.items.len -= skip_nl;
+        }
+
+        // Read until end of part headers (\r\n\r\n or \n\n)
+        var hdr_end_idx: ?usize = null;
+        var sep_len: usize = 4;
+        while (hdr_end_idx == null) {
+            if (std.mem.indexOf(u8, buf.items, "\r\n\r\n")) |idx| {
+                hdr_end_idx = idx;
+                sep_len = 4;
+            } else if (std.mem.indexOf(u8, buf.items, "\n\n")) |idx| {
+                hdr_end_idx = idx;
+                sep_len = 2;
+            } else {
+                if (eof) return error.MalformedMultipart;
+                try fillBuf(reader, allocator, &buf, &total_read, opts.max_total_bytes, &eof);
+            }
+        }
+
+        const headers_slice = buf.items[0..hdr_end_idx.?];
+        var part_name: ?[]u8 = null;
+        errdefer if (part_name) |n| allocator.free(n);
+        var part_filename: ?[]u8 = null;
+        errdefer if (part_filename) |fnm| allocator.free(fnm);
+        var part_ct: []u8 = try allocator.dupe(u8, "application/octet-stream");
+        errdefer allocator.free(part_ct);
+
+        var hlines = std.mem.splitScalar(u8, headers_slice, '\n');
+        while (hlines.next()) |raw_line| {
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+            const hname = std.mem.trim(u8, line[0..colon], " \t");
+            const hval = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            if (std.ascii.eqlIgnoreCase(hname, "content-disposition")) {
+                if (extractDispositionParam(hval, "name")) |n| {
+                    if (part_name) |old| allocator.free(old);
+                    part_name = try allocator.dupe(u8, n);
+                }
+                if (extractDispositionParam(hval, "filename")) |fnm| {
+                    if (part_filename) |old| allocator.free(old);
+                    part_filename = try allocator.dupe(u8, fnm);
+                }
+            } else if (std.ascii.eqlIgnoreCase(hname, "content-type")) {
+                allocator.free(part_ct);
+                part_ct = try allocator.dupe(u8, hval);
+            }
+        }
+
+        const body_start = hdr_end_idx.? + sep_len;
+        std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - body_start], buf.items[body_start..]);
+        buf.items.len -= body_start;
+
+        const keep_tail = delim.len + 2; // preserve "\r\n--boundary" split across reads
+
+        if (part_filename) |raw_fname| {
+            // Validate MIME type & extension upfront before writing to disk
+            const dummy_check = MultipartFile{
+                .name = part_name orelse "file",
+                .filename = raw_fname,
+                .content_type = part_ct,
+                .data = &.{},
+            };
+            try dummy_check.validate(.{
+                .max_file_bytes = opts.max_file_bytes,
+                .allowed_types = opts.allowed_types,
+                .allowed_extensions = opts.allowed_extensions,
+            });
+
+            const safe_name = try sanitizeFilename(allocator, raw_fname);
+            defer allocator.free(safe_name);
+            part_counter += 1;
+            const unique_name = try std.fmt.allocPrint(allocator, "{d}_{s}", .{ part_counter, safe_name });
+            defer allocator.free(unique_name);
+            const saved_path = try std.fs.path.join(allocator, &.{ dest_dir, unique_name });
+            errdefer {
+                std.Io.Dir.cwd().deleteFile(io, saved_path) catch {};
+                allocator.free(saved_path);
+            }
+
+            var out_file = try std.Io.Dir.cwd().createFile(io, saved_path, .{ .truncate = true });
+            var file_closed = false;
+            errdefer if (!file_closed) out_file.close(io);
+
+            var written_bytes: usize = 0;
+            while (true) {
+                if (std.mem.indexOf(u8, buf.items, delim)) |dpos| {
+                    var data_end = dpos;
+                    if (data_end >= 2 and buf.items[data_end - 2] == '\r' and buf.items[data_end - 1] == '\n') {
+                        data_end -= 2;
+                    } else if (data_end >= 1 and buf.items[data_end - 1] == '\n') {
+                        data_end -= 1;
+                    }
+                    written_bytes += data_end;
+                    if (written_bytes > opts.max_file_bytes) return error.FileTooLarge;
+                    if (data_end > 0) try out_file.writeStreamingAll(io, buf.items[0..data_end]);
+
+                    const after_delim = dpos + delim.len;
+                    std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - after_delim], buf.items[after_delim..]);
+                    buf.items.len -= after_delim;
+                    break;
+                }
+                if (buf.items.len > keep_tail) {
+                    const flush_len = buf.items.len - keep_tail;
+                    written_bytes += flush_len;
+                    if (written_bytes > opts.max_file_bytes) return error.FileTooLarge;
+                    try out_file.writeStreamingAll(io, buf.items[0..flush_len]);
+                    std.mem.copyForwards(u8, buf.items[0..keep_tail], buf.items[flush_len..]);
+                    buf.items.len = keep_tail;
+                }
+                if (eof) return error.MalformedMultipart;
+                try fillBuf(reader, allocator, &buf, &total_read, opts.max_total_bytes, &eof);
+            }
+            out_file.close(io);
+            file_closed = true;
+
+            try files_list.append(allocator, .{
+                .name = part_name orelse try allocator.dupe(u8, "file"),
+                .filename = raw_fname,
+                .saved_path = saved_path,
+                .content_type = part_ct,
+                .size = written_bytes,
+            });
+            part_name = null;
+            part_filename = null;
+            part_ct = &.{};
+        } else {
+            allocator.free(part_ct);
+            part_ct = &.{};
+            var field_val: std.ArrayList(u8) = .empty;
+            errdefer field_val.deinit(allocator);
+
+            while (true) {
+                if (std.mem.indexOf(u8, buf.items, delim)) |dpos| {
+                    var data_end = dpos;
+                    if (data_end >= 2 and buf.items[data_end - 2] == '\r' and buf.items[data_end - 1] == '\n') {
+                        data_end -= 2;
+                    } else if (data_end >= 1 and buf.items[data_end - 1] == '\n') {
+                        data_end -= 1;
+                    }
+                    if (field_val.items.len + data_end > opts.max_field_bytes) return error.BodyTooLarge;
+                    if (data_end > 0) try field_val.appendSlice(allocator, buf.items[0..data_end]);
+
+                    const after_delim = dpos + delim.len;
+                    std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - after_delim], buf.items[after_delim..]);
+                    buf.items.len -= after_delim;
+                    break;
+                }
+                if (buf.items.len > keep_tail) {
+                    const flush_len = buf.items.len - keep_tail;
+                    if (field_val.items.len + flush_len > opts.max_field_bytes) return error.BodyTooLarge;
+                    try field_val.appendSlice(allocator, buf.items[0..flush_len]);
+                    std.mem.copyForwards(u8, buf.items[0..keep_tail], buf.items[flush_len..]);
+                    buf.items.len = keep_tail;
+                }
+                if (eof) return error.MalformedMultipart;
+                try fillBuf(reader, allocator, &buf, &total_read, opts.max_total_bytes, &eof);
+            }
+
+            if (part_name) |pname| {
+                try fields_list.append(allocator, .{
+                    .name = pname,
+                    .value = try field_val.toOwnedSlice(allocator),
+                });
+                part_name = null;
+            } else {
+                field_val.deinit(allocator);
+            }
+        }
+    }
+
+    return .{
+        .fields = try fields_list.toOwnedSlice(allocator),
+        .files = try files_list.toOwnedSlice(allocator),
+    };
+}

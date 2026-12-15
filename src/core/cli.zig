@@ -86,7 +86,7 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
             _ = try migrate.runSeeders(io, allocator, pool, cfg.seeders, null);
         }
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
-        try runMakeMigrationArgs(io, allocator, &args);
+        try runMakeMigrationArgsWithConfig(io, allocator, &args, cfg);
     } else if (std.mem.eql(u8, cmd, "worker")) {
         if (cfg.workers.len > 0 and cfg.worker_handler != null) return error.WorkerConfigurationConflict;
         if (cfg.workers.len == 0 and cfg.worker_handler == null and cfg.schedules.len == 0) {
@@ -170,6 +170,78 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         try scaffoldAppWithTemplate(io, allocator, name, template);
     } else {
         std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | seed [name] | db:reset [--seed] | make:migration <name> [--create <table> | --table <table>] [--dir <path>] | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
+    }
+}
+
+/// Parses CLI flags for `make:migration` and supports `--diff` when `cfg.db` and `cfg.models` are set.
+pub fn runMakeMigrationArgsWithConfig(io: std.Io, allocator: std.mem.Allocator, args: anytype, cfg: config.Config) !void {
+    var name: ?[]const u8 = null;
+    var opts = MakeMigrationOptions{};
+    var use_diff = false;
+
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--diff")) {
+            use_diff = true;
+        } else if (std.mem.eql(u8, arg, "--create")) {
+            opts.create_table = args.next();
+        } else if (std.mem.eql(u8, arg, "--table")) {
+            opts.alter_table = args.next();
+        } else if (std.mem.eql(u8, arg, "--dir")) {
+            if (args.next()) |d| opts.dir = d;
+        } else if (std.mem.startsWith(u8, arg, "--create=")) {
+            opts.create_table = arg["--create=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--table=")) {
+            opts.alter_table = arg["--table=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--dir=")) {
+            opts.dir = arg["--dir=".len..];
+        } else if (name == null) {
+            name = arg;
+        }
+    }
+
+    const mig_name = name orelse {
+        std.debug.print("Usage: korent make:migration <name> [--diff | --create <table> | --table <table>] [--dir <path>]\n", .{});
+        return;
+    };
+
+    if (use_diff) {
+        const db_cfg = cfg.db orelse return error.DatabaseNotConfigured;
+        if (cfg.models.len == 0) return error.NoModelsConfigured;
+        var pool = try db_pool.connect(io, allocator, db_cfg);
+        defer pool.deinit();
+
+        const diff = try @import("../db/schema.zig").diffModels(allocator, pool, cfg.models);
+        defer diff.deinit(allocator);
+        if (diff.isEmpty()) {
+            std.debug.print("No schema differences detected.\n", .{});
+            return;
+        }
+
+        const dt = date.now(io);
+        const version: i64 = @as(i64, dt.year) * 10_000_000_000 +
+            @as(i64, dt.month) * 100_000_000 +
+            @as(i64, dt.day) * 1_000_000 +
+            @as(i64, dt.hour) * 10_000 +
+            @as(i64, dt.minute) * 100 +
+            @as(i64, dt.second);
+
+        const source = try @import("../db/schema.zig").renderDiffMigration(allocator, version, mig_name, diff);
+        defer allocator.free(source);
+        const filename = try std.fmt.allocPrint(allocator, "{d}_{s}.zig", .{ version, mig_name });
+        defer allocator.free(filename);
+        try writeFileRel(io, allocator, &.{opts.dir}, filename, source);
+        const full_path = try std.fs.path.join(allocator, &.{ opts.dir, filename });
+        defer allocator.free(full_path);
+        std.debug.print("Created diff migration: {s}\n", .{full_path});
+        return;
+    }
+
+    const created_path = try makeMigration(io, allocator, mig_name, opts);
+    defer allocator.free(created_path);
+    if (!builtin.is_test) {
+        const basename = std.fs.path.basename(created_path);
+        std.debug.print("Created migration: {s}\n", .{created_path});
+        std.debug.print("Register it in {s}/mod.zig:\n    @import(\"{s}\").migration,\n", .{ opts.dir, basename });
     }
 }
 

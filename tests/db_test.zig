@@ -1164,3 +1164,178 @@ test "built-in SQLite driver supports autoMigration, Model CRUD, Query paginatio
     try korent.migrate.reset(db, allocator, migs);
     try std.testing.expectEqual(@as(i64, 0), try korent.Model(Account).count(db));
 }
+
+test "schema.diffModels detects missing tables, added columns, and removed columns against live SQLite" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const UserV1 = struct {
+        pub const table_name = "users";
+        id: m.UuidField(.{ .primary_key = true }),
+        username: m.CharField(.{ .max_len = 50 }),
+        legacy_col: m.TextField(.{}),
+    };
+    const UserV2 = struct {
+        pub const table_name = "users";
+        id: m.UuidField(.{ .primary_key = true }),
+        username: m.CharField(.{ .max_len = 50 }),
+        bio: ?m.TextField(.{}) = null,
+    };
+    const Article = struct {
+        pub const table_name = "articles";
+        id: m.UuidField(.{ .primary_key = true }),
+        title: m.CharField(.{ .max_len = 200 }),
+    };
+
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+
+    // Sync initial V1 schema
+    var s = korent.Schema{ .db = db, .allocator = allocator };
+    try s.sync(UserV1);
+
+    // Diff V2 + new Article model against live DB
+    const desired = korent.Models(.{ UserV2, Article });
+    const diff = try korent.models.diffModels(allocator, db, desired);
+    defer diff.deinit(allocator);
+
+    try std.testing.expect(!diff.isEmpty());
+    try std.testing.expectEqual(@as(usize, 1), diff.create_tables.len);
+    try std.testing.expectEqualStrings("articles", diff.create_tables[0].table_name);
+    try std.testing.expectEqual(@as(usize, 1), diff.add_columns.len);
+    try std.testing.expectEqualStrings("users", diff.add_columns[0].table_name);
+    try std.testing.expectEqualStrings("bio", diff.add_columns[0].column.name);
+    try std.testing.expectEqual(@as(usize, 1), diff.drop_columns.len);
+    try std.testing.expectEqualStrings("legacy_col", diff.drop_columns[0].column_name);
+
+    const mig_src = try korent.models.renderDiffMigration(allocator, 20261215180000, "evolve_users_and_articles", diff);
+    defer allocator.free(mig_src);
+    try std.testing.expect(std.mem.indexOf(u8, mig_src, "CREATE TABLE IF NOT EXISTS articles") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mig_src, "ALTER TABLE users ADD COLUMN bio TEXT;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mig_src, "DROP COLUMN legacy_col") != null);
+}
+
+test "MySQL driver parses mysql:// URLs, escapes parameters safely, and talks MySQL v10 over loopback" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // 1. URL parsing
+    const cfg = korent.Database(.{ .url = "mysql://appuser:secret@127.0.0.1:3307/mydb" });
+    try std.testing.expectEqual(korent.Dialect.mysql, cfg.dialect);
+    try std.testing.expectEqual(@as(u16, 3307), cfg.port);
+    try std.testing.expectEqualStrings("appuser", cfg.username);
+    try std.testing.expectEqualStrings("secret", cfg.password);
+    try std.testing.expectEqualStrings("mydb", cfg.database);
+
+    // 2. Parameter escaping (prevents SQL injection)
+    const formatted = try korent.mysql.formatMysqlQuery(
+        allocator,
+        "SELECT * FROM users WHERE name = ? AND active = ? AND note = ? AND score = ?",
+        &.{
+            .{ .text = "O'Reilly\\admin" },
+            .{ .bool = true },
+            .null,
+            .{ .int = 42 },
+        },
+    );
+    defer allocator.free(formatted);
+    try std.testing.expectEqualStrings(
+        "SELECT * FROM users WHERE name = 'O\\'Reilly\\\\admin' AND active = 1 AND note = NULL AND score = 42",
+        formatted,
+    );
+
+    // 3. Loopback MySQL v10 handshake + COM_QUERY (SELECT + INSERT OK)
+    const MockMysql = struct {
+        server: std.Io.net.Server,
+        io: std.Io,
+
+        fn writePkt(writer: *std.Io.Writer, payload: []const u8, seq: u8) void {
+            const len: u32 = @intCast(payload.len);
+            const hdr = [4]u8{ @truncate(len), @truncate(len >> 8), @truncate(len >> 16), seq };
+            writer.writeAll(&hdr) catch return;
+            writer.writeAll(payload) catch return;
+            writer.flush() catch return;
+        }
+
+        fn readPkt(reader: *std.Io.Reader, buf: []u8) ?[]const u8 {
+            var hdr: [4]u8 = undefined;
+            reader.readSliceAll(&hdr) catch return null;
+            const len: usize = @as(usize, hdr[0]) | (@as(usize, hdr[1]) << 8) | (@as(usize, hdr[2]) << 16);
+            if (len > buf.len) return null;
+            reader.readSliceAll(buf[0..len]) catch return null;
+            return buf[0..len];
+        }
+
+        fn serve(self: *@This()) void {
+            var stream = self.server.accept(self.io) catch return;
+            defer stream.close(self.io);
+
+            var r_buf: [4096]u8 = undefined;
+            var w_buf: [4096]u8 = undefined;
+            var sr = stream.reader(self.io, &r_buf);
+            var sw = stream.writer(self.io, &w_buf);
+            const reader = &sr.interface;
+            const writer = &sw.interface;
+
+            // Send Handshake v10
+            var hs: [64]u8 = @splat(0);
+            hs[0] = 10; // protocol version
+            @memcpy(hs[1..6], "8.0.0");
+            hs[6] = 0; // NUL
+            @memcpy(hs[11..19], "12345678"); // scramble part 1
+            @memcpy(hs[38..50], "abcdefghijkl"); // scramble part 2
+            writePkt(writer, hs[0..51], 0);
+
+            var pkt_buf: [1024]u8 = undefined;
+            _ = readPkt(reader, &pkt_buf) orelse return; // HandshakeResponse41
+            writePkt(writer, &.{ 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 }, 2); // Auth OK
+
+            // Query 1: INSERT -> OK packet with affected_rows = 1
+            _ = readPkt(reader, &pkt_buf) orelse return;
+            writePkt(writer, &.{ 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00 }, 1);
+
+            // Query 2: SELECT -> 2 columns (LONG + VAR_STRING), 1 row ("7", "ada"), EOF
+            _ = readPkt(reader, &pkt_buf) orelse return;
+            writePkt(writer, &.{0x02}, 1); // 2 columns
+            // Minimal column defs: 6 empty len-enc strings + 0x0c + charset(2) + len(4) + type(1)
+            const col1 = [_]u8{ 0, 0, 0, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0, 0, 0x03 }; // LONG
+            const col2 = [_]u8{ 0, 0, 0, 0, 0, 0, 0x0c, 0, 0, 0, 0, 0, 0, 0xfd }; // VAR_STRING
+            writePkt(writer, &col1, 2);
+            writePkt(writer, &col2, 3);
+            writePkt(writer, &.{ 0xfe, 0x00, 0x00, 0x02, 0x00 }, 4); // EOF after cols
+            writePkt(writer, &.{ 1, '7', 3, 'a', 'd', 'a' }, 5); // Row: 7, "ada"
+            writePkt(writer, &.{ 0xfe, 0x00, 0x00, 0x02, 0x00 }, 6); // EOF after rows
+
+            _ = readPkt(reader, &pkt_buf); // COM_QUIT
+        }
+    };
+
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var mock = MockMysql{
+        .server = try addr.listen(io, .{}),
+        .io = io,
+    };
+    defer mock.server.deinit(io);
+    const port = mock.server.socket.address.getPort();
+    var thread = try std.Thread.spawn(.{}, MockMysql.serve, .{&mock});
+    defer thread.join();
+
+    const db = try korent.db.connect(io, allocator, korent.Mysql(.{
+        .host = "127.0.0.1",
+        .port = port,
+        .username = "root",
+        .password = "pass",
+        .database = "testdb",
+    }));
+    defer db.deinit();
+    try std.testing.expectEqual(korent.Dialect.mysql, db.dialect);
+
+    const affected = try db.exec("INSERT INTO users (name) VALUES (?)", &.{.{ .text = "ada" }});
+    try std.testing.expectEqual(@as(usize, 1), affected);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const row = (try db.queryOne(arena_state.allocator(), "SELECT id, name FROM users WHERE id = ?", &.{.{ .int = 7 }})).?;
+    try std.testing.expectEqual(@as(i64, 7), try row.get(i64, 0, arena_state.allocator()));
+    try std.testing.expectEqualStrings("ada", try row.get([]const u8, 1, arena_state.allocator()));
+}

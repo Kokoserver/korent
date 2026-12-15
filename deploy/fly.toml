@@ -1,0 +1,38 @@
+# Fly.io deployment template for a Korent single-binary service.
+# Usage:
+#   cp deploy/fly.toml ./fly.toml
+#   fly launch --no-deploy
+#   fly secrets set JWT_SECRET="$(openssl rand -hex 32)" DATABASE_URL="postgres://..."
+#   fly deploy
+
+app = "my-korent-app"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  release_command = "/korent migrate"
+
+[env]
+  PORT = "8080"
+  BIND_ALL = "true"
+  DEBUG = "false"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "5s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

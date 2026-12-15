@@ -6,6 +6,8 @@ const router_mod = @import("router.zig");
 const Context = @import("context.zig").Context;
 const Migration = @import("../db/migrate.zig").Migration;
 const Seeder = @import("../db/migrate.zig").Seeder;
+const ModelSchema = @import("../db/schema.zig").ModelSchema;
+const Dialect = @import("../db/database.zig").Dialect;
 const template_mod = @import("../template/engine.zig");
 const lifecycle = @import("lifecycle.zig");
 
@@ -57,6 +59,7 @@ pub const AuthConfig = struct {
 pub const DatabaseConfig = struct {
     url: ?[]const u8 = null,
     sqlite_path: ?[]const u8 = null,
+    dialect: Dialect = .postgres,
     host: []const u8 = "127.0.0.1",
     port: u16 = 5432,
     username: []const u8 = "postgres",
@@ -350,6 +353,8 @@ pub const Config = struct {
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
     seeders: []const Seeder = &.{},
+    /// Optional registered models (`korent.Models(.{ User, Post })`) used by `make:migration --diff`.
+    models: []const ModelSchema = &.{},
     workers: []const WorkerConfig = &.{},
     schedules: []const ScheduledJob = &.{},
     worker_queue: []const u8 = "default",
@@ -468,11 +473,17 @@ pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
         if (u.len > 0) {
             if (std.mem.startsWith(u8, u, "sqlite://")) {
                 out.sqlite_path = u["sqlite://".len..];
+                out.dialect = .sqlite;
                 return out;
             }
             if (std.mem.startsWith(u8, u, "sqlite:")) {
                 out.sqlite_path = u["sqlite:".len..];
+                out.dialect = .sqlite;
                 return out;
+            }
+            if (std.mem.startsWith(u8, u, "mysql://")) {
+                out.dialect = .mysql;
+                out.port = 3306;
             }
             const parsed = parseConnectionUrl(u);
             if (parsed.host) |h| out.host = h;
@@ -487,7 +498,15 @@ pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
 
 /// Shorthand for configuring the built-in SQLite3 driver (`korent.Sqlite("./dev.db")` or `korent.Sqlite(":memory:")`).
 pub fn Sqlite(path: []const u8) DatabaseConfig {
-    return .{ .sqlite_path = path };
+    return .{ .sqlite_path = path, .dialect = .sqlite };
+}
+
+/// Shorthand for configuring the built-in MySQL/MariaDB driver (`korent.Mysql(.{ .url = "mysql://root:pass@127.0.0.1:3306/app" })`).
+pub fn Mysql(cfg: DatabaseConfig) DatabaseConfig {
+    var out = Database(cfg);
+    out.dialect = .mysql;
+    if (cfg.port == 5432 and cfg.url == null) out.port = 3306;
+    return out;
 }
 
 fn testWorkerHandler(_: std.mem.Allocator, _: []const u8, _: []const u8) anyerror!void {}

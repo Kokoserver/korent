@@ -952,3 +952,286 @@ pub const Schema = struct {
         _ = try self.db.exec(sql, &.{});
     }
 };
+
+// ============================================================================
+// Schema-Diff Introspection & Migration Generator (`make:migration --diff`)
+// ============================================================================
+
+/// Comptime column descriptor extracted from a Korent model struct field.
+pub const ColumnSpec = struct {
+    name: []const u8,
+    sql_type: []const u8,
+    nullable: bool,
+    primary_key: bool,
+    unique: bool,
+    default_sql: ?[]const u8,
+};
+
+/// Comptime model descriptor used by `diffModels` and `Config.models`.
+pub const ModelSchema = struct {
+    table_name: []const u8,
+    create_sql: []const u8,
+    columns: []const ColumnSpec,
+};
+
+/// Extracts a comptime `ModelSchema` descriptor from a model struct `T`.
+pub fn modelSchema(comptime T: type) ModelSchema {
+    return comptime blk: {
+        @setEvalBranchQuota(500_000);
+        const s = @typeInfo(T).@"struct";
+        var cols: [s.field_names.len]ColumnSpec = undefined;
+        for (s.field_names, s.field_types, 0..) |field_name, FieldT, i| {
+            const is_nullable = @typeInfo(FieldT) == .optional;
+            const BaseT = if (is_nullable) @typeInfo(FieldT).optional.child else FieldT;
+            cols[i] = .{
+                .name = field_name,
+                .sql_type = inferSqlType(BaseT),
+                .nullable = is_nullable,
+                .primary_key = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                    BaseT.is_primary
+                else
+                    std.mem.eql(u8, field_name, "id"),
+                .unique = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                    BaseT.is_unique
+                else
+                    false,
+                .default_sql = if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_db_field"))
+                    BaseT.default_sql
+                else
+                    null,
+            };
+        }
+        const final_cols = cols;
+        break :blk .{
+            .table_name = T.table_name,
+            .create_sql = createTableSql(T),
+            .columns = &final_cols,
+        };
+    };
+}
+
+/// Converts a comptime tuple of model types into a `[]const ModelSchema` slice for `Config.models`
+/// (enabling `zig build run -- make:migration <name> --diff`).
+///
+/// Example:
+/// ```zig
+/// .models = korent.Models(.{ User, Post }),
+/// ```
+pub fn Models(comptime model_types: anytype) []const ModelSchema {
+    const tuple = switch (@typeInfo(@TypeOf(model_types))) {
+        .@"struct" => |t| if (t.is_tuple) t else @compileError("Models() expects a tuple literal"),
+        else => @compileError("Models() expects a tuple literal"),
+    };
+    const Storage = struct {
+        const items: [tuple.field_names.len]ModelSchema = blk: {
+            @setEvalBranchQuota(500_000);
+            var out: [tuple.field_names.len]ModelSchema = undefined;
+            for (tuple.field_names, 0..) |fname, i| {
+                const M = @field(model_types, fname);
+                out[i] = modelSchema(M);
+            }
+            break :blk out;
+        };
+    };
+    return &Storage.items;
+}
+
+pub const AddedColumn = struct {
+    table_name: []const u8,
+    column: ColumnSpec,
+};
+
+pub const DroppedColumn = struct {
+    table_name: []const u8,
+    column_name: []u8,
+};
+
+/// Result of comparing registered `ModelSchema` definitions against the live database schema.
+pub const SchemaDiff = struct {
+    create_tables: []ModelSchema,
+    add_columns: []AddedColumn,
+    drop_columns: []DroppedColumn,
+
+    pub fn isEmpty(self: SchemaDiff) bool {
+        return self.create_tables.len == 0 and self.add_columns.len == 0 and self.drop_columns.len == 0;
+    }
+
+    pub fn deinit(self: SchemaDiff, allocator: std.mem.Allocator) void {
+        allocator.free(self.create_tables);
+        allocator.free(self.add_columns);
+        for (self.drop_columns) |dc| allocator.free(dc.column_name);
+        allocator.free(self.drop_columns);
+    }
+};
+
+/// Introspects the column names of `table_name` in `db`. Returns `null` if the table does not exist.
+pub fn inspectTableColumns(allocator: std.mem.Allocator, db: Database, table_name: []const u8) !?[][]u8 {
+    try Blueprint.validateIdentifier(table_name);
+    var query_arena = std.heap.ArenaAllocator.init(allocator);
+    defer query_arena.deinit();
+    const qalloc = query_arena.allocator();
+
+    const rows = switch (db.dialect) {
+        .postgres => try db.queryAll(
+            qalloc,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
+            &.{.{ .text = table_name }},
+        ),
+        .sqlite => blk: {
+            const sql = try std.fmt.allocPrint(qalloc, "PRAGMA table_info({s})", .{table_name});
+            break :blk try db.queryAll(qalloc, sql, &.{});
+        },
+        .mysql => try db.queryAll(
+            qalloc,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position",
+            &.{.{ .text = table_name }},
+        ),
+    };
+
+    if (rows.len == 0) return null;
+    const col_idx: usize = if (db.dialect == .sqlite) 1 else 0;
+
+    var cols = try allocator.alloc([]u8, rows.len);
+    var filled: usize = 0;
+    errdefer {
+        for (cols[0..filled]) |c| allocator.free(c);
+        allocator.free(cols);
+    }
+    for (rows, 0..) |row, i| {
+        const name = try row.get([]const u8, col_idx, qalloc);
+        cols[i] = try allocator.dupe(u8, name);
+        filled += 1;
+    }
+    return cols;
+}
+
+/// Compares `models` against the live tables/columns in `db` and returns a `SchemaDiff`.
+pub fn diffModels(allocator: std.mem.Allocator, db: Database, models: []const ModelSchema) !SchemaDiff {
+    var create_tables: std.ArrayList(ModelSchema) = .empty;
+    errdefer create_tables.deinit(allocator);
+    var add_columns: std.ArrayList(AddedColumn) = .empty;
+    errdefer add_columns.deinit(allocator);
+    var drop_columns: std.ArrayList(DroppedColumn) = .empty;
+    errdefer {
+        for (drop_columns.items) |dc| allocator.free(dc.column_name);
+        drop_columns.deinit(allocator);
+    }
+
+    for (models) |model| {
+        const existing_opt = try inspectTableColumns(allocator, db, model.table_name);
+        if (existing_opt == null) {
+            try create_tables.append(allocator, model);
+            continue;
+        }
+        const existing = existing_opt.?;
+        defer {
+            for (existing) |c| allocator.free(c);
+            allocator.free(existing);
+        }
+
+        // Columns present in model but missing in DB -> ADD COLUMN
+        for (model.columns) |col| {
+            var found = false;
+            for (existing) |db_col| {
+                if (std.ascii.eqlIgnoreCase(db_col, col.name)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                try add_columns.append(allocator, .{ .table_name = model.table_name, .column = col });
+            }
+        }
+
+        // Columns present in DB but absent from model -> candidate DROP COLUMN
+        for (existing) |db_col| {
+            var found = false;
+            for (model.columns) |col| {
+                if (std.ascii.eqlIgnoreCase(db_col, col.name)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                try drop_columns.append(allocator, .{
+                    .table_name = model.table_name,
+                    .column_name = try allocator.dupe(u8, db_col),
+                });
+            }
+        }
+    }
+
+    return .{
+        .create_tables = try create_tables.toOwnedSlice(allocator),
+        .add_columns = try add_columns.toOwnedSlice(allocator),
+        .drop_columns = try drop_columns.toOwnedSlice(allocator),
+    };
+}
+
+/// Renders a ready-to-run Zig `korent.Migration` file from a computed `SchemaDiff`.
+pub fn renderDiffMigration(
+    allocator: std.mem.Allocator,
+    version: i64,
+    name: []const u8,
+    diff: SchemaDiff,
+) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    try out.appendSlice(allocator, "const korent = @import(\"korent\");\n\n");
+    try out.appendSlice(allocator, "pub const migration: korent.Migration = .{\n");
+    const ver_line = try std.fmt.allocPrint(allocator, "    .version = {d},\n    .name = \"{s}\",\n    .up = up,\n    .down = down,\n}};\n\n", .{ version, name });
+    defer allocator.free(ver_line);
+    try out.appendSlice(allocator, ver_line);
+
+    try out.appendSlice(allocator, "fn up(s: *korent.Schema) !void {\n");
+    for (diff.create_tables) |tbl| {
+        const line = try std.fmt.allocPrint(allocator, "    _ = try s.db.exec(\n        \\\\{s}\n    , &.{{}});\n", .{tbl.create_sql});
+        defer allocator.free(line);
+        try out.appendSlice(allocator, line);
+    }
+    for (diff.add_columns) |ac| {
+        const null_sql = if (ac.column.nullable or ac.column.default_sql != null) "" else " NOT NULL";
+        const def_sql = if (ac.column.default_sql) |d| try std.fmt.allocPrint(allocator, " DEFAULT {s}", .{d}) else try allocator.dupe(u8, "");
+        defer allocator.free(def_sql);
+        const line = try std.fmt.allocPrint(
+            allocator,
+            "    _ = try s.db.exec(\"ALTER TABLE {s} ADD COLUMN {s} {s}{s}{s};\", &.{{}});\n",
+            .{ ac.table_name, ac.column.name, ac.column.sql_type, null_sql, def_sql },
+        );
+        defer allocator.free(line);
+        try out.appendSlice(allocator, line);
+    }
+    for (diff.drop_columns) |dc| {
+        const line = try std.fmt.allocPrint(
+            allocator,
+            "    // Column removed from model (uncomment to drop):\n    // _ = try s.db.exec(\"ALTER TABLE {s} DROP COLUMN {s};\", &.{{}});\n",
+            .{ dc.table_name, dc.column_name },
+        );
+        defer allocator.free(line);
+        try out.appendSlice(allocator, line);
+    }
+    try out.appendSlice(allocator, "}\n\nfn down(s: *korent.Schema) !void {\n");
+    var i = diff.add_columns.len;
+    while (i > 0) {
+        i -= 1;
+        const ac = diff.add_columns[i];
+        const line = try std.fmt.allocPrint(
+            allocator,
+            "    _ = try s.db.exec(\"ALTER TABLE {s} DROP COLUMN {s};\", &.{{}});\n",
+            .{ ac.table_name, ac.column.name },
+        );
+        defer allocator.free(line);
+        try out.appendSlice(allocator, line);
+    }
+    var t = diff.create_tables.len;
+    while (t > 0) {
+        t -= 1;
+        const line = try std.fmt.allocPrint(allocator, "    try s.dropIfExists(\"{s}\");\n", .{diff.create_tables[t].table_name});
+        defer allocator.free(line);
+        try out.appendSlice(allocator, line);
+    }
+    try out.appendSlice(allocator, "}\n");
+
+    return out.toOwnedSlice(allocator);
+}
