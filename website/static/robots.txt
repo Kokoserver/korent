@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kokoserver.github.io/korent/sitemap.xml
+# AI Agent Documentation Index: https://kokoserver.github.io/korent/llms.txt
+# Full Docs Bundle: https://kokoserver.github.io/korent/llms-full.txt
+# Agent Skill: https://kokoserver.github.io/korent/SKILL.md
