@@ -158,6 +158,27 @@ korent_http_requests_in_flight 4`
 						body: 'On `SIGINT` or `SIGTERM` (and `Ctrl+C` on Windows), Korent stops accepting new connections, finishes in-flight requests, runs your `before_shutdown` hooks in reverse order, and cleanly closes database and Redis pools.'
 					}
 				]
+			},
+			{
+				id: 'one-click-deploy',
+				heading: 'One-Command Deploy Generator (`korent deploy`)',
+				paragraphs: [
+					'Run `korent deploy <fly|railway|vps>` (or `zig build run -- deploy <fly|railway|vps>`) to automatically generate a Zig 0.17.0 multi-stage `Dockerfile` and ready-to-deploy platform files for Fly.io, Railway, or a self-hosted VPS with Postgres, Redis, background workers, and Caddy auto-HTTPS.'
+				],
+				code: [
+					{
+						lang: 'bash',
+						title: 'Generate deploy configs for Fly.io, Railway, or VPS',
+						code: `# Fly.io (Dockerfile + fly.toml with /korent migrate & /health checks)
+korent deploy fly --app my-api --region iad --bin my-api
+
+# Railway (Dockerfile + railway.toml)
+korent deploy railway --bin my-api
+
+# VPS (Dockerfile + docker-compose.prod.yml + Caddyfile auto-HTTPS)
+korent deploy vps --domain api.example.com --bin my-api`
+					}
+				]
 			}
 		]
 	}
