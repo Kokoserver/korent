@@ -412,13 +412,13 @@ test "cli.scaffoldApp rejects unsafe app names and supports full + simple templa
     const full_name = "korent_tmp_full_app";
     defer std.Io.Dir.cwd().deleteTree(io, full_name) catch {};
     try korent.cli.scaffoldAppWithTemplate(io, allocator, full_name, .full);
-    const full_model = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/models/user.zig", allocator, .limited(64 * 1024));
+    const full_model = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/apps/accounts/models.zig", allocator, .limited(64 * 1024));
     defer allocator.free(full_model);
     try std.testing.expect(std.mem.indexOf(u8, full_model, "pub const hidden") != null);
 
-    const full_routes = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/routes/mod.zig", allocator, .limited(64 * 1024));
+    const full_routes = try std.Io.Dir.cwd().readFileAlloc(io, full_name ++ "/src/urls.zig", allocator, .limited(64 * 1024));
     defer allocator.free(full_routes);
-    try std.testing.expect(std.mem.indexOf(u8, full_routes, "/api/v1/users") != null);
+    try std.testing.expect(std.mem.indexOf(u8, full_routes, "/api/v1/accounts") != null);
 
     // Verify both projects received unique 64-hex-char random JWT_SECRET values in .env
     var env1 = try korent.Env.loadWith(allocator, io, null, simple_name ++ "/.env");
@@ -1846,4 +1846,46 @@ test "Observables Route.emit and ctx.emitJson fire on 2xx responses and skip 4xx
     try std.testing.expectEqual(@as(usize, 1), Hooks.registered_count.load(.acquire));
     try std.testing.expectEqual(@as(usize, 1), Hooks.audit_count.load(.acquire));
     try std.testing.expectEqual(@as(usize, 1), Hooks.custom_count.load(.acquire));
+}
+
+test "cli.scaffoldApp generates Ravyn-style modular project layout (apps/, configs/, urls.zig)" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const app_name = "korent_modular_scaffold_test_tmp";
+    defer std.Io.Dir.cwd().deleteTree(io, app_name) catch {};
+
+    try korent.cli.scaffoldApp(io, alloc, app_name);
+
+    const expected_files = [_][]const u8{
+        "build.zig",
+        ".env",
+        "docker-compose.yml",
+        "src/main.zig",
+        "src/urls.zig",
+        "src/configs/settings.zig",
+        "src/middleware/mod.zig",
+        "src/migrations/mod.zig",
+        "src/apps/health/routes.zig",
+        "src/apps/accounts/mod.zig",
+        "src/apps/accounts/models.zig",
+        "src/apps/accounts/schemas.zig",
+        "src/apps/accounts/service.zig",
+        "src/apps/accounts/listeners.zig",
+        "src/apps/accounts/v1/handlers.zig",
+        "src/apps/accounts/v1/urls.zig",
+        "tests/api_test.zig",
+    };
+
+    for (expected_files) |rel| {
+        const full = try std.fs.path.join(alloc, &.{ app_name, rel });
+        defer alloc.free(full);
+        const content = try std.Io.Dir.cwd().readFileAlloc(io, full, alloc, .limited(32 * 1024));
+        defer alloc.free(content);
+        try std.testing.expect(content.len > 0);
+    }
+
+    const v1_urls = try std.Io.Dir.cwd().readFileAlloc(io, app_name ++ "/src/apps/accounts/v1/urls.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(v1_urls);
+    try std.testing.expect(std.mem.indexOf(u8, v1_urls, ".emit(\"account.registered\")") != null);
 }

@@ -1,0 +1,7 @@
+/// Accounts domain module (models, schemas, services, listeners, and versioned routes).
+pub const models = @import("models.zig");
+pub const User = models.User;
+pub const schemas = @import("schemas.zig");
+pub const service = @import("service.zig");
+pub const listeners = @import("listeners.zig").all;
+pub const v1_routes = @import("v1/urls.zig").routes;

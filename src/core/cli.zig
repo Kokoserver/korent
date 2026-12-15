@@ -438,16 +438,21 @@ pub fn scaffoldAppWithTemplate(
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.full_env_example);
             try writeFileRel(io, allocator, &.{app_name}, "docker-compose.yml", templates.full_docker_compose);
             try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.full_main_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "models" }, "user.zig", templates.full_user_model_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src" }, "urls.zig", templates.full_urls_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "configs" }, "settings.zig", templates.full_settings_zig);
             try writeFileRel(io, allocator, &.{ app_name, "src", "migrations" }, "mod.zig", templates.full_migrations_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "services" }, "auth_service.zig", templates.full_auth_service_zig);
             try writeFileRel(io, allocator, &.{ app_name, "src", "middleware" }, "mod.zig", templates.full_middleware_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "health.zig", templates.full_health_route_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "users.zig", templates.full_users_route_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "routes" }, "mod.zig", templates.full_routes_mod_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "health" }, "routes.zig", templates.full_health_routes_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "mod.zig", templates.full_accounts_mod_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "models.zig", templates.full_accounts_models_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "schemas.zig", templates.full_accounts_schemas_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "service.zig", templates.full_accounts_service_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "listeners.zig", templates.full_accounts_listeners_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts", "v1" }, "handlers.zig", templates.full_accounts_v1_handlers_zig);
+            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts", "v1" }, "urls.zig", templates.full_accounts_v1_urls_zig);
             try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", templates.full_test_zig);
             if (!builtin.is_test) {
-                std.debug.print("Scaffolded full scalable Korent app in ./{s}/\n", .{app_name});
+                std.debug.print("Scaffolded modular Korent app in ./{s}/\n", .{app_name});
             }
         },
     }

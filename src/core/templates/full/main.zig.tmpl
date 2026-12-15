@@ -1,8 +1,10 @@
 const std = @import("std");
 const korent = @import("korent");
-const routes = @import("routes/mod.zig");
+const Settings = @import("configs/settings.zig").Settings;
+const urls = @import("urls.zig");
 const migrations = @import("migrations/mod.zig");
 const middleware = @import("middleware/mod.zig");
+const accounts = @import("apps/accounts/mod.zig");
 
 pub const std_options: std.Options = .{
     .logFn = korent.jsonLogFn,
@@ -12,27 +14,26 @@ pub fn main(init: std.process.Init) !void {
     var env = try korent.Env.load(init, ".env");
     defer env.deinit();
 
+    const settings = Settings.fromEnv(&env);
+
     var app = korent.Korent(.{
-        .port = env.getInt(u16, "PORT", 8080),
+        .port = settings.port,
+        .debug = settings.debug,
         .cors = korent.Cors(.{}),
-        .docs = korent.Docs(.{ .title = "Korent API", .version = "0.1.0" }),
+        .docs = korent.Docs(.{ .title = settings.app_title, .version = "0.1.0" }),
         .auth = korent.Auth(.{
-            .jwt_secret = env.get("JWT_SECRET", ""),
-            .token_ttl_seconds = 3600,
+            .jwt_secret = settings.jwt_secret,
+            .token_ttl_seconds = settings.token_ttl_seconds,
         }),
-        .db = korent.Database(.{
-            .host = env.get("DB_HOST", "127.0.0.1"),
-            .port = env.getInt(u16, "DB_PORT", 5432),
-            .username = env.get("DB_USER", "postgres"),
-            .password = env.get("DB_PASS", "postgres"),
-            .database = env.get("DB_NAME", "app_db"),
-        }),
+        .db = settings.databaseConfig(),
         .storage = korent.LocalStorage(.{
-            .dir = env.get("UPLOAD_DIR", "./uploads"),
+            .dir = settings.upload_dir,
         }),
         .middleware = &.{middleware.requestAudit},
+        .models = korent.Models(.{accounts.User}),
         .migrations = migrations.all,
-        .routes = routes.all,
+        .listeners = accounts.listeners,
+        .routes = urls.all,
     });
     defer app.deinit();
     try app.run(init);
