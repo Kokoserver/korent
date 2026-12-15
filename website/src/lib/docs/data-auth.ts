@@ -354,6 +354,70 @@ zig build run -- db:reset       # Roll back and re-apply all migrations
 zig build run -- db:reset --seed`
 					}
 				]
+			},
+			{
+				id: 'raw-sql',
+				heading: 'Raw SQL (`db.exec`, `queryOne`, `queryAll` & `acquire`)',
+				paragraphs: [
+					'Whenever you need CTEs, window functions, `JOIN` aggregations, or custom SQL outside `Model(T)` / `Query(T)`, call `korent.Db` (`ctx.db.?.database`) directly. The same parameterized API (`exec`, `queryOne`, `queryAll`, `begin`/`commit`/`rollback`, `acquire`) works across PostgreSQL, SQLite3, and MySQL.',
+					'Bind parameters safely with `korent.DbValue.from(val)` and decode typed columns from `korent.DbRow` using `row.get(T, col_index, ctx.arena)` (including nullable `?T` and `korent.Uuid`). Use `db.acquire()` + `defer session.release()` to pin a single pooled connection for session-scoped statements such as PostgreSQL `pg_advisory_lock`.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Run parameterized raw SQL aggregations and updates across Postgres, SQLite, or MySQL',
+						code: `const AuthorStats = struct {
+    author_id: korent.Uuid,
+    post_count: i64,
+    total_views: i64,
+};
+
+fn topAuthors(ctx: *korent.Context) ![]AuthorStats {
+    const db = (ctx.db orelse return error.DatabaseNotConfigured).database;
+
+    const rows = try db.queryAll(
+        ctx.arena,
+        \\SELECT author_id, COUNT(*) AS post_count, COALESCE(SUM(views), 0) AS total_views
+        \\FROM posts
+        \\WHERE published = $1
+        \\GROUP BY author_id
+        \\ORDER BY total_views DESC
+        \\LIMIT $2
+        ,
+        &.{
+            korent.DbValue.from(true),
+            korent.DbValue.from(@as(i64, 10)),
+        },
+    );
+
+    var out = try ctx.arena.alloc(AuthorStats, rows.len);
+    for (rows, 0..) |row, i| {
+        out[i] = .{
+            .author_id = try row.get(korent.Uuid, 0, ctx.arena),
+            .post_count = try row.get(i64, 1, ctx.arena),
+            .total_views = try row.get(i64, 2, ctx.arena),
+        };
+    }
+    return out;
+}
+
+// Execute a raw statement and inspect affected rows:
+const updated = try db.exec(
+    "UPDATE posts SET views = views + $1 WHERE id = $2",
+    &.{ korent.DbValue.from(@as(i64, 1)), korent.DbValue.from(post_id) },
+);`
+					}
+				],
+				table: {
+					headers: ['Method', 'Signature', 'Purpose'],
+					rows: [
+						['`db.exec`', '(sql, params) !usize', 'Runs `INSERT`/`UPDATE`/`DELETE`/DDL and returns affected row count.'],
+						['`db.queryOne`', '(allocator, sql, params) !?DbRow', 'Returns the first matching row or `null`.'],
+						['`db.queryAll`', '(allocator, sql, params) ![]DbRow', 'Returns all matching rows allocated in `allocator`.'],
+						['`row.get`', '(T, col_idx, allocator) !T', 'Decodes column `col_idx` into `T` (`i64`, `bool`, `[]const u8`, `Uuid`, `?T`, etc.).'],
+						['`db.acquire`', '() !Acquired', 'Pins a dedicated pooled connection (call `defer session.release()`).']
+					]
+				}
 			}
 		]
 	},

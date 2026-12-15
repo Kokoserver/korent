@@ -1,0 +1,57 @@
+# Middleware, Security & Compression (`src/core/middleware.zig`)
+
+## Built-in Request Pipeline
+
+Every request passes through:
+1. Request ID (`X-Request-ID`) & baseline OWASP headers.
+2. CORS preflight & header reflection (`Config.cors = korent.Cors(.{ ... })`).
+3. Origin/Referer CSRF enforcement (`Config.csrf = korent.Csrf(.{ ... })`).
+4. Fixed-window rate limiting (`Config.rate_limit = korent.RateLimit(.{ ... })`, using Redis when configured or `MemoryRateLimiter` fallback).
+5. User global middleware (`Config.middleware`), returning `true` to continue or `false` to short-circuit.
+6. Route handler (plus any `korent.Guard(mw, ...)` group middleware).
+7. Optional gzip response compression (`Config.compression = korent.Compression(.{ ... })`).
+
+## Security Headers & CSRF
+
+```zig
+.cors = korent.Cors(.{
+    .allow_origins = &.{"https://app.example.com"},
+    .allow_credentials = true,
+}),
+.csrf = korent.Csrf(.{
+    .allow_same_host = true,
+    .exempt_prefixes = &.{"/api/v1/webhooks/"},
+}),
+.middleware = &.{
+    korent.securityHeaders(.{
+        .content_security_policy = "default-src 'self'",
+    }),
+},
+```
+
+## Gzip Response Compression
+
+```zig
+.compression = korent.Compression(.{
+    .min_bytes = 1024,
+    .level = .fastest, // .fastest | .default | .best
+}),
+```
+
+Automatically parses `Accept-Encoding` quality values, compresses eligible text/JSON/HTML/SVG responses, sets `Vary: Accept-Encoding`, and skips compression if the compressed output is not smaller.
+
+## Writing Custom Middleware
+
+```zig
+fn requireApiKey(ctx: *korent.Context) anyerror!bool {
+    const key = ctx.header("x-api-key") orelse {
+        try ctx.unauthorized("Missing API key");
+        return false;
+    };
+    if (!std.mem.eql(u8, key, "secret")) {
+        try ctx.forbidden("Invalid API key");
+        return false;
+    }
+    return true;
+}
+```
