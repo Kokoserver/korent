@@ -3,10 +3,39 @@
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import { formatInline, stripInlineMarkdown } from '$lib/format';
+	import { siteUrl } from '$lib/llms';
 	import type { CalloutKind } from '$lib/docs/types';
 
 	let { data } = $props();
 	let activeSectionId = $state('');
+	let copiedMd = $state(false);
+
+	const markdownHref = $derived(`${resolve('/docs/[slug]', { slug: data.doc.slug })}.md`);
+	const jsonLd = $derived(
+		JSON.stringify({
+			'@context': 'https://schema.org',
+			'@type': 'TechArticle',
+			headline: data.doc.title,
+			description: stripInlineMarkdown(data.doc.description),
+			url: `${siteUrl}/docs/${data.doc.slug}`,
+			inLanguage: 'en',
+			isPartOf: {
+				'@type': 'WebSite',
+				name: 'Korent Documentation',
+				url: siteUrl
+			}
+		})
+	);
+
+	async function copyMarkdown() {
+		try {
+			await navigator.clipboard.writeText(data.markdown);
+			copiedMd = true;
+			setTimeout(() => (copiedMd = false), 1800);
+		} catch {
+			// Clipboard unavailable in restricted contexts.
+		}
+	}
 
 	const calloutDefaults: Record<CalloutKind, string> = {
 		info: 'Info',
@@ -44,12 +73,25 @@
 
 <svelte:head>
 	<title>{data.doc.title} | Korent Docs</title>
-	<meta name="description" content={data.doc.description} />
+	<meta name="description" content={stripInlineMarkdown(data.doc.description)} />
+	<link rel="alternate" type="text/markdown" href={`${siteUrl}/docs/${data.doc.slug}.md`} title={`${data.doc.title} (Markdown)`} />
+	{@html `<script type="application/ld+json">${jsonLd}</script>`}
 </svelte:head>
 
 <div class="doc-grid">
-	<article class="prose">
-		<div class="doc-eyebrow">{data.doc.group}</div>
+	<main class="prose">
+		<div class="doc-topbar">
+			<div class="doc-eyebrow">{data.doc.group}</div>
+			<div class="agent-actions" aria-label="AI agent actions">
+				<button type="button" class="agent-btn" onclick={copyMarkdown}>
+					<Icon name={copiedMd ? 'copied' : 'copy'} size={13} />
+					<span>{copiedMd ? 'Copied Markdown' : 'Copy Markdown'}</span>
+				</button>
+				<a class="agent-btn" href={markdownHref} target="_blank" rel="noreferrer">
+					<span>View .md</span>
+				</a>
+			</div>
+		</div>
 		<h1>{data.doc.title}</h1>
 		<p class="doc-desc">{@html formatInline(data.doc.description)}</p>
 
@@ -188,7 +230,7 @@
 				</a>
 			{/if}
 		</footer>
-	</article>
+	</main>
 
 	<aside class="toc" aria-label="Table of contents">
 		<div class="toc-title">On this page</div>
@@ -212,12 +254,48 @@
 		justify-content: space-between;
 	}
 
+	.doc-topbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+		margin-bottom: 0.4rem;
+		max-width: 680px;
+	}
+
 	.doc-eyebrow {
 		font-size: 0.76rem;
 		font-weight: 600;
 		color: var(--accent);
-		margin-bottom: 0.4rem;
 		letter-spacing: 0.02em;
+	}
+
+	.agent-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+
+	.agent-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		padding: 0.22rem 0.55rem;
+		border-radius: 5px;
+		border: 1px solid var(--border);
+		background: var(--bg-subtle);
+		color: var(--text-muted);
+		font-size: 0.74rem;
+		font-weight: 500;
+		line-height: 1.3;
+		transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+	}
+
+	.agent-btn:hover {
+		border-color: var(--border-strong);
+		color: var(--text);
+		background: var(--bg-muted);
 	}
 
 	h1 {

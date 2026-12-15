@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { docs, getDocBySlug } from '$lib/docs';
+import { renderDocMarkdown } from '$lib/llms';
 import type { EntryGenerator, PageLoad } from './$types';
 
 export const entries: EntryGenerator = () => {
@@ -13,6 +14,7 @@ export const load: PageLoad = ({ params }) => {
 	const idx = docs.findIndex((d) => d.slug === params.slug);
 	return {
 		doc,
+		markdown: renderDocMarkdown(doc),
 		prev: idx > 0 ? docs[idx - 1] : null,
 		next: idx < docs.length - 1 ? docs[idx + 1] : null
 	};
