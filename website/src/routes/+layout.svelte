@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { docs } from '$lib/docs';
+	import { stripInlineMarkdown } from '$lib/format';
 	import Icon from '$lib/components/Icon.svelte';
 
 	const korentVersion = __KORENT_VERSION__;
@@ -159,8 +160,8 @@
 				{:else}
 					{#each results as r}
 						<button class="result-item" onclick={() => jumpTo(r.slug, r.hash)}>
-							<span class="result-title">{r.title}</span>
-							<span class="result-sub">{r.sub}</span>
+							<span class="result-title">{stripInlineMarkdown(r.title)}</span>
+							<span class="result-sub">{stripInlineMarkdown(r.sub)}</span>
 						</button>
 					{/each}
 				{/if}
