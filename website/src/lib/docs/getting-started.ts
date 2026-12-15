@@ -12,15 +12,26 @@ export const gettingStartedDocs: DocPage[] = [
 				id: 'requirements',
 				heading: 'Installation',
 				paragraphs: [
-					'Korent targets **Zig 0.17.0**. You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
+					'Korent targets **Zig 0.17.x** on `main` (with **Zig 0.16.0** preserved on the `zig-0.16.0` branch / `v0.10.0`). You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
 				],
+				table: {
+					headers: ['Zig', 'Korent', 'Branch', 'Status'],
+					rows: [
+						['`0.17.x`', '—', '`main`', 'Development'],
+						['`0.17.x`', '`v0.11.0`', '—', '**Latest**'],
+						['`0.16.0`', '`v0.10.0`', '`zig-0.16.0`', 'Legacy']
+					]
+				},
 				code: [
 					{
 						lang: 'bash',
 						title: 'Create a project and add Korent',
 						code: `mkdir my-api && cd my-api
 zig init
-zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"`
+# Zig 0.17.x (latest)
+zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"
+# Zig 0.16.0
+# zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"`
 					},
 					{
 						lang: 'zig',
