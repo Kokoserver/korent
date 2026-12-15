@@ -893,6 +893,26 @@ var app = korent.Korent(.{
 						body: '`korent.RateLimit` uses Redis for distributed fixed-window counters when `Config.redis` is configured, and automatically falls back to `korent.MemoryRateLimiter` (`max_memory_keys = 8192`) on single-node deployments. Low-level helpers `korent.csrfProtect(origins)`, `korent.middleware.resolveClientIp`, `isSafeRequestId`, and `originMatchesHost` are also exported for custom middleware.'
 					}
 				]
+			},
+			{
+				id: 'compression',
+				heading: 'Automatic Gzip Response Compression',
+				paragraphs: [
+					'Enable opt-in gzip compression with `Config.compression = korent.Compression(.{ ... })`. Korent compresses eligible text, JSON, HTML, CSS, JS, XML, and SVG responses above `min_bytes` when the client sends `Accept-Encoding: gzip`, adds `Vary: Accept-Encoding`, skips already-compressed binary assets (PNG, JPEG, WOFF2, PDF), and never inflates incompressible payloads.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Enable gzip response compression',
+						code: `var app = korent.Korent(.{
+    .compression = korent.Compression(.{
+        .min_bytes = 1024,
+        .level = .fastest, // .fastest | .default | .best
+    }),
+    .routes = routes,
+});`
+					}
+				]
 			}
 		]
 	}

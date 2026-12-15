@@ -312,6 +312,48 @@ try korent.transaction(ctx.db.?.database, TxPayload{
 }.run);`
 					}
 				]
+			},
+			{
+				id: 'sqlite-and-seeding',
+				heading: 'Built-in SQLite3 Driver, Seeders & `db:reset`',
+				paragraphs: [
+					'For zero-Docker local development, single-node apps, and fast integration tests, Korent ships with the official SQLite 3.55.0 amalgamation built right in. Point `Config.db` at `korent.Sqlite("./dev.db")` or a `sqlite://` URL (`sqlite://:memory:` for ephemeral test databases) and use the exact same `Model(T)`, `Query(T)`, `autoMigration`, and `transaction` APIs.',
+					'Register named database seeders with `Config.seeders = korent.Seeders(.{ ... })` and run them via `zig build run -- seed [name]` or reset + re-migrate + re-seed in one command with `zig build run -- db:reset --seed`.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'SQLite3 + declarative seeders',
+						code: `fn seedAdmin(io: std.Io, allocator: std.mem.Allocator, db: korent.Db) !void {
+    const hash = try korent.password.hash(allocator, io, "AdminPass123");
+    _ = try korent.Model(User).createWithAllocator(db, allocator, .{
+        .id = korent.Uuid.v4(io),
+        .username = "admin",
+        .email = "admin@example.com",
+        .password_hash = hash,
+    });
+}
+
+var app = korent.Korent(.{
+    // Zero-Docker local SQLite (or swap to postgres:// in production):
+    .db = korent.Sqlite("./dev.db"),
+    .migrations = korent.Migrations(.{
+        korent.autoMigration(1, "init_schema", .{ User, Post }),
+    }),
+    .seeders = korent.Seeders(.{
+        korent.Seed("admin", seedAdmin),
+    }),
+});`
+					},
+					{
+						lang: 'bash',
+						title: 'Seed and reset commands',
+						code: `zig build run -- seed           # Run all registered seeders
+zig build run -- seed admin     # Run a single named seeder
+zig build run -- db:reset       # Roll back and re-apply all migrations
+zig build run -- db:reset --seed`
+					}
+				]
 			}
 		]
 	},
@@ -483,6 +525,41 @@ fn googleCallback(ctx: *korent.Context, q: korent.QueryParams(CallbackQuery)) !v
     // Upsert user using token_res.access_token / token_res.id_token, then setAuthCookies(...)
     _ = token_res;
     ctx.redirectSeeOther("/dashboard");
+}`
+					}
+				]
+			},
+			{
+				id: 'server-sessions',
+				heading: 'Server-Side Sessions (`ctx.session()`) & CSRF Tokens',
+				paragraphs: [
+					'For classic server-rendered HTML apps that want opaque `HttpOnly` session cookies with instant server-side revocation, use `ctx.session()` (backed automatically by `MemoryCache` or `RedisCache`).',
+					'Every session automatically generates a cryptographically random `csrf_token` and injects it into Kora templates so `{! csrf_field() !}` and `{csrf_token()}` work out of the box.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Login, CSRF verification, and logout with ctx.session()',
+						code: `fn showForm(ctx: *korent.Context) !void {
+    var sess = try ctx.session();
+    try sess.save();
+    // Renders <input type="hidden" name="_csrf" value="..."> via {! csrf_field() !}
+    try ctx.render("settings.html", .{});
+}
+
+fn saveSettings(ctx: *korent.Context, form: korent.Form(SettingsForm)) !void {
+    var sess = try ctx.session();
+    if (!sess.verifyCsrf(form.data._csrf)) return ctx.forbidden("Invalid CSRF token");
+
+    try sess.set("theme", form.data.theme);
+    try sess.save();
+    ctx.redirectSeeOther("/settings");
+}
+
+fn logoutSession(ctx: *korent.Context) !void {
+    var sess = try ctx.session();
+    try sess.destroy(); // Deletes from cache + clears korent_sid cookie
+    ctx.redirectSeeOther("/login");
 }`
 					}
 				]
