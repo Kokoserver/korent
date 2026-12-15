@@ -1004,3 +1004,71 @@ test "Query.addFilter returns TooManyQueryFilters when more than 16 filters are 
     const overflow_q = q.whereEq(.id, @as(i64, 999));
     try std.testing.expectError(error.TooManyQueryFilters, overflow_q.all());
 }
+
+test "Seeders and migrate.runSeeders run all or filtered seeders and report missing names" {
+    const State = struct {
+        var order: [2]u8 = .{ 0, 0 };
+        var count: usize = 0;
+
+        fn seedUsers(_: std.Io, _: std.mem.Allocator, _: korent.Db) anyerror!void {
+            order[count] = 'U';
+            count += 1;
+        }
+        fn seedPosts(_: std.Io, _: std.mem.Allocator, _: korent.Db) anyerror!void {
+            order[count] = 'P';
+            count += 1;
+        }
+    };
+    const DummyDb = struct {
+        fn exec(_: *anyopaque, _: []const u8, _: []const korent.DbValue) anyerror!usize {
+            return 0;
+        }
+        fn queryOne(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror!?korent.DbRow {
+            return null;
+        }
+        fn queryAll(_: *anyopaque, allocator: std.mem.Allocator, _: []const u8, _: []const korent.DbValue) anyerror![]korent.DbRow {
+            return try allocator.alloc(korent.DbRow, 0);
+        }
+        fn begin(_: *anyopaque) anyerror!korent.Db {
+            unreachable;
+        }
+        fn noopErr(_: *anyopaque) anyerror!void {}
+        fn noopVoid(_: *anyopaque) void {}
+        const vt = korent.Db.VTable{
+            .exec = exec,
+            .queryOne = queryOne,
+            .queryAll = queryAll,
+            .begin = begin,
+            .commit = noopErr,
+            .rollback = noopErr,
+            .release = noopVoid,
+            .deinit = noopVoid,
+        };
+    };
+
+    var dummy: u8 = 0;
+    const db = korent.Db{ .ptr = &dummy, .vtable = &DummyDb.vt, .dialect = .postgres };
+    const seeders = korent.Seeders(.{
+        korent.Seed("users", State.seedUsers),
+        korent.Seed("posts", State.seedPosts),
+    });
+
+    State.count = 0;
+    const ran_all = try korent.migrate.runSeeders(std.testing.io, std.testing.allocator, db, seeders, null);
+    try std.testing.expectEqual(@as(usize, 2), ran_all);
+    try std.testing.expectEqualStrings("UP", &State.order);
+
+    State.count = 0;
+    const ran_one = try korent.migrate.runSeeders(std.testing.io, std.testing.allocator, db, seeders, "posts");
+    try std.testing.expectEqual(@as(usize, 1), ran_one);
+    try std.testing.expectEqual(@as(u8, 'P'), State.order[0]);
+
+    try std.testing.expectError(
+        error.SeederNotFound,
+        korent.migrate.runSeeders(std.testing.io, std.testing.allocator, db, seeders, "missing"),
+    );
+    try std.testing.expectError(
+        error.NoSeedersConfigured,
+        korent.migrate.runSeeders(std.testing.io, std.testing.allocator, db, &.{}, null),
+    );
+}

@@ -5,6 +5,7 @@ const std = @import("std");
 const router_mod = @import("router.zig");
 const Context = @import("context.zig").Context;
 const Migration = @import("../db/migrate.zig").Migration;
+const Seeder = @import("../db/migrate.zig").Seeder;
 const template_mod = @import("../template/engine.zig");
 const lifecycle = @import("lifecycle.zig");
 
@@ -347,6 +348,7 @@ pub const Config = struct {
     metrics_path: ?[]const u8 = null,
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
+    seeders: []const Seeder = &.{},
     workers: []const WorkerConfig = &.{},
     schedules: []const ScheduledJob = &.{},
     worker_queue: []const u8 = "default",

@@ -33,6 +33,7 @@ const ws = @import("../realtime/websocket.zig");
 const sse_mod = @import("../realtime/sse.zig");
 const livekit_mod = @import("../realtime/livekit.zig");
 const multipart_mod = @import("multipart.zig");
+const session_mod = @import("session.zig");
 const http_client = @import("http_client.zig");
 const smtp_client = @import("smtp.zig");
 const template_mod = @import("../template/engine.zig");
@@ -90,6 +91,69 @@ pub const Context = struct {
     templates: ?*const template_mod.Engine = null,
     /// Live application instance (set by the server; `null` inside bare `TestClient` unless provided).
     app: ?*lifecycle.AppState = null,
+    /// Per-request CSRF token (populated automatically by `ctx.session()` or `ctx.setCsrfToken(...)`).
+    csrf_token: ?[]const u8 = null,
+
+    /// Sets the CSRF token exposed to Kora templates via `{csrf_token}` and `{! csrf_field() !}`.
+    pub fn setCsrfToken(self: *Context, token: []const u8) void {
+        self.csrf_token = token;
+    }
+
+    /// Returns the active CSRF token for this request, if set.
+    pub fn csrfToken(self: *const Context) ?[]const u8 {
+        return self.csrf_token;
+    }
+
+    /// Loads (or initializes) a server-side session backed by `ctx.cache` (`MemoryCache` or `RedisCache`)
+    /// using default `SessionConfig` settings. Also populates `ctx.csrf_token` for Kora `{! csrf_field() !}`.
+    pub fn session(self: *Context) !session_mod.Session {
+        return self.sessionWith(.{});
+    }
+
+    /// Loads (or initializes) a server-side session backed by `ctx.cache` with custom `SessionConfig`.
+    pub fn sessionWith(self: *Context, cfg: session_mod.SessionConfig) !session_mod.Session {
+        const c = self.cache orelse return error.CacheNotConfigured;
+        const Helper = struct {
+            fn setCookieCb(
+                ptr: *anyopaque,
+                name: []const u8,
+                val: []const u8,
+                ttl: u64,
+                path: []const u8,
+                same_site: config.SameSite,
+                secure: bool,
+            ) void {
+                const ctx_self: *Context = @ptrCast(@alignCast(ptr));
+                ctx_self.setCookie(name, val, .{
+                    .max_age = @intCast(@min(ttl, std.math.maxInt(i64))),
+                    .path = path,
+                    .http_only = true,
+                    .secure = secure,
+                    .same_site = same_site,
+                }) catch {};
+            }
+            fn clearCookieCb(ptr: *anyopaque, name: []const u8, path: []const u8) void {
+                const ctx_self: *Context = @ptrCast(@alignCast(ptr));
+                ctx_self.clearCookieOpts(name, .{
+                    .path = path,
+                    .http_only = true,
+                    .secure = !ctx_self.debug,
+                }) catch {};
+            }
+        };
+        return session_mod.Session.load(
+            self.io,
+            self.arena,
+            c,
+            cfg,
+            self.cookie(cfg.cookie_name),
+            self.debug,
+            self,
+            &self.csrf_token,
+            Helper.setCookieCb,
+            Helper.clearCookieCb,
+        );
+    }
 
     /// Returns typed application state attached in a lifecycle hook via `app.setState(T, ptr)`.
     pub fn appState(self: *const Context, comptime T: type) ?*T {
@@ -654,6 +718,7 @@ pub const Context = struct {
             .{ .key = "flash", .value = .{ .object = flash_fields } },
             .{ .key = "errors", .value = .{ .object = error_fields } },
             .{ .key = "old", .value = .{ .object = old_fields } },
+            .{ .key = "csrf_token", .value = .{ .string = self.csrf_token orelse "" } },
         };
         const ctx_items = template_context.items();
         if (ctx_items.len == 0) {

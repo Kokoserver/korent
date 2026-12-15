@@ -819,6 +819,19 @@ const RenderState = struct {
                 const resolved = try buildRouteUrl(self.arena, pattern, fields);
                 return .{ .string = resolved };
             }
+            if (std.mem.eql(u8, name, "csrf_token")) {
+                const tok = if (self.lookupVar("csrf_token")) |v| (v.rawString() orelse "") else "";
+                return .{ .string = tok };
+            }
+            if (std.mem.eql(u8, name, "csrf_field")) {
+                const field_name = if (args.positional.len > 0)
+                    (args.positional[0].rawString() orelse "_csrf")
+                else
+                    "_csrf";
+                const tok = if (self.lookupVar("csrf_token")) |v| (v.rawString() orelse "") else "";
+                const html = try @import("../core/session.zig").renderCsrfFieldHtml(self.arena, field_name, tok);
+                return .{ .string = html };
+            }
             if (self.engine.helpers.get(name)) |helper_fn| {
                 return helper_fn(self.arena, args);
             }
