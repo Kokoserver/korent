@@ -52,10 +52,11 @@ pub const AuthConfig = struct {
     }
 };
 
-/// PostgreSQL connection pool settings for `pg.zig`.
-/// Pass either individual fields (`host`, `port`, `username`, `password`, `database`) or a `postgres://` / `postgresql://` `url`.
+/// Database connection settings for PostgreSQL (`pg.zig`) or built-in SQLite3.
+/// Pass either PostgreSQL fields, a `postgres://` / `sqlite://` `url`, or `korent.Sqlite("./dev.db")`.
 pub const DatabaseConfig = struct {
     url: ?[]const u8 = null,
+    sqlite_path: ?[]const u8 = null,
     host: []const u8 = "127.0.0.1",
     port: u16 = 5432,
     username: []const u8 = "postgres",
@@ -465,6 +466,14 @@ pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
     var out = cfg;
     if (cfg.url) |u| {
         if (u.len > 0) {
+            if (std.mem.startsWith(u8, u, "sqlite://")) {
+                out.sqlite_path = u["sqlite://".len..];
+                return out;
+            }
+            if (std.mem.startsWith(u8, u, "sqlite:")) {
+                out.sqlite_path = u["sqlite:".len..];
+                return out;
+            }
             const parsed = parseConnectionUrl(u);
             if (parsed.host) |h| out.host = h;
             if (parsed.port) |p| out.port = p;
@@ -474,6 +483,11 @@ pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
         }
     }
     return out;
+}
+
+/// Shorthand for configuring the built-in SQLite3 driver (`korent.Sqlite("./dev.db")` or `korent.Sqlite(":memory:")`).
+pub fn Sqlite(path: []const u8) DatabaseConfig {
+    return .{ .sqlite_path = path };
 }
 
 fn testWorkerHandler(_: std.mem.Allocator, _: []const u8, _: []const u8) anyerror!void {}

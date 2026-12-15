@@ -23,6 +23,7 @@ const std = @import("std");
 const pg = @import("pg");
 const DatabaseConfig = @import("../core/config.zig").DatabaseConfig;
 const db_iface = @import("database.zig");
+const sqlite_mod = @import("sqlite.zig");
 
 pub const Database = db_iface.Database;
 pub const Dialect = db_iface.Dialect;
@@ -44,8 +45,11 @@ const PgOid = struct {
     const uuid: u32 = 2950;
 };
 
-/// Connects a PostgreSQL pool and returns it as a `Database` interface handle.
+/// Connects a PostgreSQL pool or built-in SQLite3 database and returns a unified `Database` handle.
 pub fn connect(io: std.Io, allocator: std.mem.Allocator, cfg: DatabaseConfig) !Database {
+    if (cfg.sqlite_path) |path| {
+        return sqlite_mod.open(io, allocator, path);
+    }
     const pool = try connectPool(io, allocator, cfg);
     return fromPool(pool);
 }

@@ -14,14 +14,26 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const sqlite3_dep = b.dependency("sqlite3", .{});
+
     // 1. Expose Korent as a reusable Zig module
     const korent_mod = b.addModule("korent", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
         .imports = &.{
             .{ .name = "httpz", .module = httpz_dep.module("httpz") },
             .{ .name = "pg", .module = pg_dep.module("pg") },
+        },
+    });
+    korent_mod.addCSourceFile(.{
+        .file = sqlite3_dep.path("sqlite3.c"),
+        .flags = &.{
+            "-DSQLITE_THREADSAFE=1",
+            "-DSQLITE_ENABLE_FTS5",
+            "-DSQLITE_ENABLE_JSON1",
+            "-DSQLITE_OMIT_LOAD_EXTENSION",
         },
     });
 
