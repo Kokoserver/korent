@@ -36,7 +36,12 @@ my-app/
 
 ## Scaling Pattern
 
-1. **Add a new domain**: Create `src/apps/billing/` with `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, `v1/urls.zig`, and `mod.zig`.
+1. **Add a new domain in one command**:
+   ```bash
+   korent --app billing
+   # or: korent make:app billing --version v1
+   ```
+   This generates `src/apps/billing/` with `mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, and `v1/urls.zig`.
 2. **Compose in `src/urls.zig`**:
    ```zig
    pub const all = korent.Routes(.{

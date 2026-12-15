@@ -3,7 +3,7 @@
 const std = @import("std");
 const korent = @import("korent");
 
-pub const version = "0.12.0";
+pub const version = "0.13.0";
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
@@ -38,6 +38,8 @@ pub fn main(init: std.process.Init) !void {
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
         try korent.cli.runMakeMigrationArgs(io, allocator, &args);
+    } else if (std.mem.eql(u8, cmd, "make:app") or std.mem.eql(u8, cmd, "create:app") or std.mem.eql(u8, cmd, "--app")) {
+        try korent.cli.runMakeAppArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "deploy")) {
         try korent.cli.runDeployArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "dev")) {
@@ -68,6 +70,8 @@ fn printUsage() void {
         \\Usage:
         \\  korent new <app-name>                 Scaffold a full modular Korent project
         \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
+        \\  korent make:app <name> [--dir <src/apps>] [--version <v1>]
+        \\  korent --app <name>                   Generate a domain module inside src/apps/<name>/
         \\  korent make:migration <name> [--create <table> | --table <table>] [--dir <path>]
         \\                                        Generate a Laravel-style Blueprint migration file
         \\  korent deploy <fly|railway|vps> [--app <name>] [--region <iad>] [--domain <host>] [--bin <name>]

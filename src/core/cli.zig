@@ -87,6 +87,8 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         }
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
         try runMakeMigrationArgsWithConfig(io, allocator, &args, cfg);
+    } else if (std.mem.eql(u8, cmd, "make:app") or std.mem.eql(u8, cmd, "create:app") or std.mem.eql(u8, cmd, "--app")) {
+        try runMakeAppArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "deploy")) {
         try runDeployArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "worker")) {
@@ -790,5 +792,224 @@ pub fn scaffoldDeploy(
                 , .{ opts.domain, opts.dir });
             }
         },
+    }
+}
+
+/// Options controlling domain app generation via `korent make:app <name>` / `korent --app <name>`.
+pub const MakeAppOptions = struct {
+    /// Parent directory where `<name>/` will be created (default `"src/apps"`).
+    dir: []const u8 = "src/apps",
+    /// API version folder inside the generated app (default `"v1"`).
+    api_version: []const u8 = "v1",
+};
+
+/// Parses CLI flags for `korent make:app <name> [--dir <src/apps>] [--version <v1>]` (or `korent --app <name>`).
+pub fn runMakeAppArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    var app_name: ?[]const u8 = null;
+    var opts = MakeAppOptions{};
+
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--dir")) {
+            if (args.next()) |d| opts.dir = d;
+        } else if (std.mem.startsWith(u8, arg, "--dir=")) {
+            opts.dir = arg["--dir=".len..];
+        } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "--api-version")) {
+            if (args.next()) |v| opts.api_version = v;
+        } else if (std.mem.startsWith(u8, arg, "--version=")) {
+            opts.api_version = arg["--version=".len..];
+        } else if (app_name == null) {
+            app_name = arg;
+        }
+    }
+
+    const name = app_name orelse {
+        std.debug.print("Usage: korent make:app <name> [--dir <src/apps>] [--version <v1>]\n", .{});
+        std.debug.print("Alias: korent --app <name> [--dir <src/apps>] [--version <v1>]\n", .{});
+        return;
+    };
+
+    try scaffoldAppModule(io, allocator, name, opts);
+}
+
+fn toPascalCase(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var cap_next = true;
+    for (raw) |c| {
+        if (c == '_' or c == '-') {
+            cap_next = true;
+            continue;
+        }
+        try out.append(allocator, if (cap_next) std.ascii.toUpper(c) else std.ascii.toLower(c));
+        cap_next = false;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Generates a Ravyn-style domain module inside `<opts.dir>/<name>/` containing:
+/// `mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`,
+/// `<api_version>/handlers.zig`, and `<api_version>/urls.zig`.
+pub fn scaffoldAppModule(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    raw_name: []const u8,
+    opts: MakeAppOptions,
+) !void {
+    if (raw_name.len == 0 or raw_name.len > 63 or std.ascii.isDigit(raw_name[0])) {
+        return error.InvalidAppName;
+    }
+    var snake = try allocator.alloc(u8, raw_name.len);
+    defer allocator.free(snake);
+    for (raw_name, 0..) |c, i| {
+        if (std.ascii.isAlphanumeric(c)) {
+            snake[i] = std.ascii.toLower(c);
+        } else if (c == '_' or c == '-') {
+            snake[i] = '_';
+        } else {
+            return error.InvalidAppName;
+        }
+    }
+    if (opts.api_version.len == 0 or opts.api_version.len > 16) return error.InvalidAppName;
+    for (opts.api_version) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return error.InvalidAppName;
+    }
+
+    const pascal = try toPascalCase(allocator, snake);
+    defer allocator.free(pascal);
+    const ver = opts.api_version;
+
+    const mod_zig = try std.fmt.allocPrint(allocator,
+        \\/// {s} domain module (models, schemas, service, listeners, and versioned routes).
+        \\pub const models = @import("models.zig");
+        \\pub const {s} = models.{s};
+        \\pub const schemas = @import("schemas.zig");
+        \\pub const service = @import("service.zig");
+        \\pub const listeners = @import("listeners.zig").all;
+        \\pub const {s}_routes = @import("{s}/urls.zig").routes;
+        \\
+    , .{ pascal, pascal, pascal, ver, ver });
+    defer allocator.free(mod_zig);
+
+    const models_zig = try std.fmt.allocPrint(allocator,
+        \\const korent = @import("korent");
+        \\const m = korent.models;
+        \\
+        \\pub const {s} = struct {{
+        \\    pub const table_name = "{s}";
+        \\
+        \\    id: m.UuidField(.{{ .primary_key = true, .default = korent.Uuid.v4 }}),
+        \\    name: m.CharField(.{{ .min_len = 1, .max_len = 120, .not_blank = true }}),
+        \\    created_at: m.TimestampField(.{{ .auto_now_add = true }}),
+        \\}};
+        \\
+    , .{ pascal, snake });
+    defer allocator.free(models_zig);
+
+    const schemas_zig = try std.fmt.allocPrint(allocator,
+        \\const korent = @import("korent");
+        \\const v = korent.validation;
+        \\
+        \\pub const Create{s}Req = struct {{
+        \\    name: v.StringField(.{{ .min_len = 1, .max_len = 120, .not_blank = true }}),
+        \\}};
+        \\
+    , .{pascal});
+    defer allocator.free(schemas_zig);
+
+    const service_zig = try std.fmt.allocPrint(allocator,
+        \\const korent = @import("korent");
+        \\const {s} = @import("models.zig").{s};
+        \\const schemas = @import("schemas.zig");
+        \\
+        \\pub fn list(ctx: *korent.Context) ![]{s} {{
+        \\    return korent.Model({s}).all(ctx.db);
+        \\}}
+        \\
+        \\pub fn create(ctx: *korent.Context, input: schemas.Create{s}Req) !{s} {{
+        \\    return korent.Model({s}).create(ctx.db, .{{
+        \\        .name = input.name.value,
+        \\    }});
+        \\}}
+        \\
+        \\pub fn findById(ctx: *korent.Context, id: korent.Uuid) !?{s} {{
+        \\    return korent.Model({s}).findById(ctx.db, id);
+        \\}}
+        \\
+    , .{ pascal, pascal, pascal, pascal, pascal, pascal, pascal, pascal, pascal });
+    defer allocator.free(service_zig);
+
+    const listeners_zig = try std.fmt.allocPrint(allocator,
+        \\const std = @import("std");
+        \\const korent = @import("korent");
+        \\
+        \\fn on{s}Created(event: korent.Event) anyerror!void {{
+        \\    std.log.info("observable [{{s}}]: created ({{d}} bytes)", .{{
+        \\        event.name,
+        \\        event.payload.len,
+        \\    }});
+        \\}}
+        \\
+        \\pub const all = korent.Listeners(.{{
+        \\    korent.Listen("{s}.created", on{s}Created),
+        \\}});
+        \\
+    , .{ pascal, snake, pascal });
+    defer allocator.free(listeners_zig);
+
+    const handlers_zig = try std.fmt.allocPrint(allocator,
+        \\const korent = @import("korent");
+        \\const schemas = @import("../schemas.zig");
+        \\const service = @import("../service.zig");
+        \\
+        \\pub fn list(ctx: *korent.Context) !void {{
+        \\    const items = try service.list(ctx);
+        \\    try ctx.ok(items);
+        \\}}
+        \\
+        \\pub fn create(ctx: *korent.Context, body: korent.Body(schemas.Create{s}Req)) !void {{
+        \\    const item = try service.create(ctx, body.data);
+        \\    try ctx.created(item);
+        \\}}
+        \\
+        \\pub fn getById(ctx: *korent.Context, id: korent.Uuid) !void {{
+        \\    const item = (try service.findById(ctx, id)) orelse {{
+        \\        return ctx.notFound("{s} not found");
+        \\    }};
+        \\    try ctx.ok(item);
+        \\}}
+        \\
+    , .{ pascal, pascal });
+    defer allocator.free(handlers_zig);
+
+    const urls_zig = try std.fmt.allocPrint(allocator,
+        \\const korent = @import("korent");
+        \\const handlers = @import("handlers.zig");
+        \\
+        \\pub const routes = korent.Routes(.{{
+        \\    korent.Get("/", handlers.list).name("list"),
+        \\    korent.Post("/", handlers.create).name("create").emit("{s}.created"),
+        \\    korent.Get("/:id", handlers.getById).name("show"),
+        \\}});
+        \\
+    , .{snake});
+    defer allocator.free(urls_zig);
+
+    try writeFileRel(io, allocator, &.{ opts.dir, snake }, "mod.zig", mod_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake }, "models.zig", models_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake }, "schemas.zig", schemas_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake }, "service.zig", service_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake }, "listeners.zig", listeners_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake, ver }, "handlers.zig", handlers_zig);
+    try writeFileRel(io, allocator, &.{ opts.dir, snake, ver }, "urls.zig", urls_zig);
+
+    if (!builtin.is_test) {
+        std.debug.print(
+            \\Created domain app module in {s}/{s}/
+            \\
+            \\Mount it in src/urls.zig:
+            \\    const {s} = @import("apps/{s}/mod.zig");
+            \\    korent.Include("/api/{s}/{s}", {s}.{s}_routes).name("{s}").tag("{s}"),
+            \\
+        , .{ opts.dir, snake, snake, snake, ver, snake, snake, ver, snake, pascal });
     }
 }
