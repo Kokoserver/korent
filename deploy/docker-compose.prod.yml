@@ -1,0 +1,95 @@
+# Production Docker Compose stack: Korent API + Background Worker + Postgres 16 + Redis 7 + Caddy (auto-HTTPS)
+# Usage:
+#   export DOMAIN=api.example.com JWT_SECRET=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 16)
+#   docker compose -f deploy/docker-compose.prod.yml up -d --build
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["serve"]
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      BIND_ALL: "true"
+      DEBUG: "false"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (>=32 chars)}"
+      DATABASE_URL: "postgres://korent:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/korent"
+      REDIS_URL: "redis://redis:6379/0"
+      CACHE_REDIS_URL: "redis://redis:6379/1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["worker"]
+    restart: unless-stopped
+    environment:
+      DEBUG: "false"
+      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (>=32 chars)}"
+      DATABASE_URL: "postgres://korent:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/korent"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: korent
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+      POSTGRES_DB: korent
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U korent -d korent"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: "${DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  pg_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

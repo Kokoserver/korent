@@ -1,0 +1,16 @@
+# Railway deployment template for a Korent single-binary service.
+# Usage:
+#   cp deploy/railway.toml ./railway.toml
+#   railway init && railway up
+# Set JWT_SECRET, DATABASE_URL, and REDIS_URL in Railway Variables.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "/korent serve"
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

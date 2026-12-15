@@ -1599,3 +1599,59 @@ test "server-side Session lifecycle (save, load, regenerate, destroy) and Kora c
     try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"is_new\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"user_id\":null") != null);
 }
+
+test "multipart.streamToDir streams large files to disk across chunk boundaries and enforces size/type caps" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const upload_dir = ".zig-cache/korent_stream_upload_test";
+    defer std.Io.Dir.cwd().deleteTree(io, upload_dir) catch {};
+
+    // Build a >40 KiB payload so streamToDir crosses multiple 16 KiB read chunks
+    const big_file: [40 * 1024]u8 = @splat('Z');
+    const body = try std.fmt.allocPrint(
+        alloc,
+        "--BOUND99\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nArchive\r\n--BOUND99\r\nContent-Disposition: form-data; name=\"blob\"; filename=\"../evil/report.txt\"\r\nContent-Type: text/plain\r\n\r\n{s}\r\n--BOUND99--\r\n",
+        .{&big_file},
+    );
+    defer alloc.free(body);
+
+    var reader = std.Io.Reader.fixed(body);
+    const res = try korent.multipart.streamToDir(
+        io,
+        alloc,
+        "multipart/form-data; boundary=BOUND99",
+        &reader,
+        upload_dir,
+        .{
+            .max_file_bytes = 64 * 1024,
+            .allowed_types = &.{"text/plain"},
+            .allowed_extensions = &.{".txt"},
+        },
+    );
+    defer res.deinit(alloc);
+
+    try std.testing.expectEqualStrings("Archive", res.field("title").?);
+    const saved = res.file("blob").?;
+    try std.testing.expectEqual(@as(usize, big_file.len), saved.size);
+    // Filename sanitized (no path traversal)
+    try std.testing.expect(std.mem.indexOf(u8, saved.saved_path, "..") == null);
+
+    const on_disk = try std.Io.Dir.cwd().readFileAlloc(io, saved.saved_path, alloc, .limited(64 * 1024));
+    defer alloc.free(on_disk);
+    try std.testing.expectEqualStrings(&big_file, on_disk);
+
+    // Reject oversized file while streaming
+    var reader2 = std.Io.Reader.fixed(body);
+    try std.testing.expectError(
+        error.FileTooLarge,
+        korent.multipart.streamToDir(
+            io,
+            alloc,
+            "multipart/form-data; boundary=BOUND99",
+            &reader2,
+            upload_dir,
+            .{ .max_file_bytes = 1024 },
+        ),
+    );
+}
