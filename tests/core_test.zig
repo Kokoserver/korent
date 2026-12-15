@@ -1889,3 +1889,32 @@ test "cli.scaffoldApp generates Ravyn-style modular project layout (apps/, confi
     defer alloc.free(v1_urls);
     try std.testing.expect(std.mem.indexOf(u8, v1_urls, ".emit(\"account.registered\")") != null);
 }
+
+test "cli.scaffoldAppModule generates a modular domain app inside src/apps/<name>/" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const base_dir = ".zig-cache/korent_make_app_test";
+    defer std.Io.Dir.cwd().deleteTree(io, base_dir) catch {};
+
+    try korent.cli.scaffoldAppModule(io, alloc, "order-items", .{
+        .dir = base_dir,
+        .api_version = "v2",
+    });
+
+    const mod_src = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/order_items/mod.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(mod_src);
+    try std.testing.expect(std.mem.indexOf(u8, mod_src, "pub const OrderItems = models.OrderItems;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mod_src, "pub const v2_routes = @import(\"v2/urls.zig\").routes;") != null);
+
+    const model_src = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/order_items/models.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(model_src);
+    try std.testing.expect(std.mem.indexOf(u8, model_src, "pub const table_name = \"order_items\";") != null);
+    try std.testing.expect(std.mem.indexOf(u8, model_src, ".default = korent.Uuid.v4") != null);
+
+    const urls_src = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/order_items/v2/urls.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(urls_src);
+    try std.testing.expect(std.mem.indexOf(u8, urls_src, ".emit(\"order_items.created\")") != null);
+
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldAppModule(io, alloc, "../evil", .{ .dir = base_dir }));
+}

@@ -9,6 +9,7 @@ Every Korent app binary exposes built-in subcommands via `zig build run -- <cmd>
 | `worker` | Starts the Redis background job worker & cron scheduler |
 | `migrate` | Applies pending database migrations (`Config.migrations`) |
 | `migrate:rollback` | Rolls back the most recently applied migration |
+| `make:app <name>` / `--app <name>` | Generates a new domain module inside `src/apps/<name>/` (`mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, `v1/urls.zig`) |
 | `make:migration <name> [--diff]` | Scaffolds a new migration file; `--diff` inspects live DB vs `Config.models` |
 | `seed [name]` | Runs all `Config.seeders` (or a single named seeder) |
 | `db:reset [--seed]` | Drops & re-runs all migrations, optionally running seeders |
