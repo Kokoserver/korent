@@ -18,7 +18,7 @@ export const gettingStartedDocs: DocPage[] = [
 					headers: ['Zig', 'Korent', 'Branch', 'Status'],
 					rows: [
 						['`0.17.x`', '—', '`main`', 'Development'],
-						['`0.17.x`', '`v0.11.0`', '—', '**Latest**'],
+						['`0.17.x`', '`v0.12.0`', '—', '**Latest**'],
 						['`0.16.0`', '`v0.10.0`', '`zig-0.16.0`', 'Legacy']
 					]
 				},

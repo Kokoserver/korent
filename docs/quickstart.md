@@ -20,14 +20,14 @@ korent new my-api
 | Zig | Korent | Branch | Status |
 | --- | --- | --- | --- |
 | `0.17.x` | | `main` | Development |
-| `0.17.x` | [`v0.11.0`](https://github.com/Kokoserver/korent/releases/tag/v0.11.0) | | **Latest** |
+| `0.17.x` | [`v0.12.0`](https://github.com/Kokoserver/korent/releases/tag/v0.12.0) | | **Latest** |
 | `0.16.0` | [`v0.10.0`](https://github.com/Kokoserver/korent/releases/tag/v0.10.0) | [`zig-0.16.0`](https://github.com/Kokoserver/korent/tree/zig-0.16.0) | Legacy |
 
 ```bash
 mkdir my-api && cd my-api
 zig init
 # Zig 0.17.x (latest)
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.11.0"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.12.0"
 # Or for Zig 0.16.0:
 # zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
 ```

@@ -3,7 +3,7 @@
 const std = @import("std");
 const korent = @import("korent");
 
-pub const version = "0.11.0";
+pub const version = "0.12.0";
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;

@@ -6,7 +6,7 @@
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
   <a href="https://ziglang.org/"><img src="https://img.shields.io/badge/Zig-0.17.0-f7a41d?style=flat-square&logo=zig&logoColor=white" alt="Zig 0.17.0" /></a>
   <a href="https://github.com/Kokoserver/korent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kokoserver/korent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.11.0-blue?style=flat-square" alt="Version v0.11.0" /></a>
+  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.12.0-blue?style=flat-square" alt="Version v0.12.0" /></a>
   <a href="https://github.com/Kokoserver/korent/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-52525b?style=flat-square" alt="Supported Platforms" />
 </p>
@@ -34,9 +34,9 @@
 ## Features
 
 - Typed routing, request validation, and automatic OpenAPI, TypeScript, and Valibot generation.
-- Postgres ORM and migrations, plus session and OAuth2 authentication.
-- Kora HTML templates and built-in SMTP for sending email over TLS. [SMTP guide](docs/smtp.md)
-- Local and S3 storage, caching, and Redis background jobs.
+- Postgres & built-in SQLite3 ORM, migrations, seeding, plus JWT, OAuth2, and server-side sessions.
+- Kora HTML templates (with `{! csrf_field() !}`) and built-in SMTP for sending email over TLS. [SMTP guide](docs/smtp.md)
+- Local and S3 storage, caching, gzip compression, and Redis background jobs with retries, DLQ, and cron schedules.
 - WebSockets, server-sent events, and an outbound HTTP client.
 - Health checks, metrics, and single-binary deploys. [Deployment guide](docs/deployment.md)
 
@@ -67,7 +67,7 @@ Requires a [compatible Zig version](#versions) (currently **Zig 0.17.0**). Add K
 
 ```bash
 # Zig 0.17.x (latest)
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.11.0"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.12.0"
 
 # Zig 0.16.0
 zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
@@ -89,7 +89,7 @@ exe.root_module.addImport("korent", korent_dep.module("korent"));
 | Zig | Korent | Branch | Status |
 | --- | --- | --- | --- |
 | `0.17.x` | | `main` | Development |
-| `0.17.x` | [`v0.11.0`](https://github.com/Kokoserver/korent/releases/tag/v0.11.0) | | **Latest** |
+| `0.17.x` | [`v0.12.0`](https://github.com/Kokoserver/korent/releases/tag/v0.12.0) | | **Latest** |
 | `0.16.0` | [`v0.10.0`](https://github.com/Kokoserver/korent/releases/tag/v0.10.0) | [`zig-0.16.0`](https://github.com/Kokoserver/korent/tree/zig-0.16.0) | Legacy |
 
 ---
@@ -230,6 +230,8 @@ zig build run -- serve                       # Start HTTP server (default)
 zig build run -- routes                      # List all mounted routes
 zig build run -- migrate                     # Apply pending SQL migrations (advisory-locked)
 zig build run -- migrate:rollback            # Roll back the most recent migration
+zig build run -- seed [name]                 # Run registered database seeders
+zig build run -- db:reset [--seed]           # Roll back and re-apply all migrations
 korent make:migration create_posts_table     # Generate a Laravel-style Blueprint migration file
 zig build run -- worker                      # Start Redis background job worker
 zig build run -- gen:ts src/lib/api.ts       # Generate typed TypeScript API client
@@ -284,12 +286,11 @@ See the full starter app with Postgres, Redis, and MinIO in [`examples/blog-api/
 
 ## Roadmap
 
-Korent is currently in `0.x` active development toward a stable `v1.0.0` release:
+Korent is in `0.x` active development toward a stable `v1.0.0` release:
 
-- **Database**: Built-in SQLite driver for zero-Docker local development, `korent seed` / `db:reset` CLI commands, and schema-diff migrations.
-- **Jobs & Reliability**: Exponential backoff retries, dead-letter queues, and recurring scheduled/cron jobs.
-- **HTTP & Fullstack**: Response compression middleware (`gzip`/`zstd`), server-side session store, and `{csrf_field()}` Kora form helpers.
-- **Testing & CI**: End-to-end live HTTP integration suite in CI alongside the in-memory `TestClient`.
+- **Database**: Schema-diff auto-migrations (`make:migration --diff`) and MySQL driver (`Dialect.mysql`).
+- **HTTP & Streaming**: Brotli/zstd compression, streaming multipart uploads, and HTTP/2 reverse-proxy guides.
+- **Tooling**: Interactive playground and starter templates for Fly.io / Railway.
 
 Track progress or propose features on [GitHub Issues](https://github.com/Kokoserver/korent/issues) and [GitHub Discussions](https://github.com/Kokoserver/korent/discussions).
 

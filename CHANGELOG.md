@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.12.0 - 2026-12-15
+
+### Added
+- **One-line CLI installers**: `website/static/install.sh` (Linux/macOS) and `website/static/install.ps1` (Windows PowerShell) plus a Zig `Versions` compatibility matrix in `README.md`, `docs/quickstart.md`, and the docs website.
+- **Background job retries, DLQ & cron schedules**: `RetryPolicy`, `Worker(...).withRetry(...)`, exponential backoff retries via Redis sorted sets (`<queue>:delayed`), atomic `ZREM` promotion, dead-letter queue inspection/replay (`deadLetterCount`, `deadLetterItems`, `replayDeadLetters`), `enqueueIn`/`enqueueAt`, and pure-Zig 5-field UTC `CronExpr` + `Schedule`/`Schedules` in `Config.schedules`.
+- **Opt-in gzip response compression**: `Config.compression = korent.Compression(.{ .min_bytes = 1024, .level = .fastest })` using Zig 0.17.0 `std.compress.flate`, `Accept-Encoding` quality parsing, content-type filtering, and `Vary: Accept-Encoding`.
+- **Database seeding & reset CLI**: `Seed`/`Seeders` on `Config.seeders`, `migrate.reset`, `migrate.runSeeders`, and `zig build run -- seed [name]` / `db:reset [--seed]` CLI commands.
+- **Server-side sessions & Kora CSRF helpers**: Cache-backed `korent.Session` (`ctx.session()`, `save`, `regenerate`, `destroy`, `verifyCsrf`) working across `MemoryCache` and `RedisCache`, plus built-in Kora `{! csrf_field() !}` and `{csrf_token()}` template helpers.
+- **Built-in SQLite3 driver**: Zero-Docker `Dialect.sqlite` support via `korent.Sqlite("./dev.db")` or `korent.Database(.{ .url = "sqlite://:memory:" })`, compiling the official SQLite 3.55.0 amalgamation cleanly across Windows, Linux musl, and macOS.
+- **Live E2E HTTP CI checks**: Extended `.github/workflows/ci.yml` to boot `blog-api` against live Postgres + Redis and test `/health`, `/ready`, `/openapi.json`, `/auth/register`, `/auth/login`, `/auth/me`, `/posts` CRUD, and `/metrics`.
+
 ## v0.11.0 - 2026-12-15
 
 ### Changed
