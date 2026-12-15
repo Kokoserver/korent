@@ -119,10 +119,14 @@ pub const S3Backend = struct {
 
         var enc_key: std.ArrayList(u8) = .empty;
         try encoding.appendPercentEncoded(scratch, &enc_key, clean_key, false);
-        const canonical_uri = try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ cfg.bucket, enc_key.items });
 
         const uri = try std.Uri.parse(clean_endpoint);
         const host_header = try formatHostHeader(scratch, uri);
+        const base_path = std.mem.trimEnd(u8, uri.path.percent_encoded, "/");
+        const canonical_uri = if (base_path.len > 0)
+            try std.fmt.allocPrint(scratch, "{s}/{s}/{s}", .{ base_path, cfg.bucket, enc_key.items })
+        else
+            try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ cfg.bucket, enc_key.items });
 
         const dates = formatAmzDate(epoch_secs);
         const scope = try std.fmt.allocPrint(scratch, "{s}/{s}/s3/aws4_request", .{ dates.date_stamp, cfg.region });
@@ -169,8 +173,8 @@ pub const S3Backend = struct {
 
         return std.fmt.allocPrint(
             allocator,
-            "{s}{s}?{s}&X-Amz-Signature={s}",
-            .{ clean_endpoint, canonical_uri, canonical_query, sig_hex },
+            "{s}/{s}/{s}?{s}&X-Amz-Signature={s}",
+            .{ clean_endpoint, cfg.bucket, enc_key.items, canonical_query, sig_hex },
         );
     }
 
@@ -193,11 +197,14 @@ pub const S3Backend = struct {
         var enc_key: std.ArrayList(u8) = .empty;
         try encoding.appendPercentEncoded(scratch, &enc_key, clean_key, false);
 
-        const canonical_uri = try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ self.cfg.bucket, enc_key.items });
-        const url = try std.fmt.allocPrint(scratch, "{s}{s}", .{ clean_endpoint, canonical_uri });
-
-        const uri = try std.Uri.parse(url);
-        const host = try formatHostHeader(scratch, uri);
+        const endpoint_uri = try std.Uri.parse(clean_endpoint);
+        const host = try formatHostHeader(scratch, endpoint_uri);
+        const base_path = std.mem.trimEnd(u8, endpoint_uri.path.percent_encoded, "/");
+        const canonical_uri = if (base_path.len > 0)
+            try std.fmt.allocPrint(scratch, "{s}/{s}/{s}", .{ base_path, self.cfg.bucket, enc_key.items })
+        else
+            try std.fmt.allocPrint(scratch, "/{s}/{s}", .{ self.cfg.bucket, enc_key.items });
+        const url = try std.fmt.allocPrint(scratch, "{s}/{s}/{s}", .{ clean_endpoint, self.cfg.bucket, enc_key.items });
 
         const now: u64 = @intCast(std.Io.Clock.real.now(self.io).toSeconds());
         const signed = try signRequest(allocator, self.cfg, method, host, canonical_uri, payload, now);
@@ -229,6 +236,8 @@ pub const S3Backend = struct {
             .response_writer = &aw.writer,
         });
 
+        if (res.status == .not_found) return error.ObjectNotFound;
+        if (res.status == .forbidden or res.status == .unauthorized) return error.S3AccessDenied;
         if (@backingInt(res.status) >= 300) {
             return error.S3RequestFailed;
         }
@@ -326,7 +335,11 @@ pub const S3Backend = struct {
         const host_comp = uri.host orelse return error.InvalidS3Endpoint;
         const host_only = host_comp.percent_encoded;
         if (uri.port) |port| {
-            return std.fmt.allocPrint(arena, "{s}:{d}", .{ host_only, port });
+            const is_default_http = port == 80 and std.ascii.eqlIgnoreCase(uri.scheme, "http");
+            const is_default_https = port == 443 and std.ascii.eqlIgnoreCase(uri.scheme, "https");
+            if (!is_default_http and !is_default_https) {
+                return std.fmt.allocPrint(arena, "{s}:{d}", .{ host_only, port });
+            }
         }
         return host_only;
     }
