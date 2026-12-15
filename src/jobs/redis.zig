@@ -140,6 +140,51 @@ pub const Client = struct {
         try self.commandDiscard(&.{ "LPUSH", queue, payload });
     }
 
+    /// Pops and returns the oldest item from the right end of `queue`, or `null` if empty.
+    pub fn rpop(self: *Client, allocator: std.mem.Allocator, queue: []const u8) !?[]u8 {
+        return self.commandOpt(allocator, &.{ "RPOP", queue });
+    }
+
+    /// Returns the number of elements in the list stored at `key`.
+    pub fn llen(self: *Client, allocator: std.mem.Allocator, key: []const u8) !i64 {
+        _ = allocator;
+        return self.commandInt(&.{ "LLEN", key });
+    }
+
+    /// Returns elements in `[start, stop]` from the list stored at `key`. Caller owns the returned slice and strings.
+    pub fn lrange(self: *Client, allocator: std.mem.Allocator, key: []const u8, start: i64, stop: i64) ![][]u8 {
+        var start_buf: [24]u8 = undefined;
+        var stop_buf: [24]u8 = undefined;
+        const start_str = std.fmt.bufPrint(&start_buf, "{d}", .{start}) catch unreachable;
+        const stop_str = std.fmt.bufPrint(&stop_buf, "{d}", .{stop}) catch unreachable;
+        return self.commandArray(allocator, &.{ "LRANGE", key, start_str, stop_str });
+    }
+
+    /// Adds `member` with integer `score` to the sorted set at `key`.
+    pub fn zadd(self: *Client, allocator: std.mem.Allocator, key: []const u8, score: i64, member: []const u8) !void {
+        _ = allocator;
+        var score_buf: [24]u8 = undefined;
+        const score_str = std.fmt.bufPrint(&score_buf, "{d}", .{score}) catch unreachable;
+        try self.commandDiscard(&.{ "ZADD", key, score_str, member });
+    }
+
+    /// Removes `member` from the sorted set at `key` and returns the number of removed members (`0` or `1`).
+    pub fn zrem(self: *Client, allocator: std.mem.Allocator, key: []const u8, member: []const u8) !i64 {
+        _ = allocator;
+        return self.commandInt(&.{ "ZREM", key, member });
+    }
+
+    /// Returns up to `limit` members from sorted set `key` with scores in `[min_score, max_score]`.
+    pub fn zrangeByScore(self: *Client, allocator: std.mem.Allocator, key: []const u8, min_score: i64, max_score: i64, limit: usize) ![][]u8 {
+        var min_buf: [24]u8 = undefined;
+        var max_buf: [24]u8 = undefined;
+        var lim_buf: [20]u8 = undefined;
+        const min_str = std.fmt.bufPrint(&min_buf, "{d}", .{min_score}) catch unreachable;
+        const max_str = std.fmt.bufPrint(&max_buf, "{d}", .{max_score}) catch unreachable;
+        const lim_str = encoding.formatUintBuf(&lim_buf, limit);
+        return self.commandArray(allocator, &.{ "ZRANGEBYSCORE", key, min_str, max_str, "LIMIT", "0", lim_str });
+    }
+
     /// Blocks until a job arrives on `queue` and returns the JSON payload.
     pub fn brpop(self: *Client, allocator: std.mem.Allocator, queue: []const u8) ![]u8 {
         const popped = try self.brpopQueues(allocator, &.{queue});
@@ -149,6 +194,12 @@ pub const Client = struct {
 
     /// Blocks until a job arrives on any queue and returns both its queue and JSON payload.
     pub fn brpopQueues(self: *Client, allocator: std.mem.Allocator, queues: []const []const u8) !PoppedJob {
+        return (try self.brpopQueuesTimeout(allocator, queues, 0)) orelse error.EmptyReply;
+    }
+
+    /// Blocks up to `timeout_secs` seconds (0 = indefinite) for a job on any queue in `queues`.
+    /// Returns `null` when the timeout elapses without a job arriving.
+    pub fn brpopQueuesTimeout(self: *Client, allocator: std.mem.Allocator, queues: []const []const u8, timeout_secs: u64) !?PoppedJob {
         if (queues.len == 0) return error.NoQueuesProvided;
 
         var stack_args: [16][]const u8 = undefined;
@@ -156,9 +207,12 @@ pub const Client = struct {
         defer if (heap_args) |buf| allocator.free(buf);
         const args = if (heap_args) |buf| buf else stack_args[0 .. queues.len + 2];
 
+        var timeout_buf: [20]u8 = undefined;
+        const timeout_str = encoding.formatUintBuf(&timeout_buf, timeout_secs);
+
         args[0] = "BRPOP";
         @memcpy(args[1 .. 1 + queues.len], queues);
-        args[args.len - 1] = "0";
+        args[args.len - 1] = timeout_str;
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -176,14 +230,14 @@ pub const Client = struct {
         };
     }
 
-    fn brpopOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !PoppedJob {
+    fn brpopOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) !?PoppedJob {
         var stream = &(self.stream orelse return error.RedisDisconnected);
         self.writeRespLocked(stream, args) catch |err| {
             self.closeStreamLocked();
             return err;
         };
 
-        // RESP2 Array reply: *2\r\n$<qlen>\r\n<queue>\r\n$<plen>\r\n<payload>\r\n
+        // RESP2 Array reply: *2\r\n$<qlen>\r\n<queue>\r\n$<plen>\r\n<payload>\r\n, or *-1\r\n on timeout.
         var r_buf: [4096]u8 = undefined;
         var stream_reader = stream.reader(self.io, &r_buf);
         const reader = &stream_reader.interface;
@@ -192,6 +246,9 @@ pub const Client = struct {
             self.closeStreamLocked();
             return err;
         };
+        if (std.mem.eql(u8, array_line, "*-1") or std.mem.eql(u8, array_line, "$-1")) {
+            return null;
+        }
         if (!std.mem.eql(u8, array_line, "*2")) {
             self.closeStreamLocked();
             return error.InvalidRedisReply;
@@ -206,6 +263,38 @@ pub const Client = struct {
             return err;
         }) orelse return error.EmptyReply;
         return .{ .queue = queue, .payload = payload };
+    }
+
+    fn commandArray(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![][]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        return self.commandArrayOnceLocked(allocator, args) catch |err| switch (err) {
+            error.RedisError,
+            error.InvalidRedisReply,
+            error.RedisReplyTooLarge,
+            error.OutOfMemory,
+            => return err,
+            else => {
+                try self.reconnectLocked();
+                return self.commandArrayOnceLocked(allocator, args);
+            },
+        };
+    }
+
+    fn commandArrayOnceLocked(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![][]u8 {
+        var stream = &(self.stream orelse return error.RedisDisconnected);
+        self.writeRespLocked(stream, args) catch |err| {
+            self.closeStreamLocked();
+            return err;
+        };
+
+        var r_buf: [4096]u8 = undefined;
+        var stream_reader = stream.reader(self.io, &r_buf);
+        return readBulkArray(allocator, &stream_reader.interface) catch |err| {
+            if (err != error.RedisError) self.closeStreamLocked();
+            return err;
+        };
     }
 
     fn command(self: *Client, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
@@ -376,6 +465,32 @@ pub fn readReply(allocator: std.mem.Allocator, reader: *std.Io.Reader) !?[]u8 {
         },
         else => return error.UnsupportedRedisReply,
     }
+}
+
+/// Parses a RESP2 array of bulk strings (`*N\r\n$len\r\n...`). Returns an empty slice for `*0` or `*-1`.
+pub fn readBulkArray(allocator: std.mem.Allocator, reader: *std.Io.Reader) ![][]u8 {
+    const trimmed = try readLine(reader);
+    if (trimmed.len == 0) return error.InvalidRedisReply;
+    if (trimmed[0] == '-') return error.RedisError;
+    if (trimmed[0] != '*') return error.InvalidRedisReply;
+
+    const count_signed = std.fmt.parseInt(isize, trimmed[1..], 10) catch return error.InvalidRedisReply;
+    if (count_signed <= 0) return try allocator.alloc([]u8, 0);
+    const count: usize = @intCast(count_signed);
+    if (count > 100_000) return error.RedisReplyTooLarge;
+
+    var items = try allocator.alloc([]u8, count);
+    var filled: usize = 0;
+    errdefer {
+        for (items[0..filled]) |item| allocator.free(item);
+        allocator.free(items);
+    }
+
+    for (0..count) |i| {
+        items[i] = (try readBulkString(allocator, reader, false)) orelse try allocator.dupe(u8, "");
+        filled += 1;
+    }
+    return items;
 }
 
 pub fn encodeResp(writer: *std.Io.Writer, args: []const []const u8) !void {

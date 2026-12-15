@@ -70,17 +70,28 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
         try runMakeMigrationArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "worker")) {
-        const redis_cfg = cfg.redis orelse return error.RedisNotConfigured;
         if (cfg.workers.len > 0 and cfg.worker_handler != null) return error.WorkerConfigurationConflict;
+        if (cfg.workers.len == 0 and cfg.worker_handler == null and cfg.schedules.len == 0) {
+            return error.WorkerHandlerNotConfigured;
+        }
+        if (cfg.workers.len == 0 and cfg.worker_handler == null and cfg.schedules.len > 0) {
+            try queue_mod.runSchedulesOnly(io, allocator, cfg.schedules);
+            return;
+        }
+        const redis_cfg = cfg.redis orelse return error.RedisNotConfigured;
         var client = try redis.Client.connect(io, redis_cfg);
         defer client.deinit();
 
         const jq = queue_mod.JobQueue{ .client = &client };
         if (cfg.workers.len > 0) {
-            try jq.runWorkers(allocator, cfg.workers);
+            try jq.runWorkersWithSchedules(allocator, cfg.workers, cfg.schedules);
         } else {
-            const handler = cfg.worker_handler orelse return error.WorkerHandlerNotConfigured;
-            try jq.runWorker(allocator, cfg.worker_queue, handler);
+            const single = [_]config.WorkerConfig{.{
+                .queue = cfg.worker_queue,
+                .handler = cfg.worker_handler.?,
+                .retry = cfg.worker_retry,
+            }};
+            try jq.runWorkersWithSchedules(allocator, &single, cfg.schedules);
         }
     } else if (std.mem.eql(u8, cmd, "routes")) {
         printRoutes("", cfg.routes);

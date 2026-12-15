@@ -182,15 +182,99 @@ pub const TemplatesConfig = struct {
 /// Function signature for background job workers invoked by `korent worker`.
 pub const WorkerFn = *const fn (allocator: std.mem.Allocator, queue: []const u8, payload: []const u8) anyerror!void;
 
-/// Queue and callback pair for one background worker.
+/// Exponential-backoff retry and dead-letter queue policy for background workers.
+///
+/// Example:
+/// ```zig
+/// korent.Worker("emails", sendEmail).withRetry(.{
+///     .max_retries = 5,
+///     .base_delay_secs = 10,
+///     .max_delay_secs = 600,
+/// })
+/// ```
+pub const RetryPolicy = struct {
+    /// Maximum number of retry attempts after the initial failure (`0` = no retries).
+    max_retries: u32 = 3,
+    /// Initial backoff delay in seconds before the first retry (doubles on each attempt).
+    base_delay_secs: u64 = 5,
+    /// Maximum backoff delay cap in seconds (default 1 hour).
+    max_delay_secs: u64 = 3600,
+    /// Suffix appended to the queue name for the dead-letter queue (e.g. `"emails:dead"`).
+    /// Set to `null` to drop exhausted jobs instead of moving them to a dead-letter queue.
+    dead_letter_suffix: ?[]const u8 = ":dead",
+};
+
+/// Queue, callback, and retry policy for one background worker.
 pub const WorkerConfig = struct {
     queue: []const u8,
     handler: WorkerFn,
+    retry: RetryPolicy = .{},
+
+    /// Returns a copy of this `WorkerConfig` with a custom `RetryPolicy`.
+    pub fn withRetry(self: WorkerConfig, policy: RetryPolicy) WorkerConfig {
+        var copy = self;
+        copy.retry = policy;
+        return copy;
+    }
 };
 
-/// Declares one background worker.
+/// Declares one background worker with default retry & dead-letter policy (3 retries, exponential backoff, `:dead` DLQ).
 pub fn Worker(queue: []const u8, handler: WorkerFn) WorkerConfig {
     return .{ .queue = queue, .handler = handler };
+}
+
+/// Function signature for recurring scheduled/cron jobs invoked by `korent worker`.
+pub const ScheduleFn = *const fn (allocator: std.mem.Allocator) anyerror!void;
+
+/// Recurring scheduled job definition evaluated against a 5-field UTC cron expression
+/// (`minute hour day-of-month month day-of-week`).
+///
+/// Example:
+/// ```zig
+/// .schedules = korent.Schedules(.{
+///     korent.Schedule("cleanup_sessions", "*/15 * * * *", cleanupSessions),
+///     korent.Schedule("daily_digest", "0 8 * * *", sendDailyDigest),
+/// }),
+/// ```
+pub const ScheduledJob = struct {
+    /// Unique human-readable name for logging.
+    name: []const u8,
+    /// 5-field UTC cron expression (`min hour dom month dow`), supporting `*`, `*/N`, `A-B`, `A-B/N`, and comma lists.
+    cron: []const u8,
+    /// Callback executed inside a fresh per-run arena whenever `cron` matches the current UTC minute.
+    handler: ScheduleFn,
+};
+
+/// Declares one recurring scheduled job.
+pub fn Schedule(name: []const u8, cron: []const u8, handler: ScheduleFn) ScheduledJob {
+    return .{ .name = name, .cron = cron, .handler = handler };
+}
+
+/// Converts a tuple of scheduled jobs into a slice for `Config.schedules`.
+pub fn Schedules(comptime schedules: anytype) []const ScheduledJob {
+    const tuple = switch (@typeInfo(@TypeOf(schedules))) {
+        .@"struct" => |t| if (t.is_tuple) t else @compileError("Schedules() expects a tuple literal"),
+        else => @compileError("Schedules() expects a tuple literal"),
+    };
+
+    const ScheduleStorage = struct {
+        const items: [tuple.field_names.len]ScheduledJob = blk: {
+            var result: [tuple.field_names.len]ScheduledJob = undefined;
+            for (tuple.field_names, tuple.field_types, 0..) |field_name, field_type, i| {
+                if (field_type != ScheduledJob) @compileError("Schedules() items must be Schedule values");
+                const job = @field(schedules, field_name);
+                for (result[0..i]) |existing| {
+                    if (std.mem.eql(u8, existing.name, job.name)) {
+                        @compileError("Schedules() job names must be unique");
+                    }
+                }
+                result[i] = job;
+            }
+            break :blk result;
+        };
+    };
+
+    return &ScheduleStorage.items;
 }
 
 /// Converts a tuple of workers into a slice, making worker groups easy to declare.
@@ -262,8 +346,10 @@ pub const Config = struct {
     routes: []const router_mod.Route = &.{},
     migrations: []const Migration = &.{},
     workers: []const WorkerConfig = &.{},
+    schedules: []const ScheduledJob = &.{},
     worker_queue: []const u8 = "default",
     worker_handler: ?WorkerFn = null,
+    worker_retry: RetryPolicy = .{},
     on_startup: ?StartupFn = null,
     on_shutdown: ?ShutdownFn = null,
     /// When `true` (default), Korent connects every configured subsystem (`db`, `storage`, `redis`, `cache`)
