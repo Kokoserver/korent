@@ -497,6 +497,52 @@ pub fn Model(comptime T: type) type {
             return @typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "default_sql") and BaseT.default_sql != null;
         }
 
+        fn fieldHasDefaultFn(comptime FieldT: type) bool {
+            const BaseT = if (@typeInfo(FieldT) == .optional) @typeInfo(FieldT).optional.child else FieldT;
+            return @typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "default_fn") and @TypeOf(BaseT.default_fn) != @TypeOf(null);
+        }
+
+        fn invokeDefaultFn(comptime FieldT: type, allocator: std.mem.Allocator) !Value {
+            const BaseT = if (@typeInfo(FieldT) == .optional) @typeInfo(FieldT).optional.child else FieldT;
+            const func = BaseT.default_fn;
+            const FnT = switch (@typeInfo(@TypeOf(func))) {
+                .@"fn" => @TypeOf(func),
+                .pointer => |p| p.child,
+                else => @compileError("Model field .default function must be a function or function pointer"),
+            };
+            const fn_info = @typeInfo(FnT).@"fn";
+            const RetT = fn_info.return_type orelse @compileError("Model field .default function must return a value");
+            const is_err = @typeInfo(RetT) == .error_union;
+            const io = std.Io.Threaded.global_single_threaded.io();
+
+            const raw = switch (fn_info.param_types.len) {
+                0 => if (is_err) try func() else func(),
+                1 => blk: {
+                    const P0 = fn_info.param_types[0];
+                    if (P0 == std.Io) {
+                        break :blk if (is_err) try func(io) else func(io);
+                    } else if (P0 == std.mem.Allocator) {
+                        break :blk if (is_err) try func(allocator) else func(allocator);
+                    } else {
+                        @compileError("Unsupported .default function parameter type: " ++ @typeName(P0) ++ " (expected std.Io or std.mem.Allocator)");
+                    }
+                },
+                2 => blk: {
+                    const P0 = fn_info.param_types[0];
+                    const P1 = fn_info.param_types[1];
+                    if (P0 == std.Io and P1 == std.mem.Allocator) {
+                        break :blk if (is_err) try func(io, allocator) else func(io, allocator);
+                    } else if (P0 == std.mem.Allocator and P1 == std.Io) {
+                        break :blk if (is_err) try func(allocator, io) else func(allocator, io);
+                    } else {
+                        @compileError("Unsupported 2-parameter .default function signature (expected (std.Io, std.mem.Allocator))");
+                    }
+                },
+                else => @compileError("Model field .default function accepts 0, 1 (std.Io or std.mem.Allocator), or 2 (std.Io, std.mem.Allocator) parameters"),
+            };
+            return Value.from(raw);
+        }
+
         fn fieldIncludedInInsert(
             comptime ItemT: type,
             comptime field_name: []const u8,
@@ -504,6 +550,7 @@ pub fn Model(comptime T: type) type {
             comptime attr: std.lang.Type.Struct.FieldAttributes,
         ) bool {
             if (@hasField(ItemT, field_name)) return true;
+            if (fieldHasDefaultFn(FieldT)) return true;
             if (fieldHasDbDefault(FieldT)) return false;
             if (@typeInfo(FieldT) == .optional) return false;
             if (attr.default_value_ptr != null) return true;
@@ -572,6 +619,8 @@ pub fn Model(comptime T: type) type {
                 if (comptime fieldIncludedInInsert(ItemT, field_name, FieldT, attr)) {
                     if (comptime @hasField(ItemT, field_name)) {
                         params[idx] = Value.from(@field(item, field_name));
+                    } else if (comptime fieldHasDefaultFn(FieldT)) {
+                        params[idx] = try invokeDefaultFn(FieldT, allocator);
                     } else {
                         const default_val = @as(*const FieldT, @ptrCast(@alignCast(attr.default_value_ptr.?))).*;
                         params[idx] = Value.from(default_val);

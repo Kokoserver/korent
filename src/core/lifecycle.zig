@@ -15,6 +15,7 @@ const JobQueue = @import("../jobs/queue.zig").JobQueue;
 const template_mod = @import("../template/engine.zig");
 const http_client = @import("http_client.zig");
 const router_mod = @import("router.zig");
+const observables = @import("observables.zig");
 
 /// Lifecycle hook signature: receives the mutable application instance.
 pub const LifecycleFn = *const fn (app: *AppState) anyerror!void;
@@ -35,6 +36,8 @@ pub const AppState = struct {
     storage: ?Storage = null,
     jobs: ?JobQueue = null,
     templates: ?*const template_mod.Engine = null,
+    /// Reactive observable event bus (populated automatically by `server.run`).
+    events: ?*observables.EventBus = null,
 
     user_state: ?*anyopaque = null,
     user_state_type: ?[]const u8 = null,
@@ -190,6 +193,20 @@ pub const AppState = struct {
         const tid = self.user_state_type orelse return null;
         if (!std.mem.eql(u8, tid, @typeName(T))) return null;
         return @ptrCast(@alignCast(ptr));
+    }
+
+    /// Emits an observable event with an optional raw/JSON payload to all matching listeners.
+    pub fn emit(self: *const AppState, event_name: []const u8, payload: []const u8) !void {
+        if (self.events) |bus| {
+            try bus.emit(event_name, payload);
+        }
+    }
+
+    /// Emits an observable event with a JSON-serialized Zig value `value` to all matching listeners.
+    pub fn emitJson(self: *const AppState, event_name: []const u8, value: anytype) !void {
+        if (self.events) |bus| {
+            try bus.emitJson(event_name, value);
+        }
     }
 
     /// Releases every resource Korent opened (user-managed resources set via `setDb` are left alone).

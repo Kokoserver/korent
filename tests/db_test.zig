@@ -1339,3 +1339,84 @@ test "MySQL driver parses mysql:// URLs, escapes parameters safely, and talks My
     try std.testing.expectEqual(@as(i64, 7), try row.get(i64, 0, arena_state.allocator()));
     try std.testing.expectEqualStrings("ada", try row.get([]const u8, 1, arena_state.allocator()));
 }
+
+test "model fields accept callable Zig functions in .default (Uuid.v4, zero-arg, and allocator generators)" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Gen = struct {
+        var seq: i32 = 100;
+
+        fn defaultRole() []const u8 {
+            return "member";
+        }
+
+        fn nextScore() i32 {
+            seq += 1;
+            return seq;
+        }
+
+        fn defaultActive() bool {
+            return true;
+        }
+
+        fn makeToken(alloc: std.mem.Allocator) ![]const u8 {
+            return std.fmt.allocPrint(alloc, "tok_{d}", .{seq});
+        }
+    };
+    Gen.seq = 100;
+
+    const Profile = struct {
+        pub const table_name = "profiles";
+
+        id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+        username: m.CharField(.{ .max_len = 50 }),
+        role: m.CharField(.{ .max_len = 24, .default = Gen.defaultRole }),
+        score: m.IntField(.{ .default = Gen.nextScore }),
+        token: m.TextField(.{ .default = Gen.makeToken }),
+        active: m.BoolField(.{ .default = Gen.defaultActive }),
+    };
+
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+
+    var s = korent.Schema{ .db = db, .allocator = allocator };
+    try s.sync(Profile);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 1. Omit all defaulted fields — every callable generator runs automatically!
+    const p1 = try korent.Model(Profile).createWithAllocator(db, arena, .{
+        .username = "ada",
+    });
+    const p2 = try korent.Model(Profile).createWithAllocator(db, arena, .{
+        .username = "grace",
+    });
+
+    try std.testing.expect(!std.mem.eql(u8, &p1.id.value.bytes, &p2.id.value.bytes));
+    try std.testing.expectEqualStrings("member", p1.role.value);
+    try std.testing.expectEqual(@as(i32, 101), p1.score.value);
+    try std.testing.expectEqualStrings("tok_101", p1.token.value);
+    try std.testing.expect(p1.active.value);
+
+    try std.testing.expectEqual(@as(i32, 102), p2.score.value);
+    try std.testing.expectEqualStrings("tok_102", p2.token.value);
+
+    // 2. Explicit values override the default function
+    const custom_id = korent.Uuid.v4(io);
+    const p3 = try korent.Model(Profile).createWithAllocator(db, arena, .{
+        .id = custom_id,
+        .username = "linus",
+        .role = "admin",
+        .score = @as(i32, 999),
+        .token = "manual_tok",
+        .active = false,
+    });
+    try std.testing.expectEqualSlices(u8, &custom_id.bytes, &p3.id.value.bytes);
+    try std.testing.expectEqualStrings("admin", p3.role.value);
+    try std.testing.expectEqual(@as(i32, 999), p3.score.value);
+    try std.testing.expectEqualStrings("manual_tok", p3.token.value);
+    try std.testing.expect(!p3.active.value);
+}

@@ -49,6 +49,16 @@ pub const ShutdownFn = config.ShutdownFn;
 pub const lifecycle = @import("core/lifecycle.zig");
 pub const AppState = lifecycle.AppState;
 pub const LifecycleFn = lifecycle.LifecycleFn;
+pub const observables = @import("core/observables.zig");
+pub const Event = observables.Event;
+pub const EventBus = observables.EventBus;
+pub const Listener = observables.Listener;
+pub const ListenerFn = observables.ListenerFn;
+pub const Listen = observables.Listen;
+pub const ListenSync = observables.ListenSync;
+pub const ListenMany = observables.ListenMany;
+pub const ListenManySync = observables.ListenManySync;
+pub const Listeners = observables.Listeners;
 
 /// Request context, HTTP status constants, and response visibility wrapper.
 pub const Context = context.Context;

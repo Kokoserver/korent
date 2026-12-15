@@ -41,6 +41,7 @@ const template_mod = @import("../template/engine.zig");
 const lifecycle = @import("lifecycle.zig");
 const metrics_mod = @import("metrics.zig");
 const errors_mod = @import("errors.zig");
+const observables = @import("observables.zig");
 
 /// Shared server state passed by `http.zig` into every route action and WebSocket upgrade.
 pub const Handler = struct {
@@ -66,6 +67,7 @@ pub const Handler = struct {
     livekit: ?config.LiveKitConfig = null,
     templates: ?*const template_mod.Engine = null,
     app: ?*lifecycle.AppState = null,
+    events: ?*observables.EventBus = null,
     openapi_json: ?[]const u8 = null,
     docs_html: ?[]const u8 = null,
     metrics: ?*metrics_mod.Metrics = null,
@@ -149,6 +151,7 @@ pub const Handler = struct {
             .livekit = self.livekit,
             .templates = self.templates,
             .app = self.app,
+            .events = self.events,
         };
     }
 
@@ -299,7 +302,12 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
     }
 
     // Step 2: Run FastAPI-style lifecycle: before_startup hooks -> optional auto-connect -> after_startup hooks.
+    var event_bus = observables.EventBus.init(io, allocator, cfg.listeners);
+    defer event_bus.deinit();
+
     var app_state = lifecycle.AppState.init(io, allocator, &cfg);
+    app_state.events = &event_bus;
+    event_bus.app = &app_state;
     defer app_state.deinit();
     try lifecycle.startup(&app_state);
     defer lifecycle.shutdown(&app_state);
@@ -342,6 +350,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .livekit = cfg.livekit,
         .templates = app_state.templates,
         .app = &app_state,
+        .events = &event_bus,
         .openapi_json = openapi_json,
         .docs_html = docs_html,
         .metrics = if (cfg.metrics_path != null) &metrics_store else null,
