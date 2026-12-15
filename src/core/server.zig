@@ -1,10 +1,10 @@
 //! HTTP server bootstrap, route mounting, built-in probes (`/health`, `/ready`),
 //! OpenAPI/Docs endpoints, middleware dispatch, and graceful POSIX signal shutdown.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.Io.Clock` monotonic timestamps: https://ziglang.org/documentation/0.16.0/std/#std.Io.Clock
-//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
-//! - `std.atomic.Value`: https://ziglang.org/documentation/0.16.0/std/#std.atomic.Value
+//! Zig 0.17.0 learning references:
+//! - `std.Io.Clock` monotonic timestamps: https://ziglang.org/documentation/0.17.0/std/#std.Io.Clock
+//! - `std.heap.ArenaAllocator`: https://ziglang.org/documentation/0.17.0/std/#std.heap.ArenaAllocator
+//! - `std.atomic.Value`: https://ziglang.org/documentation/0.17.0/std/#std.atomic.Value
 //!
 //! Assumptions & invariants:
 //! - `req.arena` is a per-request arena reset by `http.zig` after sending the response;

@@ -176,7 +176,7 @@ pub fn main(init: std.process.Init) !void {
         var sum: usize = 0;
         for (0..iters) |i| {
             const ct = korent.static.mimeType(paths[i % paths.len]);
-            sum +%= @intFromEnum(ct);
+            sum +%= @backingInt(ct);
         }
         const elapsed: i64 = @intCast(std.Io.Clock.awake.now(io).nanoseconds - t0);
         std.mem.doNotOptimizeAway(&sum);

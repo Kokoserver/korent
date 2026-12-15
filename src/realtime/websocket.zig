@@ -1,9 +1,9 @@
 //! Realtime WebSocket room `Hub` and `http.zig` `WebsocketHandler` (`Client`).
 //! Tracks room membership behind `std.Io.Mutex` and broadcasts messages to room subscribers.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Mutex
-//! - `std.StringHashMap`: https://ziglang.org/documentation/0.16.0/std/#std.hash_map.StringHashMap
+//! Zig 0.17.0 learning references:
+//! - `std.Io.Mutex`: https://ziglang.org/documentation/0.17.0/std/#std.Io.Mutex
+//! - `std.StringHashMap`: https://ziglang.org/documentation/0.17.0/std/#std.hash_map.StringHashMap
 //!
 //! Assumptions & invariants (Lock Ordering & Connection Lifetime):
 //! - Lock order is strictly `Hub.mutex` (map + reference count) OR `Room.mutex` (connection list),

@@ -1,11 +1,11 @@
 //! Kora expression lexer, recursive-descent parser, and evaluator.
 //! Built-in filters (`| title`, `| escape`, `| json`, etc.) live in `filters.zig`.
 //!
-//! Zig 0.16.0 learning references:
-//! - `@call(.never_inline, ...)`: https://ziglang.org/documentation/0.16.0/#call
+//! Zig 0.17.0 learning references:
+//! - `@call(.never_inline, ...)`: https://ziglang.org/documentation/0.17.0/#call
 //! - `std.StaticStringMap`: comptime keyword & test-name lookup
 //! - Checked integer arithmetic (`std.math.add`/`sub`/`mul`/`negate`):
-//!   https://ziglang.org/documentation/0.16.0/#Integer-Overflow
+//!   https://ziglang.org/documentation/0.17.0/#Integer-Overflow
 //!
 //! Assumptions & invariants:
 //! - **Zero-tokenize fast path**: Plain identifiers (`{ item }`) and dotted lookups

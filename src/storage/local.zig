@@ -2,8 +2,8 @@
 //! Stores, reads, and deletes objects relative to a configured root directory,
 //! enforcing strict path-traversal protection on every key.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.Io.Dir` filesystem I/O: https://ziglang.org/documentation/0.16.0/std/#std.Io.Dir
+//! Zig 0.17.0 learning references:
+//! - `std.Io.Dir` filesystem I/O: https://ziglang.org/documentation/0.17.0/std/#std.Io.Dir
 //!
 //! Assumptions & invariants:
 //! - `validateKey` MUST run before every path join; it rejects empty keys, >1024-byte keys,

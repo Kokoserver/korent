@@ -1,9 +1,9 @@
 //! Redis-backed background job queue (`JobQueue`).
 //! Serializes job structs to JSON on `enqueue` and processes them in a per-job arena inside `runWorker`.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - `std.heap.ArenaAllocator.reset` (`.retain_with_limit`):
-//!   https://ziglang.org/documentation/0.16.0/std/#std.heap.ArenaAllocator
+//!   https://ziglang.org/documentation/0.17.0/std/#std.heap.ArenaAllocator
 //!
 //! Assumptions & invariants:
 //! - `runWorker` / `runWorkers` reset `job_arena` between iterations while retaining up to

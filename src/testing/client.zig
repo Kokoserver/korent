@@ -1,9 +1,9 @@
 //! In-memory `TestClient` built on `httpz.testing` for zero-socket route, middleware,
 //! validation, and JWT authentication tests under `zig build test`.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Pointer arithmetic & slice offsets (`@intFromPtr`):
-//!   https://ziglang.org/documentation/0.16.0/#intFromPtr
+//!   https://ziglang.org/documentation/0.17.0/#intFromPtr
 //!
 //! Assumptions & invariants:
 //! - Temporary headers (e.g. `Authorization: Bearer ...`) and route matching buffers allocate

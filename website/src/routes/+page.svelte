@@ -77,7 +77,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 <main class="landing">
 	<section class="hero">
 		<div class="hero-copy">
-			<span class="eyebrow">Built for Zig 0.16.0</span>
+			<span class="eyebrow">Built for Zig 0.17.0</span>
 			<h1>A complete web framework for Zig.</h1>
 			<p class="lead">
 				Routing, validation, Postgres models, HTML templates, caching, and background workers, all

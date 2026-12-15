@@ -1,11 +1,11 @@
 //! PostgreSQL driver (`PgDriver`) implementing the database-agnostic `Database` interface
 //! on top of `pg.zig`.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Type-erased vtables via `*anyopaque`, `@ptrCast`, and `@alignCast`:
-//!   https://ziglang.org/documentation/0.16.0/#Type-Coercion
+//!   https://ziglang.org/documentation/0.17.0/#Type-Coercion
 //! - `errdefer` cleanup on statement/connection errors:
-//!   https://ziglang.org/documentation/0.16.0/#errdefer
+//!   https://ziglang.org/documentation/0.17.0/#errdefer
 //!
 //! Assumptions & invariants:
 //! - **Thread safety**: `fromPool` (`pool_vtable`) is thread-safe because each operation

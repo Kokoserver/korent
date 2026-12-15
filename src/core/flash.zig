@@ -1,10 +1,10 @@
 //! Laravel-style one-request flash messages, validation error bags, and old form input
 //! stored in a tamper-proof HMAC-SHA256 signed `HttpOnly` cookie (`korent_flash`).
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.Io.Writer.fixed`: https://ziglang.org/documentation/0.16.0/std/#std.Io.Writer.fixed
-//! - `std.crypto.timing_safe.eql`: https://ziglang.org/documentation/0.16.0/std/#std.crypto.timing_safe
-//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//! Zig 0.17.0 learning references:
+//! - `std.Io.Writer.fixed`: https://ziglang.org/documentation/0.17.0/std/#std.Io.Writer.fixed
+//! - `std.crypto.timing_safe.eql`: https://ziglang.org/documentation/0.17.0/std/#std.crypto.timing_safe
+//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.17.0/std/#std.json.parseFromSliceLeaky
 //!
 //! Assumptions & invariants:
 //! - `decode` allocates decoded JSON buffer + strings into `allocator` using

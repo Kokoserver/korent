@@ -4,11 +4,11 @@
 //! - Constant-time LiveKit webhook verification (`verifyWebhook` / `verifyWebhookAt`)
 //! - LiveKit Egress Twirp HTTP client (`startRoomRecording` / `stopRecording`)
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Streaming HMAC-SHA256 & constant-time compare (`std.crypto`):
-//!   https://ziglang.org/documentation/0.16.0/std/#std.crypto
+//!   https://ziglang.org/documentation/0.17.0/std/#std.crypto
 //! - `std.json.parseFromSliceLeaky`:
-//!   https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//!   https://ziglang.org/documentation/0.17.0/std/#std.json.parseFromSliceLeaky
 //!
 //! Assumptions & invariants:
 //! - Webhook verification enforces `alg == "HS256"` in the decoded JWT header, constant-time
@@ -217,8 +217,9 @@ pub fn verifyWebhookAt(
     var hdr_buf: [256]u8 = undefined;
     b64url.Decoder.decode(hdr_buf[0..hdr_len], header_b64) catch return error.InvalidHeader;
 
-    var claims_sfa = std.heap.stackFallback(2048, allocator);
-    var claims_arena = std.heap.ArenaAllocator.init(claims_sfa.get());
+    var claims_buf: [2048]u8 = undefined;
+    var claims_sfa = std.heap.BufferFirstAllocator.init(&claims_buf, allocator);
+    var claims_arena = std.heap.ArenaAllocator.init(claims_sfa.allocator());
     defer claims_arena.deinit();
     const scratch = claims_arena.allocator();
 
@@ -413,6 +414,6 @@ fn twirpPost(
         .response_writer = &aw.writer,
     });
 
-    if (@intFromEnum(res.status) >= 300) return error.LiveKitRequestFailed;
+    if (@backingInt(res.status) >= 300) return error.LiveKitRequestFailed;
     return aw.toOwnedSlice();
 }

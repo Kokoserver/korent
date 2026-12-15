@@ -6,13 +6,13 @@ export const gettingStartedDocs: DocPage[] = [
 		title: 'First Steps',
 		group: 'Getting Started',
 		description:
-			'Install Korent in a Zig 0.16.0 project, run your first API, inspect automatic OpenAPI docs at `/docs`, and understand every line step by step.',
+			'Install Korent in a Zig 0.17.0 project, run your first API, inspect automatic OpenAPI docs at `/docs`, and understand every line step by step.',
 		sections: [
 			{
 				id: 'requirements',
 				heading: 'Installation',
 				paragraphs: [
-					'Korent targets **Zig 0.16.0**. You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
+					'Korent targets **Zig 0.17.0**. You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
 				],
 				code: [
 					{
@@ -152,7 +152,7 @@ curl http://127.0.0.1:8080/`
 					{
 						title: 'Dispatch via `app.run(init)`',
 						detail:
-							'Zig 0.16.0 passes `init: std.process.Init` to `main`. `app.run(init)` parses built-in CLI commands (`serve`, `migrate`, `worker`, `routes`, `gen:ts`, `gen:valibot`).'
+							'Zig 0.17.0 passes `init: std.process.Init` to `main`. `app.run(init)` parses built-in CLI commands (`serve`, `migrate`, `worker`, `routes`, `gen:ts`, `gen:valibot`).'
 					}
 				],
 				callouts: [

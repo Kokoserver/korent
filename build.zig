@@ -41,9 +41,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(example);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run the minimal Korent example");
     run_step.dependOn(&run_cmd.step);
 
@@ -63,9 +61,7 @@ pub fn build(b: *std.Build) void {
 
     const run_blog_cmd = b.addRunArtifact(blog_exe);
     run_blog_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_blog_cmd.addArgs(args);
-    }
+    run_blog_cmd.addPassthruArgs();
     const run_blog_step = b.step("run-blog", "Run the Korent blog-api reference app");
     run_blog_step.dependOn(&run_blog_cmd.step);
 

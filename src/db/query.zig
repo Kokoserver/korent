@@ -2,10 +2,10 @@
 //! column projections (`exclude`, `select`), and atomic `transaction` helper.
 //! Database-agnostic: works with any `Database` driver (PostgreSQL, SQLite, MySQL, or mock).
 //!
-//! Zig 0.16.0 learning references:
-//! - Compile-time SQL projection (`comptime`): https://ziglang.org/documentation/0.16.0/#comptime
+//! Zig 0.17.0 learning references:
+//! - Compile-time SQL projection (`comptime`): https://ziglang.org/documentation/0.17.0/#comptime
 //! - Checked integer arithmetic (`std.math.mul`, `std.math.divCeil`):
-//!   https://ziglang.org/documentation/0.16.0/#Integer-Overflow
+//!   https://ziglang.org/documentation/0.17.0/#Integer-Overflow
 //! - Stack buffers (`encoding.formatUintBuf`) vs `std.fmt`
 //!
 //! Assumptions & invariants:
@@ -31,7 +31,13 @@ const encoding = @import("../core/encoding.zig");
 const Omit = projection.Omit;
 const Pick = projection.Pick;
 
-pub const OrderDir = enum { asc, desc };
+/// Sort direction for `Query(T).orderBy(...)`.
+pub const OrderDir = enum {
+    /// Ascending order (`ASC`).
+    asc,
+    /// Descending order (`DESC`).
+    desc,
+};
 
 /// Comparison operators supported by typed `Query(T).where*` builders.
 pub const FilterOp = enum {
@@ -61,18 +67,25 @@ pub const max_query_filters: usize = 16;
 /// Standard paginated response envelope returned by `Query(T).paginate(...)`.
 pub fn Page(comptime T: type) type {
     return struct {
+        /// Rows on the current page.
         items: []T,
+        /// Total number of matching rows across all pages.
         total: i64,
+        /// 1-based current page number.
         page: usize,
+        /// Requested page size.
         per_page: usize,
+        /// Total number of pages (`ceil(total / per_page)`).
         total_pages: usize,
     };
 }
 
-/// A page of rows and the cursor to pass to the next request, if more rows exist.
+/// Keyset pagination response returned by `Query(T).paginateAfter(...)`.
 pub fn CursorPage(comptime T: type, comptime Key: type) type {
     return struct {
+        /// Rows on the current page.
         items: []T,
+        /// Cursor value to pass to the next request, or `null` when no more rows exist.
         next_cursor: ?Key,
     };
 }
@@ -527,25 +540,25 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         pub fn updateWhere(self: Self, patch: anytype, where_sql: []const u8, where_args: anytype) !usize {
             const db = self.db orelse return error.DatabaseNotConfigured;
             const PatchT = @TypeOf(patch);
-            const p_fields = @typeInfo(PatchT).@"struct".fields;
-            if (p_fields.len == 0) @compileError("updateWhere() patch struct cannot be empty");
+            const p_names = @typeInfo(PatchT).@"struct".field_names;
+            if (p_names.len == 0) @compileError("updateWhere() patch struct cannot be empty");
 
             const set_clause = comptime blk: {
                 @setEvalBranchQuota(500_000);
                 var s: []const u8 = "";
-                for (p_fields, 0..) |pf, i| {
-                    if (!@hasField(BaseT, pf.name)) {
-                        @compileError("Field '" ++ pf.name ++ "' does not exist on model " ++ @typeName(BaseT));
+                for (p_names, 0..) |pf_name, i| {
+                    if (!@hasField(BaseT, pf_name)) {
+                        @compileError("Field '" ++ pf_name ++ "' does not exist on model " ++ @typeName(BaseT));
                     }
                     if (i > 0) s = s ++ ", ";
-                    s = s ++ pf.name ++ " = " ++ std.fmt.comptimePrint("${d}", .{i + 1});
+                    s = s ++ pf_name ++ " = " ++ std.fmt.comptimePrint("${d}", .{i + 1});
                 }
                 break :blk s;
             };
 
             // On SQLite/MySQL (`?`), placeholders are positional so shifting `$N` is unnecessary.
             const raw_sql = if (db.dialect == .postgres) blk: {
-                const shifted_where = try shiftPlaceholders(self.allocator, where_sql, p_fields.len);
+                const shifted_where = try shiftPlaceholders(self.allocator, where_sql, p_names.len);
                 defer self.allocator.free(shifted_where);
                 break :blk try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{shifted_where});
             } else try std.fmt.allocPrint(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET " ++ set_clause ++ " WHERE {s}", .{where_sql});
@@ -555,12 +568,12 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             defer if (formatted.owned) self.allocator.free(formatted.sql);
 
             const w_params = db_iface.tupleToValues(where_args);
-            var all_params: [p_fields.len + w_params.len]db_iface.Value = undefined;
-            inline for (p_fields, 0..) |pf, i| {
-                all_params[i] = db_iface.Value.from(@field(patch, pf.name));
+            var all_params: [p_names.len + w_params.len]db_iface.Value = undefined;
+            inline for (p_names, 0..) |pf_name, i| {
+                all_params[i] = db_iface.Value.from(@field(patch, pf_name));
             }
             for (w_params, 0..) |wp, i| {
-                all_params[p_fields.len + i] = wp;
+                all_params[p_names.len + i] = wp;
             }
             return try db.exec(formatted.sql, &all_params);
         }
@@ -612,12 +625,33 @@ fn shiftPlaceholders(allocator: std.mem.Allocator, sql: []const u8, offset: usiz
     return out.toOwnedSlice(allocator);
 }
 
+/// Chainable, comptime-checked SQL query builder for model `T` (omitting `T.hidden` columns by default).
+///
+/// Supports `.whereEq`, `.whereGte`, `.whereLike`, `.orderBy`, `.limit`, `.offset`,
+/// `.fetch`, `.paginate`, `.count`, `.updateWhere`, `.deleteWhere`, and column projections (`.select` / `.excludeFields`).
+///
+/// Example:
+/// ```zig
+/// const page = try korent.Query(Post).fromDatabase(ctx.db)
+///     .whereEq(.published, true)
+///     .orderBy(.created_at, .desc)
+///     .paginate(1, 20);
+/// ```
 pub fn Query(comptime T: type) type {
     @setEvalBranchQuota(500_000);
     return ProjectedQuery(T, projection.OmitHidden(T));
 }
 
-/// Runs a callback inside a database transaction; rolls back automatically on any error.
+/// Runs `func(tx, ctx)` inside a database transaction, committing on success and rolling back on any error.
+///
+/// Example:
+/// ```zig
+/// try korent.transaction(db, .{ .user_id = id }, struct {
+///     fn run(tx: korent.Db, state: anytype) !void {
+///         _ = try korent.Model(User).deleteById(tx, state.user_id);
+///     }
+/// }.run);
+/// ```
 pub fn transaction(db: Database, ctx: anytype, comptime func: anytype) !void {
     const tx = try db.begin();
     defer tx.release();

@@ -12,11 +12,11 @@
 //!   - Built-in filters: `title`, `capitalize`, `lower`, `upper`, `trim`, `urlencode`, `escape`/`e`, `safe`,
 //!     `default`/`d`, `length`/`count`, `join`, `replace`, `truncate`, `first`, `last`, `reverse`, `abs`, `int`, `string`, `json`
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - `std.heap.ArenaAllocator` & `std.heap.stackFallback`:
-//!   https://ziglang.org/documentation/0.16.0/#Memory
-//! - `errdefer`: https://ziglang.org/documentation/0.16.0/#errdefer
-//! - Function pointers & `*anyopaque` callbacks: https://ziglang.org/documentation/0.16.0/#Pointers
+//!   https://ziglang.org/documentation/0.17.0/#Memory
+//! - `errdefer`: https://ziglang.org/documentation/0.17.0/#errdefer
+//! - Function pointers & `*anyopaque` callbacks: https://ziglang.org/documentation/0.17.0/#Pointers
 //!
 //! Architecture & assumptions:
 //! - **Pipeline**: `lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` (`RenderState`)
@@ -211,8 +211,9 @@ pub const Engine = struct {
 
     /// Resolves a named route into a concrete URL path (substituting `:param` segments and appending extra params as query strings).
     pub fn urlFor(self: *const Engine, out_allocator: std.mem.Allocator, route_name: []const u8, params: anytype) Error![]u8 {
-        var sfa = std.heap.stackFallback(1024, out_allocator);
-        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
+        var sfa_buf: [1024]u8 = undefined;
+        var sfa = std.heap.BufferFirstAllocator.init(&sfa_buf, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
@@ -247,8 +248,9 @@ pub const Engine = struct {
     ) Error![]u8 {
         try validateTemplateName(name);
 
-        var sfa = std.heap.stackFallback(4096, out_allocator);
-        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
+        var sfa_buf: [4096]u8 = undefined;
+        var sfa = std.heap.BufferFirstAllocator.init(&sfa_buf, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
@@ -315,8 +317,9 @@ pub const Engine = struct {
     }
 
     pub fn renderStringWithAllocator(self: *const Engine, out_allocator: std.mem.Allocator, source: []const u8, context: anytype) Error![]u8 {
-        var sfa = std.heap.stackFallback(4096, out_allocator);
-        var arena_state = std.heap.ArenaAllocator.init(sfa.get());
+        var sfa_buf: [4096]u8 = undefined;
+        var sfa = std.heap.BufferFirstAllocator.init(&sfa_buf, out_allocator);
+        var arena_state = std.heap.ArenaAllocator.init(sfa.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 

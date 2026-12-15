@@ -2,11 +2,11 @@
 //! in-memory TTL cache (`MemoryCache`) and Redis (`redis.Client`) behind one API.
 //! Includes typed JSON helpers (`getJson`, `setJson`, `getOrSet`).
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Reader/writer locks (`std.Io.RwLock`): concurrent shared readers, exclusive writers
-//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.17.0/#Tagged-union
 //! - Monotonic clock (`std.Io.Clock.awake`): immune to NTP wall-clock jumps
-//! - `errdefer` cleanup: https://ziglang.org/documentation/0.16.0/#errdefer
+//! - `errdefer` cleanup: https://ziglang.org/documentation/0.17.0/#errdefer
 //!
 //! Assumptions & invariants:
 //! - **Concurrency**: `MemoryCache` guards its hash map with `std.Io.RwLock` so concurrent

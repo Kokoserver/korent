@@ -1,7 +1,7 @@
 //! Unified `Storage` tagged union wrapping `LocalBackend` and `S3Backend` behind one API.
 //!
-//! Zig 0.16.0 learning references:
-//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.16.0/#Tagged-union
+//! Zig 0.17.0 learning references:
+//! - Tagged unions (`union(enum)`): https://ziglang.org/documentation/0.17.0/#Tagged-union
 //!
 //! Assumptions & invariants:
 //! - Callers own slices returned by `get`, `presignGet`, `presignPut`, `presignPutWithContentType`,

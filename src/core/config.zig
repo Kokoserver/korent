@@ -195,17 +195,17 @@ pub fn Worker(queue: []const u8, handler: WorkerFn) WorkerConfig {
 
 /// Converts a tuple of workers into a slice, making worker groups easy to declare.
 pub fn Workers(comptime workers: anytype) []const WorkerConfig {
-    const fields = switch (@typeInfo(@TypeOf(workers))) {
-        .@"struct" => |tuple| if (tuple.is_tuple) tuple.fields else @compileError("Workers() expects a tuple literal"),
+    const tuple = switch (@typeInfo(@TypeOf(workers))) {
+        .@"struct" => |t| if (t.is_tuple) t else @compileError("Workers() expects a tuple literal"),
         else => @compileError("Workers() expects a tuple literal"),
     };
 
     const WorkerStorage = struct {
-        const items: [fields.len]WorkerConfig = blk: {
-            var result: [fields.len]WorkerConfig = undefined;
-            for (fields, 0..) |field, i| {
-                if (field.type != WorkerConfig) @compileError("Workers() items must be Worker values");
-                const worker = @field(workers, field.name);
+        const items: [tuple.field_names.len]WorkerConfig = blk: {
+            var result: [tuple.field_names.len]WorkerConfig = undefined;
+            for (tuple.field_names, tuple.field_types, 0..) |field_name, field_type, i| {
+                if (field_type != WorkerConfig) @compileError("Workers() items must be Worker values");
+                const worker = @field(workers, field_name);
                 for (result[0..i]) |existing| {
                     if (std.mem.eql(u8, existing.queue, worker.queue)) {
                         @compileError("Workers() queue names must be unique");

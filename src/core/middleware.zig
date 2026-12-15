@@ -2,10 +2,10 @@
 //! Attaches sanitized `X-Request-ID`, baseline security headers, optional CORS preflight,
 //! optional CSRF protection, and optional Redis/in-memory rate limiting before any route runs.
 //!
-//! Zig 0.16.0 learning references:
-//! - Mutual exclusion (`std.Io.Mutex`): https://ziglang.org/documentation/0.16.0/#toc-Concurrency
-//! - Compile-time closures via `comptime`: https://ziglang.org/documentation/0.16.0/#comptime
-//! - `errdefer` cleanup: https://ziglang.org/documentation/0.16.0/#errdefer
+//! Zig 0.17.0 learning references:
+//! - Mutual exclusion (`std.Io.Mutex`): https://ziglang.org/documentation/0.17.0/#toc-Concurrency
+//! - Compile-time closures via `comptime`: https://ziglang.org/documentation/0.17.0/#comptime
+//! - `errdefer` cleanup: https://ziglang.org/documentation/0.17.0/#errdefer
 //!
 //! Assumptions & invariants:
 //! - `beforeRequestWithLimiter` executes on EVERY request on the hot path: fixed error

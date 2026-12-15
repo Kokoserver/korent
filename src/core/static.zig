@@ -1,9 +1,9 @@
 //! Static asset route builder with O(1) MIME-type lookup, caching headers,
 //! and directory traversal protection.
 //!
-//! Zig 0.16.0 learning references:
-//! - Slices and pointer/index bounds checking: https://ziglang.org/documentation/0.16.0/#Slices
-//! - Tagged error unions & `switch`: https://ziglang.org/documentation/0.16.0/#Errors
+//! Zig 0.17.0 learning references:
+//! - Slices and pointer/index bounds checking: https://ziglang.org/documentation/0.17.0/#Slices
+//! - Tagged error unions & `switch`: https://ziglang.org/documentation/0.17.0/#Errors
 //!
 //! Assumptions & invariants:
 //! - `Static` and `StaticSpa` read files directly from `root_dir` relative to the current

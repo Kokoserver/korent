@@ -2,9 +2,9 @@
 //! Generates cryptographic S256 PKCE verifier/challenge pairs, state tokens, authorization URLs,
 //! and exchanges authorization codes for tokens via `std.http.Client`.
 //!
-//! Zig 0.16.0 learning references:
-//! - `std.http.Client`: https://ziglang.org/documentation/0.16.0/std/#std.http.Client
-//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.16.0/std/#std.json.parseFromSliceLeaky
+//! Zig 0.17.0 learning references:
+//! - `std.http.Client`: https://ziglang.org/documentation/0.17.0/std/#std.http.Client
+//! - `std.json.parseFromSliceLeaky`: https://ziglang.org/documentation/0.17.0/std/#std.json.parseFromSliceLeaky
 //!
 //! Assumptions & invariants:
 //! - `exchangeCode` allocates the returned `TokenResponse` strings into `allocator` with
@@ -163,7 +163,7 @@ pub fn exchangeCode(
         .response_writer = &aw.writer,
     });
 
-    if (@intFromEnum(res.status) >= 300) return error.OAuthTokenExchangeFailed;
+    if (@backingInt(res.status) >= 300) return error.OAuthTokenExchangeFailed;
 
     return std.json.parseFromSliceLeaky(TokenResponse, allocator, aw.written(), .{
         .ignore_unknown_fields = true,

@@ -1,11 +1,11 @@
 //! Pure-Zig S3-compatible object storage backend using AWS SigV4 (`AWS4-HMAC-SHA256`)
 //! and path-style URLs (`{endpoint}/{bucket}/{key}`) for AWS S3, Cloudflare R2, MinIO, and Contabo.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Streaming SHA-256 & HMAC-SHA256 (`std.crypto`):
-//!   https://ziglang.org/documentation/0.16.0/std/#std.crypto
+//!   https://ziglang.org/documentation/0.17.0/std/#std.crypto
 //! - `std.Uri.parse` & `std.http.Client`:
-//!   https://ziglang.org/documentation/0.16.0/std/#std.Uri
+//!   https://ziglang.org/documentation/0.17.0/std/#std.Uri
 //!
 //! Assumptions & invariants:
 //! - Path-style addressing (`/{bucket}/{encoded_key}`) is used for all S3 operations and
@@ -45,9 +45,10 @@ pub const S3Backend = struct {
     /// falling back to `{endpoint}/{bucket}/{key}`.
     pub fn publicUrl(self: S3Backend, allocator: std.mem.Allocator, key: []const u8) ![]u8 {
         const clean_key = std.mem.trimStart(u8, key, "/");
-        var enc_sfa = std.heap.stackFallback(512, allocator);
+        var enc_buf: [512]u8 = undefined;
+        var enc_sfa = std.heap.BufferFirstAllocator.init(&enc_buf, allocator);
         var enc_list: std.ArrayList(u8) = .empty;
-        const enc_alloc = enc_sfa.get();
+        const enc_alloc = enc_sfa.allocator();
         defer enc_list.deinit(enc_alloc);
         try encoding.appendPercentEncoded(enc_alloc, &enc_list, clean_key, false);
 
@@ -107,8 +108,9 @@ pub const S3Backend = struct {
     ) ![]u8 {
         if (expires_seconds == 0 or expires_seconds > 604_800) return error.InvalidExpires;
 
-        var scratch_sfa = std.heap.stackFallback(2048, allocator);
-        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        var scratch_buf: [2048]u8 = undefined;
+        var scratch_sfa = std.heap.BufferFirstAllocator.init(&scratch_buf, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.allocator());
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
 
@@ -180,8 +182,9 @@ pub const S3Backend = struct {
         payload: []const u8,
         content_type: ?[]const u8,
     ) ![]u8 {
-        var scratch_sfa = std.heap.stackFallback(2048, allocator);
-        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        var scratch_buf: [2048]u8 = undefined;
+        var scratch_sfa = std.heap.BufferFirstAllocator.init(&scratch_buf, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.allocator());
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
 
@@ -226,7 +229,7 @@ pub const S3Backend = struct {
             .response_writer = &aw.writer,
         });
 
-        if (@intFromEnum(res.status) >= 300) {
+        if (@backingInt(res.status) >= 300) {
             return error.S3RequestFailed;
         }
         return aw.toOwnedSlice();
@@ -247,8 +250,9 @@ pub const S3Backend = struct {
         payload: []const u8,
         epoch_secs: u64,
     ) !SignedHeaders {
-        var scratch_sfa = std.heap.stackFallback(512, allocator);
-        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.get());
+        var scratch_buf: [512]u8 = undefined;
+        var scratch_sfa = std.heap.BufferFirstAllocator.init(&scratch_buf, allocator);
+        var scratch_arena = std.heap.ArenaAllocator.init(scratch_sfa.allocator());
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
 

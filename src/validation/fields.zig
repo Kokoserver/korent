@@ -2,12 +2,12 @@
 //! Supports strings, emails, URLs, slugs, passwords, phones, ISO dates, choices,
 //! booleans, bounded integers/floats, arrays, dynamic JSON objects, optionals, and cross-field rules.
 //!
-//! Zig 0.16.0 learning references:
+//! Zig 0.17.0 learning references:
 //! - Compile-time type reflection (`@typeInfo`, `@hasDecl`, `@hasField`):
-//!   https://ziglang.org/documentation/0.16.0/#Type-Reflection
+//!   https://ziglang.org/documentation/0.17.0/#Type-Reflection
 //! - Compile-time generics (`fn(comptime opts: ...) type`):
-//!   https://ziglang.org/documentation/0.16.0/#comptime
-//! - `inline for` over struct fields: https://ziglang.org/documentation/0.16.0/#inline-for
+//!   https://ziglang.org/documentation/0.17.0/#comptime
+//! - `inline for` over struct fields: https://ziglang.org/documentation/0.17.0/#inline-for
 //!
 //! Assumptions & invariants:
 //! - **Zero-allocation valid path**: `validateStruct` tracks nested field/array paths on the
@@ -25,8 +25,11 @@
 const std = @import("std");
 const encoding = @import("../core/encoding.zig");
 
+/// A single validation failure returned in 422 Unprocessable Entity responses.
 pub const FieldError = struct {
+    /// Dot/bracket path to the invalid field (e.g. `"email"`, `"items[2].title"`, or `"_root"`).
     field: []const u8,
+    /// Human-readable validation error message.
     message: []const u8,
 };
 
@@ -42,15 +45,35 @@ pub fn stringifyJsonValue(value: anytype, jw: anytype) !void {
 // String & Text Validators
 // ============================================================================
 
+/// Configuration options for `StringField`.
 pub const StringOpts = struct {
+    /// Minimum allowed byte length (default `0`).
     min_len: usize = 0,
+    /// Maximum allowed byte length (default unbounded).
     max_len: usize = std.math.maxInt(usize),
+    /// Rejects empty or whitespace-only strings when `true`.
     not_blank: bool = false,
+    /// Restricts characters to ASCII letters and digits (`A-Z`, `a-z`, `0-9`) when `true`.
     alphanumeric: bool = false,
+    /// Requires the string to start with this exact prefix when set.
     prefix: ?[]const u8 = null,
+    /// Requires the string to end with this exact suffix when set.
     suffix: ?[]const u8 = null,
 };
 
+/// Validated string field for JSON bodies, forms, and query parameters.
+///
+/// Unwraps to `.value: []const u8`, validates length/content rules automatically in route
+/// extractors (`korent.Body`, `korent.Form`, `korent.QueryParams`), and emits OpenAPI
+/// `minLength`/`maxLength` constraints.
+///
+/// Example:
+/// ```zig
+/// const CreatePost = struct {
+///     title: v.StringField(.{ .min_len = 3, .max_len = 200, .not_blank = true }),
+///     handle: v.StringField(.{ .min_len = 2, .alphanumeric = true }),
+/// };
+/// ```
 pub fn StringField(comptime opts: StringOpts) type {
     return struct {
         pub const is_validated_field = true;
@@ -92,6 +115,17 @@ pub fn StringField(comptime opts: StringOpts) type {
     };
 }
 
+/// Validated email address field (`local@domain.tld`, max 254 bytes, no whitespace/control chars).
+///
+/// Emits OpenAPI `type: "string", format: "email"`. Access the raw slice via `.value`.
+///
+/// Example:
+/// ```zig
+/// const LoginInput = struct {
+///     email: v.EmailField,
+///     password: v.StringField(.{ .min_len = 8 }),
+/// };
+/// ```
 pub const EmailField = struct {
     pub const is_validated_field = true;
     pub const ValueType = []const u8;
@@ -123,6 +157,14 @@ pub const EmailField = struct {
     }
 };
 
+/// Validated HTTP/HTTPS URL field (must start with `http://` or `https://` with a non-empty host).
+///
+/// Emits OpenAPI `type: "string", format: "uri"`. Access the raw slice via `.value`.
+///
+/// Example:
+/// ```zig
+/// website: ?v.UrlField = null,
+/// ```
 pub const UrlField = struct {
     pub const is_validated_field = true;
     pub const ValueType = []const u8;
@@ -155,11 +197,20 @@ pub const UrlField = struct {
     }
 };
 
+/// Configuration options for `SlugField`.
 pub const SlugOpts = struct {
+    /// Minimum allowed slug length (default `1`).
     min_len: usize = 1,
+    /// Maximum allowed slug length (default `100`).
     max_len: usize = 100,
 };
 
+/// Validated URL-safe slug field (lowercase ASCII `a-z`, `0-9`, and `-`; no leading/trailing hyphen).
+///
+/// Example:
+/// ```zig
+/// slug: v.SlugField(.{ .min_len = 2, .max_len = 80 }),
+/// ```
 pub fn SlugField(comptime opts: SlugOpts) type {
     return struct {
         pub const is_validated_field = true;
@@ -194,15 +245,30 @@ pub fn SlugField(comptime opts: SlugOpts) type {
     };
 }
 
+/// Configuration options for `PasswordField`.
 pub const PasswordOpts = struct {
+    /// Minimum password length (default `8`).
     min_len: usize = 8,
+    /// Maximum password length (default `128`).
     max_len: usize = 128,
+    /// Requires at least one uppercase ASCII letter (`A-Z`) when `true` (default `true`).
     require_upper: bool = true,
+    /// Requires at least one lowercase ASCII letter (`a-z`) when `true` (default `true`).
     require_lower: bool = true,
+    /// Requires at least one ASCII digit (`0-9`) when `true` (default `true`).
     require_digit: bool = true,
+    /// Requires at least one non-alphanumeric symbol when `true` (default `false`).
     require_special: bool = false,
 };
 
+/// Validated password field with configurable length and character-class rules.
+///
+/// Emits OpenAPI `type: "string", format: "password"`.
+///
+/// Example:
+/// ```zig
+/// password: v.PasswordField(.{ .min_len = 10, .require_special = true }),
+/// ```
 pub fn PasswordField(comptime opts: PasswordOpts) type {
     return struct {
         pub const is_validated_field = true;
@@ -244,6 +310,12 @@ pub fn PasswordField(comptime opts: PasswordOpts) type {
     };
 }
 
+/// Validated phone number field (7–15 digits; allows leading `+`, spaces, hyphens, and parentheses).
+///
+/// Example:
+/// ```zig
+/// phone: ?v.PhoneField = null,
+/// ```
 pub const PhoneField = struct {
     pub const is_validated_field = true;
     pub const ValueType = []const u8;
@@ -279,6 +351,14 @@ pub const PhoneField = struct {
     }
 };
 
+/// Validated ISO-8601 calendar date field (`YYYY-MM-DD`, including per-month day and leap-year checks).
+///
+/// Emits OpenAPI `type: "string", format: "date"`.
+///
+/// Example:
+/// ```zig
+/// birth_date: v.DateField,
+/// ```
 pub const DateField = struct {
     pub const is_validated_field = true;
     pub const ValueType = []const u8;
@@ -320,6 +400,13 @@ pub const DateField = struct {
 };
 
 /// Validates that a string matches one of the comptime-provided allowed values.
+///
+/// Emits OpenAPI `enum` values and a TypeScript string union in `gen:ts`.
+///
+/// Example:
+/// ```zig
+/// role: v.ChoiceField(&.{ "admin", "editor", "member" }),
+/// ```
 pub fn ChoiceField(comptime choices: []const []const u8) type {
     return struct {
         pub const is_validated_field = true;
@@ -402,9 +489,9 @@ pub const BooleanField = BoolField(.{});
 /// Example: `IntField(.{ .min = 18, .max = 120 })` or `IntField(.{ .min = 1, .max = 50, .type = u6 })`.
 pub fn IntField(comptime opts: anytype) type {
     const OptsT = @TypeOf(opts);
-    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
-        if (!std.mem.eql(u8, f.name, "min") and !std.mem.eql(u8, f.name, "max") and !std.mem.eql(u8, f.name, "type")) {
-            @compileError("Unknown IntField option: '" ++ f.name ++ "' (expected min, max, or type)");
+    inline for (@typeInfo(OptsT).@"struct".field_names) |field_name| {
+        if (!std.mem.eql(u8, field_name, "min") and !std.mem.eql(u8, field_name, "max") and !std.mem.eql(u8, field_name, "type")) {
+            @compileError("Unknown IntField option: '" ++ field_name ++ "' (expected min, max, or type)");
         }
     }
     const T: type = if (@hasField(OptsT, "type")) opts.type else i64;
@@ -443,9 +530,9 @@ pub fn IntField(comptime opts: anytype) type {
 /// Example: `FloatField(.{ .min = 0.0, .max = 100.0 })` or `FloatField(.{ .min = 0.0, .type = f32 })`.
 pub fn FloatField(comptime opts: anytype) type {
     const OptsT = @TypeOf(opts);
-    inline for (@typeInfo(OptsT).@"struct".fields) |f| {
-        if (!std.mem.eql(u8, f.name, "min") and !std.mem.eql(u8, f.name, "max") and !std.mem.eql(u8, f.name, "type")) {
-            @compileError("Unknown FloatField option: '" ++ f.name ++ "' (expected min, max, or type)");
+    inline for (@typeInfo(OptsT).@"struct".field_names) |field_name| {
+        if (!std.mem.eql(u8, field_name, "min") and !std.mem.eql(u8, field_name, "max") and !std.mem.eql(u8, field_name, "type")) {
+            @compileError("Unknown FloatField option: '" ++ field_name ++ "' (expected min, max, or type)");
         }
     }
     const T: type = if (@hasField(OptsT, "type")) opts.type else f64;
@@ -482,12 +569,24 @@ pub fn FloatField(comptime opts: anytype) type {
 // Array / List Validator
 // ============================================================================
 
+/// Configuration options for `ArrayField`.
 pub const ArrayOpts = struct {
+    /// Minimum number of elements required (default `0`).
     min_items: usize = 0,
+    /// Maximum number of elements allowed (default unbounded).
     max_items: usize = std.math.maxInt(usize),
+    /// Rejects duplicate elements when `true` (default `false`).
     unique: bool = false,
 };
 
+/// Validated array/list field with length bounds, optional uniqueness, and recursive element validation.
+///
+/// Access elements via `.items: []const ElemT`.
+///
+/// Example:
+/// ```zig
+/// tags: v.ArrayField(v.SlugField(.{}), .{ .min_items = 1, .max_items = 5, .unique = true }),
+/// ```
 pub fn ArrayField(comptime ElemT: type, comptime opts: ArrayOpts) type {
     return struct {
         pub const is_validated_field = true;
@@ -536,13 +635,26 @@ fn elemEql(comptime T: type, a: T, b: T) bool {
 // Dynamic JSON Object Validator (for arbitrary key-value embedded objects)
 // ============================================================================
 
+/// Configuration options for `ObjectField`.
 pub const ObjectOpts = struct {
+    /// Minimum number of keys required in the JSON object (default `0`).
     min_keys: usize = 0,
+    /// Maximum number of keys allowed in the JSON object (default unbounded).
     max_keys: usize = std.math.maxInt(usize),
+    /// Keys that must be present in the JSON object.
     required_keys: []const []const u8 = &.{},
+    /// Whitelist of permitted keys; any other key fails validation when non-null.
     allowed_keys: ?[]const []const u8 = null,
 };
 
+/// Validated dynamic JSON object field (`std.json.ObjectMap`) with key count and allow/require rules.
+///
+/// Access entries via `.get("key")` or `.map`. Emits `Record<string, unknown>` in `gen:ts`.
+///
+/// Example:
+/// ```zig
+/// metadata: v.ObjectField(.{ .max_keys = 10, .required_keys = &.{"source"} }),
+/// ```
 pub fn ObjectField(comptime opts: ObjectOpts) type {
     return struct {
         pub const is_validated_field = true;
@@ -693,11 +805,11 @@ fn validateStructInner(
     errors: *std.ArrayList(FieldError),
 ) !void {
     const T = @TypeOf(value);
-    const fields = @typeInfo(T).@"struct".fields;
+    const field_names = @typeInfo(T).@"struct".field_names;
 
-    inline for (fields) |f| {
-        const field_val = @field(value, f.name);
-        const node = PathNode{ .parent = parent_path, .seg = .{ .field = f.name } };
+    inline for (field_names) |field_name| {
+        const field_val = @field(value, field_name);
+        const node = PathNode{ .parent = parent_path, .seg = .{ .field = field_name } };
         try validateValue(allocator, field_val, prefix, &node, errors);
     }
 
