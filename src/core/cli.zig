@@ -89,6 +89,8 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         try runMakeMigrationArgsWithConfig(io, allocator, &args, cfg);
     } else if (std.mem.eql(u8, cmd, "make:app") or std.mem.eql(u8, cmd, "create:app") or std.mem.eql(u8, cmd, "--app")) {
         try runMakeAppArgs(io, allocator, &args);
+    } else if (std.mem.eql(u8, cmd, "test")) {
+        try runTestArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "deploy")) {
         try runDeployArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "worker")) {
@@ -1011,5 +1013,24 @@ pub fn scaffoldAppModule(
             \\    korent.Include("/api/{s}/{s}", {s}.{s}_routes).name("{s}").tag("{s}"),
             \\
         , .{ opts.dir, snake, snake, snake, ver, snake, snake, ver, snake, pascal });
+    }
+}
+
+/// Runs `zig build test` (forwarding any extra CLI flags such as `--summary all` or `-Doptimize=ReleaseSafe`).
+pub fn runTestArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(allocator);
+    try argv.appendSlice(allocator, &.{ "zig", "build", "test" });
+    while (args.next()) |arg| {
+        try argv.append(allocator, arg);
+    }
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+    });
+    const term = try child.wait(io);
+    switch (term) {
+        .exited => |code| if (code != 0) return error.TestsFailed,
+        else => return error.TestsFailed,
     }
 }

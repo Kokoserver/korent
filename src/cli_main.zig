@@ -40,6 +40,11 @@ pub fn main(init: std.process.Init) !void {
         try korent.cli.runMakeMigrationArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "make:app") or std.mem.eql(u8, cmd, "create:app") or std.mem.eql(u8, cmd, "--app")) {
         try korent.cli.runMakeAppArgs(io, allocator, &args);
+    } else if (std.mem.eql(u8, cmd, "test")) {
+        korent.cli.runTestArgs(io, allocator, &args) catch |err| switch (err) {
+            error.TestsFailed => std.process.exit(1),
+            else => return err,
+        };
     } else if (std.mem.eql(u8, cmd, "deploy")) {
         try korent.cli.runDeployArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "dev")) {
@@ -77,6 +82,7 @@ fn printUsage() void {
         \\  korent deploy <fly|railway|vps> [--app <name>] [--region <iad>] [--domain <host>] [--bin <name>]
         \\                                        Generate production Dockerfile & deployment config
         \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>]  Watch src/ & auto-reload
+        \\  korent test [zig-build-args...]       Run the project test suite (`zig build test`)
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message
         \\
