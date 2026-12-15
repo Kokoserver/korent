@@ -69,3 +69,75 @@ jobs:
           zig build run-blog -- migrate
           zig build run-blog -- migrate:rollback
           zig build run-blog -- migrate
+
+      - name: Run Live E2E HTTP Flow Against Blog API
+        env:
+          PORT: 8080
+          DEBUG: "false"
+          DATABASE_URL: postgres://korent:korent@127.0.0.1:5432/korent_blog
+          REDIS_URL: redis://127.0.0.1:6379/0
+          CACHE_REDIS_URL: redis://127.0.0.1:6379/1
+          TEMPLATES_DIR: examples/blog-api/templates
+        run: |
+          set -euo pipefail
+          zig build
+          ./zig-out/bin/blog-api serve &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"status"'
+          curl -fsS http://127.0.0.1:8080/ready | grep -q '"status"'
+          curl -fsS http://127.0.0.1:8080/openapi.json | jq -e '.openapi' >/dev/null
+
+          # 1. Register user
+          REG_RES=$(curl -fsS -w "\n%{http_code}" -X POST http://127.0.0.1:8080/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"username":"ada123","email":"ada@example.com","password":"Password123"}')
+          test "$(echo "$REG_RES" | tail -n1)" = "201"
+
+          # 2. Login and get Bearer token
+          LOGIN_RES=$(curl -fsS -X POST http://127.0.0.1:8080/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"ada@example.com","password":"Password123"}')
+          TOKEN=$(echo "$LOGIN_RES" | jq -r '.access_token')
+          test -n "$TOKEN" -a "$TOKEN" != "null"
+
+          # 3. Authenticated /auth/me (must strip password_hash)
+          ME_RES=$(curl -fsS http://127.0.0.1:8080/auth/me \
+            -H "Authorization: Bearer $TOKEN")
+          echo "$ME_RES" | jq -e '.username == "ada123"' >/dev/null
+          if echo "$ME_RES" | grep -q "password_hash"; then
+            echo "ERROR: password_hash leaked in /auth/me" >&2
+            exit 1
+          fi
+
+          # 4. Create, fetch, update, and delete a post
+          POST_RES=$(curl -fsS -X POST http://127.0.0.1:8080/posts \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"title":"Hello Korent","slug":"hello-korent","body":"Live E2E body","published":true}')
+          POST_ID=$(echo "$POST_RES" | jq -r '.id')
+          test -n "$POST_ID" -a "$POST_ID" != "null"
+
+          curl -fsS http://127.0.0.1:8080/posts | jq -e --arg id "$POST_ID" 'any(.[]; .id == $id)' >/dev/null
+          curl -fsS "http://127.0.0.1:8080/posts/$POST_ID" | jq -e '.post.title == "Hello Korent"' >/dev/null
+
+          curl -fsS -X PUT "http://127.0.0.1:8080/posts/$POST_ID" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"title":"Updated Korent","body":"Updated E2E body"}' | jq -e '.title == "Updated Korent"' >/dev/null
+
+          DEL_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE "http://127.0.0.1:8080/posts/$POST_ID" \
+            -H "Authorization: Bearer $TOKEN")
+          test "$DEL_STATUS" = "200" -o "$DEL_STATUS" = "204"
+
+          # 5. Prometheus metrics endpoint
+          curl -fsS http://127.0.0.1:8080/metrics | grep -q "korent_http_requests_total"
+          echo "All live E2E HTTP checks passed!"

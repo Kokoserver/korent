@@ -67,6 +67,24 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         var pool = try db_pool.connect(io, allocator, db_cfg);
         defer pool.deinit();
         try migrate.rollbackLast(pool, allocator, cfg.migrations);
+    } else if (std.mem.eql(u8, cmd, "seed")) {
+        const db_cfg = cfg.db orelse return error.DatabaseNotConfigured;
+        var pool = try db_pool.connect(io, allocator, db_cfg);
+        defer pool.deinit();
+        const filter_name = args.next();
+        _ = try migrate.runSeeders(io, allocator, pool, cfg.seeders, filter_name);
+    } else if (std.mem.eql(u8, cmd, "db:reset")) {
+        const db_cfg = cfg.db orelse return error.DatabaseNotConfigured;
+        var pool = try db_pool.connect(io, allocator, db_cfg);
+        defer pool.deinit();
+        try migrate.reset(pool, allocator, cfg.migrations);
+        var run_seed = false;
+        while (args.next()) |flag| {
+            if (std.mem.eql(u8, flag, "--seed")) run_seed = true;
+        }
+        if (run_seed and cfg.seeders.len > 0) {
+            _ = try migrate.runSeeders(io, allocator, pool, cfg.seeders, null);
+        }
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
         try runMakeMigrationArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "worker")) {
@@ -151,7 +169,7 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
         };
         try scaffoldAppWithTemplate(io, allocator, name, template);
     } else {
-        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | make:migration <name> [--create <table> | --table <table>] [--dir <path>] | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
+        std.debug.print("Usage: korent [serve | worker | migrate | migrate:rollback | seed [name] | db:reset [--seed] | make:migration <name> [--create <table> | --table <table>] [--dir <path>] | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev | new <name> [--simple]]\n", .{});
     }
 }
 

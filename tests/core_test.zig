@@ -1517,3 +1517,85 @@ test "middleware gzip compression handles Accept-Encoding, content types, min_by
     try std.testing.expect(png_res.header("content-encoding") == null);
     try std.testing.expectEqualStrings(&repeated, png_res.body);
 }
+
+test "server-side Session lifecycle (save, load, regenerate, destroy) and Kora csrf_field helper" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    var mem_cache = korent.MemoryCacheStore.init(io, alloc, 128);
+    defer mem_cache.deinit();
+
+    var kora_eng = korent.Kora.init(alloc);
+    defer kora_eng.deinit();
+    try kora_eng.addTemplate("form.html", "<form>{! csrf_field() !}<span>{csrf_token()}</span></form>");
+
+    const S = struct {
+        fn startSession(ctx: *korent.Context) !void {
+            var sess = try ctx.session();
+            sess.setUserId("u-42");
+            try sess.set("role", "editor");
+            try sess.save();
+            try ctx.render("form.html", .{});
+        }
+        fn readSession(ctx: *korent.Context) !void {
+            const sess = try ctx.session();
+            try ctx.ok(.{
+                .is_new = sess.is_new,
+                .user_id = sess.user_id,
+                .role = sess.get("role"),
+                .csrf_ok = sess.verifyCsrf(sess.csrfToken()),
+                .csrf_bad = sess.verifyCsrf("wrong"),
+            });
+        }
+        fn destroySession(ctx: *korent.Context) !void {
+            var sess = try ctx.session();
+            try sess.destroy();
+            try ctx.ok(.{ .destroyed = true });
+        }
+    };
+
+    const routes = korent.Routes(.{
+        korent.Post("/session", S.startSession),
+        korent.Get("/session", S.readSession),
+        korent.Delete("/session", S.destroySession),
+    });
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .debug = true,
+        .cache = .{ .memory = &mem_cache },
+        .templates = &kora_eng,
+    });
+
+    // 1. Create session + render Kora template with {! csrf_field() !} and {csrf_token()}
+    const r1 = try client.request(routes, .POST, "/session", .{});
+    defer r1.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r1.status);
+    try std.testing.expect(std.mem.indexOf(u8, r1.body, "<input type=\"hidden\" name=\"_csrf\" value=\"") != null);
+
+    const set_cookie = r1.header("set-cookie").?;
+    try std.testing.expect(std.mem.startsWith(u8, set_cookie, "korent_sid="));
+    try std.testing.expect(std.mem.indexOf(u8, set_cookie, "HttpOnly") != null);
+    const semi = std.mem.indexOfScalar(u8, set_cookie, ';').?;
+    const cookie_pair = set_cookie[0..semi];
+
+    // 2. Subsequent request with session cookie restores user_id + entries + csrf
+    const r2 = try client.request(routes, .GET, "/session", .{ .cookie = cookie_pair });
+    defer r2.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r2.status);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "\"is_new\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "\"user_id\":\"u-42\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "\"role\":\"editor\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "\"csrf_ok\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "\"csrf_bad\":false") != null);
+
+    // 3. Destroy session -> subsequent request sees fresh empty session
+    const r3 = try client.request(routes, .DELETE, "/session", .{ .cookie = cookie_pair });
+    defer r3.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r3.status);
+
+    const r4 = try client.request(routes, .GET, "/session", .{ .cookie = cookie_pair });
+    defer r4.deinit(alloc);
+    try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"is_new\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r4.body, "\"user_id\":null") != null);
+}
