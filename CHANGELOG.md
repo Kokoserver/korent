@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.13.0 - 2026-12-15
+
+### Added
+- **Observables (reactive event-driven hooks)**: Built-in thread-safe `korent.EventBus`, `korent.Listen` / `korent.ListenSync` / `korent.ListenMany` / `korent.Listeners` on `Config.listeners`, Ravyn-style route emitters (`.emit("event")`, `.send("event")`, `.emitMany(&.{ ... })`) that auto-broadcast on successful (`status < 400`) responses, wildcard subscriptions (`"*"`, `"user.*"`), typed `event.json(T)` decoding, and manual `ctx.emit` / `ctx.emitJson` / `app.emitJson`.
+- **Callable `.default` functions on model fields**: `UuidField`, `CharField`, `TextField`, `IntField`, and `BoolField` now accept Zig generator functions directly in `.default` (e.g. `.default = korent.Uuid.v4`, `fn () T`, `fn (std.Io) T`, `fn (std.mem.Allocator) !T`, or `fn (std.Io, std.mem.Allocator) !T`) alongside SQL literals/expressions, working portably across PostgreSQL, SQLite, and MySQL.
+- **Schema-diff migrations (`make:migration --diff`)**: Register models via `Config.models = korent.Models(.{ ... })` to inspect live database tables/columns and auto-generate diff migrations.
+- **Pure-Zig MySQL driver (`Dialect.mysql`)**: Native MySQL protocol support via `korent.Mysql(.{ ... })` / `mysql://` URLs with `mysql_native_password` and `caching_sha2_password` authentication.
+- **Streaming multipart uploads & chunked file downloads**: `ctx.multipartStream(opts, on_part)` and `ctx.sendFileStream(path, content_type)` for handling large files without full-body memory buffering.
+- **One-command deploy generator (`korent deploy`)**: `korent deploy <fly|railway|vps>` (`--app`, `--bin`, `--region`, `--domain`, `--dir`) generates a Zig 0.17.0 multi-stage `Dockerfile` plus `fly.toml`, `railway.toml`, or `docker-compose.prod.yml` + `Caddyfile`.
+- **Agent-first docs website**: Per-page `/docs/<slug>.md` endpoints, `/docs-index.json`, `/SKILL.md` (and `skills/korent/SKILL.md`), `sitemap.xml`, `robots.txt`, `Copy Markdown` / `View .md` buttons, `TechArticle` JSON-LD, and refined `Inter` + `JetBrains Mono` typography.
+
+### Fixed
+- **S3 download & signing hardening**: `S3Backend` now preserves endpoint base path prefixes (e.g. Contabo tenant URLs) in `canonical_uri`, normalizes explicit default ports (`:80`/`:443`) in signed `Host` headers, and maps `404` to `error.ObjectNotFound` and `401`/`403` to `error.S3AccessDenied`.
+
 ## v0.12.0 - 2026-12-15
 
 ### Added
