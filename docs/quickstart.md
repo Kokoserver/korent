@@ -2,6 +2,19 @@
 
 ## 1. Install Korent
 
+### Optional: Install the `korent` CLI
+
+```bash
+# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/install.sh | sh
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/install.ps1 | iex
+
+# Scaffold a new app
+korent new my-api
+```
+
 ### Supported Zig Versions
 
 | Zig | Korent | Branch | Status |

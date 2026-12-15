@@ -25,7 +25,19 @@ export const gettingStartedDocs: DocPage[] = [
 				code: [
 					{
 						lang: 'bash',
-						title: 'Create a project and add Korent',
+						title: 'Install the korent CLI (optional)',
+						code: `# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/install.sh | sh
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/install.ps1 | iex
+
+# Scaffold a new project
+korent new my-api`
+					},
+					{
+						lang: 'bash',
+						title: 'Or add Korent to an existing Zig project',
 						code: `mkdir my-api && cd my-api
 zig init
 # Zig 0.17.x (latest)
