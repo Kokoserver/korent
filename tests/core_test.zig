@@ -1412,3 +1412,108 @@ test "TestClient does not match /:id on root / and matches bare /* wildcard" {
     try std.testing.expectEqual(@as(u16, 200), wild_hit.status);
     try std.testing.expectEqualStrings("wildcard", wild_hit.body);
 }
+
+test "middleware gzip compression handles Accept-Encoding, content types, min_bytes, and roundtrip decompression" {
+    const alloc = std.testing.allocator;
+
+    // 1. Accept-Encoding parsing
+    try std.testing.expect(korent.middleware.acceptsGzip("gzip"));
+    try std.testing.expect(korent.middleware.acceptsGzip("br, gzip, deflate"));
+    try std.testing.expect(korent.middleware.acceptsGzip("GZIP;q=0.5"));
+    try std.testing.expect(!korent.middleware.acceptsGzip("gzip;q=0"));
+    try std.testing.expect(!korent.middleware.acceptsGzip("gzip;q=0.0"));
+    try std.testing.expect(!korent.middleware.acceptsGzip("deflate, br"));
+    try std.testing.expect(!korent.middleware.acceptsGzip(null));
+
+    // 2. Content-type eligibility
+    try std.testing.expect(korent.middleware.isCompressibleContentType(.JSON, null));
+    try std.testing.expect(korent.middleware.isCompressibleContentType(.HTML, null));
+    try std.testing.expect(korent.middleware.isCompressibleContentType(null, "application/problem+json; charset=utf-8"));
+    try std.testing.expect(!korent.middleware.isCompressibleContentType(.PNG, null));
+    try std.testing.expect(!korent.middleware.isCompressibleContentType(.BINARY, null));
+
+    // 3. End-to-end TestClient compression for both res.buffer (JSON) and res.body (HTML)
+    const repeated: [2048]u8 = @splat('a');
+    const S = struct {
+        const big_str: []const u8 = &repeated;
+        fn bigJson(ctx: *korent.Context) !void {
+            try ctx.ok(.{ .payload = big_str });
+        }
+        fn bigHtml(ctx: *korent.Context) void {
+            ctx.html(big_str);
+        }
+        fn smallText(ctx: *korent.Context) void {
+            ctx.res.content_type = .TEXT;
+            ctx.res.body = "tiny";
+        }
+        fn bigBinary(ctx: *korent.Context) void {
+            ctx.res.content_type = .PNG;
+            ctx.res.body = big_str;
+        }
+    };
+
+    const routes = korent.Routes(.{
+        korent.Get("/json", S.bigJson),
+        korent.Get("/html", S.bigHtml),
+        korent.Get("/small", S.smallText),
+        korent.Get("/png", S.bigBinary),
+    });
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = std.testing.io,
+        .compression = korent.Compression(.{ .min_bytes = 256, .level = .fastest }),
+    });
+
+    // Large JSON with Accept-Encoding: gzip -> compressed & roundtrips cleanly
+    const json_res = try client.request(routes, .GET, "/json", .{
+        .headers = &.{.{ "accept-encoding", "gzip, deflate" }},
+    });
+    defer json_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), json_res.status);
+    try std.testing.expectEqualStrings("gzip", json_res.header("content-encoding").?);
+    try std.testing.expectEqualStrings("Accept-Encoding", json_res.header("vary").?);
+    try std.testing.expect(json_res.body.len < 200);
+
+    // Decompress with std.compress.flate.Decompress and verify exact payload
+    const expected_json = try std.fmt.allocPrint(alloc, "{{\"payload\":\"{s}\"}}", .{&repeated});
+    defer alloc.free(expected_json);
+    var in_reader = std.Io.Reader.fixed(json_res.body);
+    const dec_buf = try alloc.alloc(u8, std.compress.flate.max_window_len);
+    defer alloc.free(dec_buf);
+    var decomp = std.compress.flate.Decompress.init(&in_reader, .gzip, dec_buf);
+    var out_aw = std.Io.Writer.Allocating.init(alloc);
+    defer out_aw.deinit();
+    _ = try decomp.reader.streamRemaining(&out_aw.writer);
+    try std.testing.expectEqualStrings(expected_json, out_aw.written());
+
+    // Large HTML with Accept-Encoding: gzip -> compressed
+    const html_res = try client.request(routes, .GET, "/html", .{
+        .headers = &.{.{ "accept-encoding", "gzip" }},
+    });
+    defer html_res.deinit(alloc);
+    try std.testing.expectEqualStrings("gzip", html_res.header("content-encoding").?);
+    try std.testing.expect(html_res.body.len < 200);
+
+    // Without Accept-Encoding -> uncompressed, still sets Vary: Accept-Encoding
+    const plain_res = try client.request(routes, .GET, "/html", .{});
+    defer plain_res.deinit(alloc);
+    try std.testing.expect(plain_res.header("content-encoding") == null);
+    try std.testing.expectEqualStrings("Accept-Encoding", plain_res.header("vary").?);
+    try std.testing.expectEqualStrings(&repeated, plain_res.body);
+
+    // Small response below min_bytes -> uncompressed
+    const small_res = try client.request(routes, .GET, "/small", .{
+        .headers = &.{.{ "accept-encoding", "gzip" }},
+    });
+    defer small_res.deinit(alloc);
+    try std.testing.expect(small_res.header("content-encoding") == null);
+    try std.testing.expectEqualStrings("tiny", small_res.body);
+
+    // Binary PNG response -> skipped
+    const png_res = try client.request(routes, .GET, "/png", .{
+        .headers = &.{.{ "accept-encoding", "gzip" }},
+    });
+    defer png_res.deinit(alloc);
+    try std.testing.expect(png_res.header("content-encoding") == null);
+    try std.testing.expectEqualStrings(&repeated, png_res.body);
+}

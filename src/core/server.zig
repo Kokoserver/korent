@@ -56,6 +56,7 @@ pub const Handler = struct {
     jobs: ?JobQueue = null,
     cors: ?config.CorsConfig = null,
     csrf: ?config.CsrfConfig = null,
+    compression: ?config.CompressionConfig = null,
     rate_limit: ?config.RateLimitConfig = null,
     rate_limiter: ?*middleware.MemoryRateLimiter = null,
     middleware: []const config.MiddlewareFn = &.{},
@@ -115,6 +116,9 @@ pub const Handler = struct {
                 return err;
             };
         }
+
+        // Step 2b: Apply optional gzip response compression when eligible.
+        try middleware.afterRequestCompress(req, res, self.compression);
 
         // Step 3: Log method, path, status code, and latency in milliseconds.
         const elapsed_ms = std.Io.Clock.awake.now(self.io).toMilliseconds() - start;
@@ -328,6 +332,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         .jobs = app_state.jobs,
         .cors = cfg.cors,
         .csrf = cfg.csrf,
+        .compression = cfg.compression,
         .rate_limit = cfg.rate_limit,
         .rate_limiter = if (mem_limiter) |*ml| ml else null,
         .middleware = cfg.middleware,
