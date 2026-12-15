@@ -333,6 +333,8 @@ pub const Config = struct {
     cache: ?CacheConfig = null,
     cors: ?CorsConfig = null,
     csrf: ?CsrfConfig = null,
+    /// Opt-in automatic gzip response compression (`korent.Compression(.{ ... })`).
+    compression: ?CompressionConfig = null,
     rate_limit: ?RateLimitConfig = null,
     livekit: ?LiveKitConfig = null,
     templates: ?TemplatesConfig = null,
@@ -514,6 +516,37 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
         }
     }
     return out;
+}
+
+/// Gzip compression level for `CompressionConfig`.
+pub const CompressionLevel = enum {
+    /// Fastest compression, lowest CPU overhead (recommended default for live HTTP responses).
+    fastest,
+    /// Balanced speed and compression ratio (`level_6`).
+    default,
+    /// Highest compression ratio, higher CPU cost (`level_9`).
+    best,
+};
+
+/// Automatic HTTP response compression (`gzip`) configuration.
+///
+/// Example:
+/// ```zig
+/// .compression = korent.Compression(.{
+///     .min_bytes = 1024,
+///     .level = .fastest,
+/// }),
+/// ```
+pub const CompressionConfig = struct {
+    /// Minimum uncompressed body length in bytes required before compressing (default `1024`).
+    min_bytes: usize = 1024,
+    /// Gzip compression level (default `.fastest`).
+    level: CompressionLevel = .fastest,
+};
+
+/// Helper constructor for `CompressionConfig`.
+pub fn Compression(cfg: CompressionConfig) CompressionConfig {
+    return cfg;
 }
 
 /// Helper constructor for `CorsConfig`.

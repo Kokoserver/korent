@@ -399,3 +399,133 @@ pub fn securityHeaders(comptime opts: SecurityHeadersOpts) config.MiddlewareFn {
         }
     }.run;
 }
+
+// ============================================================================
+// Response Compression (gzip)
+// ============================================================================
+
+/// Returns `true` when the `Accept-Encoding` header advertises `gzip` with a non-zero quality factor.
+pub fn acceptsGzip(accept_encoding: ?[]const u8) bool {
+    const hdr = accept_encoding orelse return false;
+    var parts = std.mem.splitScalar(u8, hdr, ',');
+    while (parts.next()) |raw_part| {
+        const part = std.mem.trim(u8, raw_part, " \t");
+        if (part.len == 0) continue;
+
+        const semi = std.mem.indexOfScalar(u8, part, ';');
+        const encoding_name = std.mem.trim(u8, if (semi) |i| part[0..i] else part, " \t");
+        if (!std.ascii.eqlIgnoreCase(encoding_name, "gzip")) continue;
+
+        if (semi) |i| {
+            const params = part[i + 1 ..];
+            var q_it = std.mem.splitScalar(u8, params, ';');
+            while (q_it.next()) |raw_param| {
+                const param = std.mem.trim(u8, raw_param, " \t");
+                if (param.len >= 2 and (param[0] == 'q' or param[0] == 'Q') and param[1] == '=') {
+                    const q_val = std.mem.trim(u8, param[2..], " \t");
+                    const parsed = std.fmt.parseFloat(f32, q_val) catch return false;
+                    return parsed > 0.0;
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/// Returns `true` when `ct` or a custom `Content-Type` header represents a text/compressible payload.
+pub fn isCompressibleContentType(ct: ?httpz.ContentType, content_type_header: ?[]const u8) bool {
+    if (ct) |known| {
+        return switch (known) {
+            .JSON, .HTML, .TEXT, .CSS, .JS, .XML, .SVG, .CSV => true,
+            else => false,
+        };
+    }
+    const hdr = content_type_header orelse return false;
+    const semi = std.mem.indexOfScalar(u8, hdr, ';');
+    const mime = std.mem.trim(u8, if (semi) |i| hdr[0..i] else hdr, " \t");
+    if (mime.len >= 5 and std.ascii.eqlIgnoreCase(mime[0..5], "text/")) return true;
+    if (std.ascii.eqlIgnoreCase(mime, "application/json")) return true;
+    if (std.ascii.eqlIgnoreCase(mime, "application/javascript")) return true;
+    if (std.ascii.eqlIgnoreCase(mime, "application/xml")) return true;
+    if (mime.len >= 5 and std.ascii.eqlIgnoreCase(mime[mime.len - 5 ..], "+json")) return true;
+    if (mime.len >= 4 and std.ascii.eqlIgnoreCase(mime[mime.len - 4 ..], "+xml")) return true;
+    return false;
+}
+
+/// Compresses `input` into a gzip stream owned by `allocator`.
+pub fn gzipCompress(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    level: config.CompressionLevel,
+) ![]u8 {
+    const flate = std.compress.flate;
+    const opts: flate.Compress.Options = switch (level) {
+        .fastest => .fastest,
+        .default => .default,
+        .best => .best,
+    };
+
+    const comp = try allocator.create(flate.Compress);
+    defer allocator.destroy(comp);
+    const window_buf = try allocator.alloc(u8, flate.max_window_len);
+    defer allocator.free(window_buf);
+
+    var aw = try std.Io.Writer.Allocating.initCapacity(allocator, @max(input.len / 2, 128));
+    errdefer aw.deinit();
+
+    comp.* = try flate.Compress.init(&aw.writer, window_buf, .gzip, opts);
+    try comp.writer.writeAll(input);
+    try comp.finish();
+    try aw.writer.flush();
+    return aw.toOwnedSlice();
+}
+
+fn findResponseHeader(res: *const httpz.Response, name: []const u8) ?[]const u8 {
+    for (0..res.headers.len) |i| {
+        if (std.ascii.eqlIgnoreCase(res.headers.keys[i], name)) {
+            return res.headers.values[i];
+        }
+    }
+    return null;
+}
+
+/// Post-action response compression hook invoked by `Handler.dispatch`.
+/// Compresses eligible text/JSON/HTML responses when the client sends `Accept-Encoding: gzip`,
+/// adds `Vary: Accept-Encoding`, and skips compression if the result is not smaller.
+pub fn afterRequestCompress(
+    req: *httpz.Request,
+    res: *httpz.Response,
+    compression_cfg: ?config.CompressionConfig,
+) !void {
+    const cfg = compression_cfg orelse return;
+    if (res.written or res.chunked or res.head or req.method == .HEAD) return;
+    if (res.status < 200 or res.status == 204 or res.status == 304) return;
+    if (findResponseHeader(res, "content-encoding") != null) return;
+
+    const from_buffer = res.buffer.written().len > 0;
+    const raw_body = if (from_buffer) res.buffer.written() else res.body;
+    if (raw_body.len < cfg.min_bytes) return;
+    if (!isCompressibleContentType(res.content_type, findResponseHeader(res, "content-type"))) return;
+
+    // Mark Vary: Accept-Encoding for caches whenever a response is eligible for compression.
+    if (findResponseHeader(res, "vary")) |existing_vary| {
+        if (std.mem.indexOf(u8, existing_vary, "Accept-Encoding") == null) {
+            const combined = try std.fmt.allocPrint(req.arena, "{s}, Accept-Encoding", .{existing_vary});
+            res.header("vary", combined);
+        }
+    } else {
+        res.header("vary", "Accept-Encoding");
+    }
+
+    if (!acceptsGzip(req.header("accept-encoding"))) return;
+
+    const compressed = try gzipCompress(req.arena, raw_body, cfg.level);
+    if (compressed.len >= raw_body.len) return;
+
+    if (from_buffer) {
+        res.buffer.clearRetainingCapacity();
+    }
+    res.body = compressed;
+    res.header("content-encoding", "gzip");
+}
