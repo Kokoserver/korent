@@ -38,6 +38,8 @@ pub fn main(init: std.process.Init) !void {
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
     } else if (std.mem.eql(u8, cmd, "make:migration")) {
         try korent.cli.runMakeMigrationArgs(io, allocator, &args);
+    } else if (std.mem.eql(u8, cmd, "deploy")) {
+        try korent.cli.runDeployArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
@@ -68,6 +70,8 @@ fn printUsage() void {
         \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
         \\  korent make:migration <name> [--create <table> | --table <table>] [--dir <path>]
         \\                                        Generate a Laravel-style Blueprint migration file
+        \\  korent deploy <fly|railway|vps> [--app <name>] [--region <iad>] [--domain <host>] [--bin <name>]
+        \\                                        Generate production Dockerfile & deployment config
         \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>]  Watch src/ & auto-reload
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message

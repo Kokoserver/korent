@@ -1655,3 +1655,55 @@ test "multipart.streamToDir streams large files to disk across chunk boundaries 
         ),
     );
 }
+
+test "cli.scaffoldDeploy generates Fly.io, Railway, and VPS deployment files" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const base_dir = ".zig-cache/korent_deploy_scaffold_test";
+    defer std.Io.Dir.cwd().deleteTree(io, base_dir) catch {};
+
+    // 1. Fly.io
+    try korent.cli.scaffoldDeploy(io, alloc, .fly, .{
+        .dir = base_dir ++ "/fly",
+        .app_name = "acme-api",
+        .region = "fra",
+        .binary_name = "acme-bin",
+    });
+    const fly_toml = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/fly/fly.toml", alloc, .limited(16 * 1024));
+    defer alloc.free(fly_toml);
+    try std.testing.expect(std.mem.indexOf(u8, fly_toml, "app = \"acme-api\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fly_toml, "primary_region = \"fra\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fly_toml, "release_command = \"/korent migrate\"") != null);
+
+    const fly_df = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/fly/Dockerfile", alloc, .limited(16 * 1024));
+    defer alloc.free(fly_df);
+    try std.testing.expect(std.mem.indexOf(u8, fly_df, "zig-out/bin/acme-bin /korent") != null);
+
+    // 2. Railway
+    try korent.cli.scaffoldDeploy(io, alloc, .railway, .{
+        .dir = base_dir ++ "/railway",
+        .app_name = "rail-api",
+    });
+    const rail_toml = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/railway/railway.toml", alloc, .limited(16 * 1024));
+    defer alloc.free(rail_toml);
+    try std.testing.expect(std.mem.indexOf(u8, rail_toml, "healthcheckPath = \"/health\"") != null);
+
+    // 3. VPS (Docker Compose + Caddyfile)
+    try korent.cli.scaffoldDeploy(io, alloc, .vps, .{
+        .dir = base_dir ++ "/vps",
+        .app_name = "vps-api",
+        .domain = "api.acme.dev",
+    });
+    const caddy = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/vps/Caddyfile", alloc, .limited(16 * 1024));
+    defer alloc.free(caddy);
+    try std.testing.expect(std.mem.indexOf(u8, caddy, "api.acme.dev {") != null);
+    const compose = try std.Io.Dir.cwd().readFileAlloc(io, base_dir ++ "/vps/docker-compose.prod.yml", alloc, .limited(16 * 1024));
+    defer alloc.free(compose);
+    try std.testing.expect(std.mem.indexOf(u8, compose, "postgres:16-alpine") != null);
+
+    // Target parser aliases
+    try std.testing.expectEqual(korent.cli.DeployTarget.fly, korent.cli.DeployTarget.parse("fly.io").?);
+    try std.testing.expectEqual(korent.cli.DeployTarget.vps, korent.cli.DeployTarget.parse("docker").?);
+    try std.testing.expect(korent.cli.DeployTarget.parse("unknown") == null);
+}
