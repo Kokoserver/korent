@@ -1,0 +1,10 @@
+const korent = @import("korent");
+const health = @import("apps/health/routes.zig");
+const accounts = @import("apps/accounts/mod.zig");
+
+/// Global root router composing domain apps via `Include(...)`.
+/// Add new domains under `src/apps/<domain>/` and mount them here.
+pub const all = korent.Routes(.{
+    korent.Get("/", health.index).name("health.index").tag("Health"),
+    korent.Include("/api/v1/accounts", accounts.v1_routes).name("accounts").tag("Accounts"),
+});

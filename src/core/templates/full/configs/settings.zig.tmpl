@@ -1,0 +1,47 @@
+const korent = @import("korent");
+
+/// Typed, environment-aware application settings loaded from `.env` + OS environment.
+pub const Settings = struct {
+    app_title: []const u8,
+    port: u16,
+    debug: bool,
+    jwt_secret: []const u8,
+    token_ttl_seconds: u64,
+    db_url: ?[]const u8,
+    db_host: []const u8,
+    db_port: u16,
+    db_user: []const u8,
+    db_pass: []const u8,
+    db_name: []const u8,
+    upload_dir: []const u8,
+
+    pub fn fromEnv(env: *const korent.Env) Settings {
+        return .{
+            .app_title = env.get("APP_TITLE", "Korent API"),
+            .port = env.getInt(u16, "PORT", 8080),
+            .debug = env.getBool("DEBUG", false),
+            .jwt_secret = env.get("JWT_SECRET", ""),
+            .token_ttl_seconds = env.getInt(u64, "TOKEN_TTL_SECONDS", 3600),
+            .db_url = env.getOptional("DATABASE_URL"),
+            .db_host = env.get("DB_HOST", "127.0.0.1"),
+            .db_port = env.getInt(u16, "DB_PORT", 5432),
+            .db_user = env.get("DB_USER", "postgres"),
+            .db_pass = env.get("DB_PASS", "postgres"),
+            .db_name = env.get("DB_NAME", "app_db"),
+            .upload_dir = env.get("UPLOAD_DIR", "./uploads"),
+        };
+    }
+
+    pub fn databaseConfig(self: Settings) korent.config.DatabaseConfig {
+        if (self.db_url) |url| {
+            return korent.Database(.{ .url = url });
+        }
+        return korent.Database(.{
+            .host = self.db_host,
+            .port = self.db_port,
+            .username = self.db_user,
+            .password = self.db_pass,
+            .database = self.db_name,
+        });
+    }
+};

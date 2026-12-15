@@ -1,0 +1,13 @@
+const std = @import("std");
+const korent = @import("korent");
+
+fn onAccountRegistered(event: korent.Event) anyerror!void {
+    std.log.info("observable [{s}]: new account registered ({d} bytes)", .{
+        event.name,
+        event.payload.len,
+    });
+}
+
+pub const all = korent.Listeners(.{
+    korent.Listen("account.registered", onAccountRegistered),
+});

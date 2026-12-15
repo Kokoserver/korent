@@ -1,0 +1,8 @@
+const korent = @import("korent");
+const v = korent.validation;
+
+pub const RegisterReq = struct {
+    username: v.StringField(.{ .min_len = 3, .max_len = 30, .alphanumeric = true }),
+    email: v.EmailField,
+    password: v.PasswordField(.{ .min_len = 8 }),
+};

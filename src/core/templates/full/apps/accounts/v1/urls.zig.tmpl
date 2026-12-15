@@ -1,0 +1,7 @@
+const korent = @import("korent");
+const handlers = @import("handlers.zig");
+
+pub const routes = korent.Routes(.{
+    korent.Post("/register", handlers.register).name("register").emit("account.registered"),
+    korent.Get("/:user_id", handlers.getById).name("show"),
+});

@@ -1,0 +1,19 @@
+const korent = @import("korent");
+const User = @import("models.zig").User;
+const schemas = @import("schemas.zig");
+
+pub fn hashPassword(ctx: *korent.Context, plain: []const u8) ![]u8 {
+    return korent.password.hash(ctx.arena, ctx.io, plain);
+}
+
+pub fn registerAccount(ctx: *korent.Context, input: schemas.RegisterReq) !?User {
+    if (try korent.Model(User).findBy(ctx.db, .email, input.email.value)) |_| {
+        return null;
+    }
+    const hash = try hashPassword(ctx, input.password.value);
+    return try korent.Model(User).create(ctx.db, .{
+        .username = input.username.value,
+        .email = input.email.value,
+        .password_hash = hash,
+    });
+}

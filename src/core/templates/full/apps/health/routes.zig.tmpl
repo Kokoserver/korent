@@ -1,5 +1,5 @@
 const korent = @import("korent");
 
 pub fn index(ctx: *korent.Context) !void {
-    try ctx.ok(.{ .status = "ok" });
+    try ctx.ok(.{ .status = "ok", .framework = "korent" });
 }

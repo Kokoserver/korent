@@ -1,0 +1,18 @@
+const korent = @import("korent");
+const User = @import("../models.zig").User;
+const schemas = @import("../schemas.zig");
+const service = @import("../service.zig");
+
+pub fn register(ctx: *korent.Context, body: korent.Body(schemas.RegisterReq)) !void {
+    const user = (try service.registerAccount(ctx, body.data)) orelse {
+        return ctx.conflict("Email already registered");
+    };
+    try ctx.created(user);
+}
+
+pub fn getById(ctx: *korent.Context, user_id: korent.Uuid) !void {
+    const user = (try korent.Model(User).findById(ctx.db, user_id)) orelse {
+        return ctx.notFound("User not found");
+    };
+    try ctx.ok(user);
+}
