@@ -85,13 +85,15 @@
 		align-items: center;
 		justify-content: space-between;
 		padding: 0.5rem 0.9rem;
+		background: var(--code-header-bg);
 		border-bottom: 1px solid var(--code-border);
-		font-size: 0.78rem;
+		font-size: 0.76rem;
 		color: #a1a1aa;
 	}
 
 	.code-title {
 		font-family: var(--font-mono);
+		letter-spacing: 0;
 	}
 
 	.code-actions {
@@ -113,43 +115,52 @@
 		gap: 0.32rem;
 		background: transparent;
 		border: 1px solid #3f3f46;
-		color: #e4e4e7;
+		color: #d4d4d8;
 		border-radius: 5px;
 		padding: 0.18rem 0.55rem;
-		font-size: 0.74rem;
-		transition: background 120ms ease, border-color 120ms ease;
+		font-size: 0.73rem;
+		transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 	}
 
 	.copy-btn:hover {
 		background: #27272a;
 		border-color: #71717a;
+		color: #fafafa;
 	}
 
 	pre {
 		margin: 0;
-		padding: 1rem 1.1rem;
+		padding: 1rem 1.15rem;
 		overflow-x: auto;
-		font-size: 0.86rem;
-		line-height: 1.6;
+		font-size: 0.82rem;
+		line-height: 1.62;
+		letter-spacing: 0;
+	}
+
+	pre code {
+		font-size: inherit;
 	}
 
 	:global(.token.comment),
 	:global(.token.prolog),
 	:global(.token.doctype),
 	:global(.token.cdata) {
-		color: #8b949e;
+		color: #6b7280;
 	}
 
 	:global(.token.keyword),
-	:global(.token.operator),
 	:global(.token.tag) {
 		color: #c792ea;
+	}
+
+	:global(.token.operator) {
+		color: #89ddff;
 	}
 
 	:global(.token.string),
 	:global(.token.char),
 	:global(.token.attr-value) {
-		color: #a5d6a7;
+		color: #c3e88d;
 	}
 
 	:global(.token.number),
@@ -160,13 +171,16 @@
 	}
 
 	:global(.token.builtin),
-	:global(.token.class-name),
 	:global(.token.function),
 	:global(.token.property) {
 		color: #82aaff;
 	}
 
+	:global(.token.class-name) {
+		color: #ffcb6b;
+	}
+
 	:global(.token.punctuation) {
-		color: #c9d1d9;
+		color: #9ca3af;
 	}
 </style>

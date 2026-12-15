@@ -101,6 +101,7 @@
 		height: calc(100vh - var(--nav-height));
 		overflow-y: auto;
 		padding: 1.25rem 0.9rem 2.5rem 1.15rem;
+		background: var(--bg-subtle);
 		border-right: 1px solid var(--border);
 	}
 
@@ -150,10 +151,10 @@
 	}
 
 	.group-label {
-		font-size: 0.74rem;
-		font-weight: 700;
+		font-size: 0.7rem;
+		font-weight: 600;
 		text-transform: uppercase;
-		letter-spacing: 0.055em;
+		letter-spacing: 0.08em;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -176,12 +177,13 @@
 
 	.sidebar-link {
 		display: block;
-		padding: 0.36rem 0.6rem;
+		padding: 0.36rem 0.65rem;
 		border-radius: 6px;
-		font-size: 0.87rem;
+		font-size: 0.85rem;
+		font-weight: 450;
 		color: var(--text-muted);
 		margin-bottom: 0.1rem;
-		line-height: 1.35;
+		line-height: 1.4;
 		transition: background 120ms ease, color 120ms ease;
 	}
 

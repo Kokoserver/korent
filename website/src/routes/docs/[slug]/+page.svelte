@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import CodeBlock from '$lib/components/CodeBlock.svelte';
 	import Icon from '$lib/components/Icon.svelte';
-	import { formatInline } from '$lib/format';
+	import { formatInline, stripInlineMarkdown } from '$lib/format';
 	import type { CalloutKind } from '$lib/docs/types';
 
 	let { data } = $props();
@@ -56,8 +56,8 @@
 		{#each data.doc.sections as section}
 			<section id={section.id} class="doc-section">
 				<h2>
-					<a href={`#${section.id}`} class="anchor">#</a>
-					{section.heading}
+					<a href={`#${section.id}`} class="anchor" aria-hidden="true">#</a>
+					<span>{@html formatInline(section.heading)}</span>
 				</h2>
 
 				{#if section.paragraphs}
@@ -198,7 +198,7 @@
 				class="toc-link"
 				class:active={activeSectionId === section.id}
 			>
-				{section.heading}
+				{stripInlineMarkdown(section.heading)}
 			</a>
 		{/each}
 	</aside>
@@ -207,54 +207,73 @@
 <style>
 	.doc-grid {
 		display: grid;
-		grid-template-columns: minmax(0, 780px) 220px;
+		grid-template-columns: minmax(0, 820px) 210px;
 		gap: 3rem;
 		justify-content: space-between;
 	}
 
 	.doc-eyebrow {
-		font-size: 0.78rem;
+		font-size: 0.76rem;
 		font-weight: 600;
 		color: var(--accent);
-		margin-bottom: 0.35rem;
-		letter-spacing: 0.01em;
+		margin-bottom: 0.4rem;
+		letter-spacing: 0.02em;
 	}
 
 	h1 {
-		font-size: 2.1rem;
-		letter-spacing: -0.03em;
+		font-size: 2.2rem;
+		font-weight: 600;
+		letter-spacing: -0.035em;
 		line-height: 1.15;
-		margin: 0 0 0.65rem;
+		color: var(--text);
+		margin: 0 0 0.75rem;
+		max-width: 680px;
 	}
 
 	.doc-desc {
-		font-size: 1.05rem;
+		font-size: 1.02rem;
+		line-height: 1.65;
 		color: var(--text-muted);
 		margin: 0 0 2.25rem;
-		padding-bottom: 1.5rem;
+		padding-bottom: 1.75rem;
 		border-bottom: 1px solid var(--border);
+		max-width: 680px;
 	}
 
 	.doc-section {
 		scroll-margin-top: calc(var(--nav-height) + 1.5rem);
-		margin-bottom: 2.75rem;
+		margin-bottom: 2.5rem;
+	}
+
+	.doc-section + .doc-section {
+		padding-top: 2.25rem;
+		border-top: 1px solid var(--border);
 	}
 
 	h2 {
-		font-size: 1.38rem;
-		letter-spacing: -0.02em;
-		margin: 0 0 0.85rem;
+		font-size: 1.48rem;
+		font-weight: 600;
+		letter-spacing: -0.025em;
+		line-height: 1.28;
+		color: var(--text);
+		margin: 0 0 0.9rem;
 		display: flex;
-		align-items: center;
+		align-items: baseline;
 		gap: 0.4rem;
-		padding-bottom: 0.35rem;
-		border-bottom: 1px solid var(--border);
+		max-width: 680px;
+	}
+
+	h2 :global(code) {
+		font-size: 0.84em;
+		font-weight: 500;
 	}
 
 	.anchor {
 		color: var(--text-faint);
 		font-weight: 400;
-		opacity: 0.45;
+		opacity: 0.35;
+		flex-shrink: 0;
+		transition: opacity 120ms ease, color 120ms ease;
 	}
 
 	h2:hover .anchor {
@@ -264,7 +283,9 @@
 
 	.prose p {
 		color: var(--text-muted);
-		margin: 0 0 0.95rem;
+		margin: 0 0 1rem;
+		line-height: 1.75;
+		max-width: 680px;
 	}
 
 	.prose :global(strong) {
@@ -286,10 +307,12 @@
 		margin: 0.5rem 0 1.25rem;
 		padding-left: 1.3rem;
 		color: var(--text-muted);
+		max-width: 680px;
 	}
 
 	.prose li {
 		margin-bottom: 0.5rem;
+		line-height: 1.7;
 	}
 
 	/* FastAPI-style step-by-step walkthrough */
@@ -565,19 +588,19 @@
 	}
 
 	.toc-title {
-		font-size: 0.72rem;
-		font-weight: 700;
+		font-size: 0.7rem;
+		font-weight: 600;
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
+		letter-spacing: 0.08em;
 		color: var(--text-faint);
-		margin-bottom: 0.35rem;
+		margin-bottom: 0.4rem;
 	}
 
 	.toc-link {
-		font-size: 0.82rem;
-		color: var(--text-muted);
-		padding: 0.18rem 0;
-		line-height: 1.35;
+		font-size: 0.8rem;
+		color: var(--text-faint);
+		padding: 0.22rem 0;
+		line-height: 1.4;
 		transition: color 120ms ease;
 	}
 
@@ -587,7 +610,7 @@
 
 	.toc-link.active {
 		color: var(--accent-text);
-		font-weight: 600;
+		font-weight: 500;
 	}
 
 	@media (max-width: 1180px) {

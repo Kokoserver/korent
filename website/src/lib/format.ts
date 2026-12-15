@@ -55,3 +55,14 @@ export function formatInline(text: string): string {
 
 	return work;
 }
+
+/**
+ * Strips inline markdown delimiters (backticks, bold markers, link URLs)
+ * for plain-text surfaces such as the right-hand TOC, search previews, and titles.
+ */
+export function stripInlineMarkdown(text: string): string {
+	return text
+		.replace(/`([^`]+)`/g, '$1')
+		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1');
+}
