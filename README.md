@@ -44,6 +44,25 @@
 
 ## Installation
 
+### 1. Install the CLI (optional)
+
+```bash
+# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/install.sh | sh
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/install.ps1 | iex
+```
+
+Then scaffold a new project:
+
+```bash
+korent new my-api          # Full modular layout (models/, routes/, services/)
+korent new my-api --simple # Minimal single-file starter
+```
+
+### 2. Add Korent to an existing Zig project
+
 Requires a [compatible Zig version](#versions) (currently **Zig 0.17.0**). Add Korent to your `build.zig.zon`:
 
 ```bash
@@ -260,6 +279,19 @@ See the full starter app with Postgres, Redis, and MinIO in [`examples/blog-api/
 | **Realtime** | `src/realtime/` | WebSocket room `WsHub`, Server-Sent Events (`sse.Stream`), and LiveKit calls/recording/webhooks |
 | **Types** | `src/types/` | RFC 4122 `Uuid` and dynamic JSON `Dict` |
 | **Testing** | `src/testing/` | In-memory `TestClient` (`call` and full route-tree `request`) |
+
+---
+
+## Roadmap
+
+Korent is currently in `0.x` active development toward a stable `v1.0.0` release:
+
+- **Database**: Built-in SQLite driver for zero-Docker local development, `korent seed` / `db:reset` CLI commands, and schema-diff migrations.
+- **Jobs & Reliability**: Exponential backoff retries, dead-letter queues, and recurring scheduled/cron jobs.
+- **HTTP & Fullstack**: Response compression middleware (`gzip`/`zstd`), server-side session store, and `{csrf_field()}` Kora form helpers.
+- **Testing & CI**: End-to-end live HTTP integration suite in CI alongside the in-memory `TestClient`.
+
+Track progress or propose features on [GitHub Issues](https://github.com/Kokoserver/korent/issues) and [GitHub Discussions](https://github.com/Kokoserver/korent/discussions).
 
 ---
 

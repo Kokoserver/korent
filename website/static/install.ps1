@@ -1,0 +1,42 @@
+$ErrorActionPreference = 'Stop'
+
+$Repo = "Kokoserver/korent"
+$Version = if ($env:KORENT_VERSION) { $env:KORENT_VERSION } else { "latest" }
+$InstallDir = if ($env:KORENT_INSTALL_DIR) { $env:KORENT_INSTALL_DIR } else { Join-Path $HOME ".korent\bin" }
+$Asset = "korent-x86_64-windows.exe"
+
+if ($Version -eq "latest") {
+    $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+} else {
+    $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+}
+
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$Dest = Join-Path $InstallDir "korent.exe"
+$Tmp = "$Dest.tmp"
+
+Write-Host "Downloading korent ($Version) from $Url..."
+try {
+    Invoke-WebRequest -Uri $Url -OutFile $Tmp -UseBasicParsing
+    Move-Item -Force -Path $Tmp -Destination $Dest
+} finally {
+    if (Test-Path $Tmp) { Remove-Item -Force $Tmp }
+}
+
+$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+$Parts = ($UserPath -split ';') | Where-Object { $_ -ne '' }
+if ($Parts -notcontains $InstallDir) {
+    $NewUserPath = (@($Parts) + $InstallDir) -join ';'
+    [Environment]::SetEnvironmentVariable("Path", $NewUserPath, "User")
+    Write-Host "Added $InstallDir to your User PATH."
+}
+
+if (($env:Path -split ';') -notcontains $InstallDir) {
+    $env:Path = "$InstallDir;$env:Path"
+}
+
+Write-Host "Installed korent to $Dest"
+& $Dest version
+Write-Host ""
+Write-Host "Get started:"
+Write-Host "  korent new my-api"
