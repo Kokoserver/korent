@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.14.0 - 2026-12-15
+
+### Added
+- **Feature-modular `korent new <app-name>` scaffold**: Generates a Ravyn/Django-inspired scalable layout (`src/configs/settings.zig`, `src/urls.zig`, `src/apps/health/`, and `src/apps/accounts/` with `mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, and `v1/urls.zig` using callable `.default = korent.Uuid.v4` and `.emit("account.registered")`).
+- **Domain module generator CLI (`korent --app <name>` / `korent make:app <name>`)**: Scaffolds a new domain app under `src/apps/<name>/` (with `--dir` and `--version` flags) ready to mount in `src/urls.zig`.
+- **Complete per-module documentation in `docs/` & Raw SQL reference**: Added `docs/README.md` plus dedicated guides for every subsystem (`raw-sql.md`, `project-structure.md`, `config-and-lifecycle.md`, `context-and-responses.md`, `middleware-and-security.md`, `sessions.md`, `observables.md`, `http-client.md`, `utilities.md`, `cli.md`, `validation.md`, `storage.md`, `caching.md`, `jobs.md`, `realtime.md`, `templates.md`, `testing.md`), and added the Raw SQL reference section to the website ORM docs and `llms.txt` / `SKILL.md`.
+
 ## v0.13.0 - 2026-12-15
 
 ### Added
