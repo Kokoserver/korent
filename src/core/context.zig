@@ -44,6 +44,7 @@ const errors_mod = @import("errors.zig");
 const flash_mod = @import("flash.zig");
 const utils_mod = @import("utils.zig");
 const validation_mod = @import("../validation/fields.zig");
+const observables = @import("observables.zig");
 
 const RequestUserSlot = struct {
     ptr: ?*anyopaque = null,
@@ -91,8 +92,26 @@ pub const Context = struct {
     templates: ?*const template_mod.Engine = null,
     /// Live application instance (set by the server; `null` inside bare `TestClient` unless provided).
     app: ?*lifecycle.AppState = null,
+    /// Reactive observable event bus for emitting decoupled domain events (`ctx.emit`, `ctx.emitJson`).
+    events: ?*observables.EventBus = null,
     /// Per-request CSRF token (populated automatically by `ctx.session()` or `ctx.setCsrfToken(...)`).
     csrf_token: ?[]const u8 = null,
+
+    /// Emits an observable event with an optional raw/JSON payload to all matching listeners.
+    /// No-op if no `EventBus` is attached.
+    pub fn emit(self: *Context, event_name: []const u8, payload: []const u8) !void {
+        if (self.events) |bus| {
+            try bus.emitWithContext(self, event_name, payload);
+        }
+    }
+
+    /// Emits an observable event with a JSON-serialized Zig value `value` to all matching listeners.
+    /// No-op if no `EventBus` is attached.
+    pub fn emitJson(self: *Context, event_name: []const u8, value: anytype) !void {
+        if (self.events) |bus| {
+            try bus.emitJsonWithContext(self, event_name, value);
+        }
+    }
 
     /// Sets the CSRF token exposed to Kora templates via `{csrf_token}` and `{! csrf_field() !}`.
     pub fn setCsrfToken(self: *Context, token: []const u8) void {

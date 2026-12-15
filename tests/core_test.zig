@@ -1707,3 +1707,143 @@ test "cli.scaffoldDeploy generates Fly.io, Railway, and VPS deployment files" {
     try std.testing.expectEqual(korent.cli.DeployTarget.vps, korent.cli.DeployTarget.parse("docker").?);
     try std.testing.expect(korent.cli.DeployTarget.parse("unknown") == null);
 }
+
+test "Observables EventBus dispatches sync, async, wildcard, and JSON-typed events with error isolation" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const State = struct {
+        var sync_hits: std.atomic.Value(usize) = .init(0);
+        var async_hits: std.atomic.Value(usize) = .init(0);
+        var wildcard_hits: std.atomic.Value(usize) = .init(0);
+        var last_email_len: std.atomic.Value(usize) = .init(0);
+
+        const UserRegistered = struct {
+            email: []const u8,
+            role: []const u8 = "member",
+        };
+
+        fn onSyncUser(ev: korent.Event) anyerror!void {
+            const data = try ev.json(UserRegistered);
+            last_email_len.store(data.email.len, .release);
+            _ = sync_hits.fetchAdd(1, .acq_rel);
+        }
+
+        fn onAsyncUser(ev: korent.Event) anyerror!void {
+            const data = try ev.json(UserRegistered);
+            try std.testing.expectEqualStrings("ada@korent.dev", data.email);
+            _ = async_hits.fetchAdd(1, .acq_rel);
+        }
+
+        fn onFailing(_: korent.Event) anyerror!void {
+            return error.DownstreamUnavailable;
+        }
+
+        fn onWildcard(_: korent.Event) anyerror!void {
+            _ = wildcard_hits.fetchAdd(1, .acq_rel);
+        }
+    };
+
+    State.sync_hits.store(0, .release);
+    State.async_hits.store(0, .release);
+    State.wildcard_hits.store(0, .release);
+    State.last_email_len.store(0, .release);
+
+    const static_listeners = comptime korent.Listeners(.{
+        korent.ListenSync("user.registered", State.onFailing),
+        korent.ListenSync("user.registered", State.onSyncUser),
+        korent.Listen("user.registered", State.onAsyncUser),
+        korent.ListenSync("user.*", State.onWildcard),
+    });
+
+    var bus = korent.EventBus.init(io, alloc, static_listeners);
+    defer bus.deinit();
+
+    // Dynamic listener subscription
+    try bus.onSync("*", State.onWildcard);
+
+    try bus.emitJson("user.registered", State.UserRegistered{ .email = "ada@korent.dev" });
+    bus.waitAll();
+
+    try std.testing.expectEqual(@as(usize, 1), State.sync_hits.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 1), State.async_hits.load(.acquire));
+    // Both "user.*" and "*" matched once
+    try std.testing.expectEqual(@as(usize, 2), State.wildcard_hits.load(.acquire));
+    try std.testing.expectEqual(@as(usize, "ada@korent.dev".len), State.last_email_len.load(.acquire));
+}
+
+test "Observables Route.emit and ctx.emitJson fire on 2xx responses and skip 4xx failures" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Hooks = struct {
+        var registered_count: std.atomic.Value(usize) = .init(0);
+        var audit_count: std.atomic.Value(usize) = .init(0);
+        var custom_count: std.atomic.Value(usize) = .init(0);
+
+        const RegRes = struct { registered: bool, email: []const u8 };
+
+        fn registerOk(ctx: *korent.Context) !void {
+            try ctx.emitJson("custom_event", .{ .ok = true });
+            try ctx.created(RegRes{ .registered = true, .email = "neo@korent.dev" });
+        }
+
+        fn registerFail(ctx: *korent.Context) !void {
+            ctx.res.status = 422;
+            try ctx.res.json(.{ .detail = "invalid email" }, .{});
+        }
+
+        fn onRegistered(ev: korent.Event) anyerror!void {
+            const parsed = try ev.json(RegRes);
+            try std.testing.expect(parsed.registered);
+            try std.testing.expectEqualStrings("neo@korent.dev", parsed.email);
+            _ = registered_count.fetchAdd(1, .acq_rel);
+        }
+
+        fn onAudit(_: korent.Event) anyerror!void {
+            _ = audit_count.fetchAdd(1, .acq_rel);
+        }
+
+        fn onCustom(_: korent.Event) anyerror!void {
+            _ = custom_count.fetchAdd(1, .acq_rel);
+        }
+    };
+
+    Hooks.registered_count.store(0, .release);
+    Hooks.audit_count.store(0, .release);
+    Hooks.custom_count.store(0, .release);
+
+    const listeners = comptime korent.Listeners(.{
+        korent.Listen("user_registered", Hooks.onRegistered),
+        korent.ListenSync("audit.register", Hooks.onAudit),
+        korent.ListenSync("custom_event", Hooks.onCustom),
+    });
+
+    var bus = korent.EventBus.init(io, alloc, listeners);
+    defer bus.deinit();
+
+    const routes = comptime korent.Routes(.{
+        korent.Post("/register", Hooks.registerOk).emitMany(&.{ "user_registered", "audit.register" }),
+        korent.Post("/register-fail", Hooks.registerFail).emit("user_registered"),
+    });
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .events = &bus,
+    });
+
+    const ok_res = try client.request(routes, .POST, "/register", .{});
+    defer ok_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 201), ok_res.status);
+
+    const fail_res = try client.request(routes, .POST, "/register-fail", .{});
+    defer fail_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 422), fail_res.status);
+
+    bus.waitAll();
+
+    // Only the 201 route emitted; the 422 route was skipped.
+    try std.testing.expectEqual(@as(usize, 1), Hooks.registered_count.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 1), Hooks.audit_count.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 1), Hooks.custom_count.load(.acquire));
+}

@@ -684,5 +684,117 @@ try ctx.ok(meta);`
 				]
 			}
 		]
+	},
+	{
+		slug: 'observables',
+		title: 'Observables & Events',
+		group: 'Batteries Included',
+		description:
+			'Decouple route handlers from side effects with reactive event listeners (`korent.Listen`, `korent.Listeners`), automatic route emitters (`.emit(...)`), wildcard subscriptions, and typed JSON payloads.',
+		sections: [
+			{
+				id: 'quick-start',
+				heading: 'Route Emitters & Listeners',
+				paragraphs: [
+					'Observables let producers (routes, handlers, lifecycle hooks) broadcast domain events without knowing which consumers react to them. Attach `.emit("event_name")` or `.emitMany(&.{ ... })` to any route to automatically broadcast events whenever the route returns a successful response (`status < 400`).',
+					'Register independent listeners in `Config.listeners` using `korent.Listeners(...)`. By default, `korent.Listen` executes asynchronously in a background thread with its own arena allocator so emails, webhooks, and analytics never block the HTTP response.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Emit user_registered automatically from a route and react with decoupled listeners',
+						code: `const std = @import("std");
+const korent = @import("korent");
+
+const RegisterRes = struct {
+    registered: bool,
+    email: []const u8,
+};
+
+fn register(ctx: *korent.Context, body: korent.Body(RegisterInput)) !void {
+    // Create user in DB...
+    try ctx.created(RegisterRes{ .registered = true, .email = body.data.email.value });
+}
+
+// Listener 1: runs asynchronously in a background thread
+fn sendWelcomeEmail(event: korent.Event) anyerror!void {
+    const data = try event.json(RegisterRes);
+    std.log.info("Sending welcome email to {s}", .{data.email});
+}
+
+// Listener 2: runs asynchronously and independently
+fn assignDefaultRole(event: korent.Event) anyerror!void {
+    const data = try event.json(RegisterRes);
+    if (event.app) |app| {
+        // Access app.db, app.redis, app.cache, app.jobs, or app.state(T)
+        _ = app;
+    }
+    std.log.info("Assigning default role for {s}", .{data.email});
+}
+
+pub fn main() !void {
+    try korent.Korent(.{
+        .routes = korent.Routes(.{
+            korent.Post("/register", register).emit("user_registered"),
+        }),
+        .listeners = korent.Listeners(.{
+            korent.Listen("user_registered", sendWelcomeEmail),
+            korent.Listen("user_registered", assignDefaultRole),
+        }),
+    });
+}`
+					}
+				],
+				callouts: [
+					{
+						kind: 'info',
+						title: 'Failed Responses Never Emit',
+						body: 'Route emitters (`.emit`, `.send`, `.emitMany`) only fire when the handler returns without error and `res.status < 400`. Validation failures (`422`), auth rejections (`401`/`403`), and conflicts (`409`) never trigger downstream listeners.'
+					}
+				]
+			},
+			{
+				id: 'manual-emit-and-wildcards',
+				heading: 'Manual Emit, Sync Listeners & Wildcards',
+				paragraphs: [
+					'For conditional events or custom payloads that differ from the HTTP response body, emit directly from any handler via `ctx.emit(name, payload)` or `ctx.emitJson(name, value)`, or from lifecycle hooks via `app.emitJson(name, value)`.',
+					'Use `korent.ListenSync` when a listener must complete inline before the response is sent (sync listeners also receive `event.ctx`). Pattern wildcards support global `"*"` and prefix matching like `"user.*"` or `"order.*"`.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Emit typed JSON events manually and subscribe with wildcards',
+						code: `fn payOrder(ctx: *korent.Context, id: korent.Uuid) !void {
+    // Process payment...
+    try ctx.emitJson("order.paid", .{
+        .order_id = id,
+        .amount_cents = 4900,
+    });
+    try ctx.ok(.{ .paid = true });
+}
+
+fn auditOrderEvents(event: korent.Event) anyerror!void {
+    std.log.info("[audit] {s}: {s}", .{ event.name, event.payload });
+}
+
+// Register in Config.listeners:
+// korent.ListenSync("order.*", auditOrderEvents)
+// korent.ListenMany(&.{ "order.paid", "order.refunded" }, syncLedger)`
+					}
+				],
+				table: {
+					headers: ['API', 'Behavior'],
+					rows: [
+						['`route.emit("event")` / `route.send("event")`', 'Auto-emits `"event"` with `res.body` as payload whenever the route succeeds (`status < 400`).'],
+						['`route.emitMany(&.{ "a", "b" })`', 'Auto-emits multiple events on successful route completion.'],
+						['`ctx.emit(name, payload)` / `ctx.emitJson(name, val)`', 'Emits an event manually from inside any route handler.'],
+						['`app.emit(name, payload)` / `app.emitJson(name, val)`', 'Emits an event from lifecycle hooks or background services.'],
+						['`korent.Listen(pattern, fn)`', 'Subscribes an async listener (runs in a background thread with isolated arena & error handling).'],
+						['`korent.ListenSync(pattern, fn)`', 'Subscribes a synchronous inline listener (receives `event.ctx` when emitted from a request).'],
+						['`korent.ListenMany(patterns, fn)` / `ListenManySync`', 'Subscribes one handler to multiple event names or wildcard patterns (`"*"`, `"prefix.*"`).']
+					]
+				}
+			}
+		]
 	}
 ];

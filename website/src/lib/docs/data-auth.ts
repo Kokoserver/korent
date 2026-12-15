@@ -13,7 +13,7 @@ export const dataAuthDocs: DocPage[] = [
 				heading: 'Defining Models & Field Types',
 				paragraphs: [
 					'A Korent model is a plain Zig struct with `pub const table_name` and field types from `korent.models`. At compile time, Korent generates `CREATE TABLE IF NOT EXISTS` DDL, validates field constraints, maps JSON serialization, and strips `pub const hidden` columns from default reads.',
-					'Primary keys on `UuidField`, `IntField`, `CharField`, and `TextField` all accept `.default`, so PostgreSQL can generate keys automatically (such as `gen_random_uuid()` or `nextval(...)`) and `Model(T).create` lets you omit the primary key.'
+					'Primary keys and fields (`UuidField`, `IntField`, `CharField`, `TextField`, `BoolField`) all accept `.default` as either a SQL literal/expression (such as `"gen_random_uuid()"` or `"member"`) **or a Zig generator function** (such as `korent.Uuid.v4`, `fn () T`, `fn (std.Io) T`, `fn (std.mem.Allocator) !T`, or `fn (std.Io, std.mem.Allocator) !T`) so defaults work portably across PostgreSQL, SQLite, and MySQL and `Model(T).create` lets you omit them.'
 				],
 				code: [
 					{

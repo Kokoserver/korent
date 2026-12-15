@@ -74,6 +74,38 @@ pub const Index = struct {
 // Django-Style Declarative Model Fields (comptime DDL + validation + JSON)
 // ============================================================================
 
+fn isCallableDefault(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"fn" => true,
+        .pointer => |p| p.size == .one and @typeInfo(p.child) == .@"fn",
+        else => false,
+    };
+}
+
+fn isStringLiteralOrSlice(comptime T: type) bool {
+    if (T == []const u8 or T == []u8) return true;
+    return switch (@typeInfo(T)) {
+        .pointer => |p| switch (@typeInfo(p.child)) {
+            .array => |a| a.child == u8,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+fn checkAllowedOpts(comptime field_label: []const u8, comptime OptsT: type, comptime allowed: []const []const u8) void {
+    inline for (@typeInfo(OptsT).@"struct".field_names) |fname| {
+        var ok = false;
+        inline for (allowed) |a| {
+            if (std.mem.eql(u8, fname, a)) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) @compileError("Unknown models." ++ field_label ++ " option: '" ++ fname ++ "'");
+    }
+}
+
 /// Configuration options for `UuidField`.
 pub const UuidFieldOpts = struct {
     /// Marks this column as `PRIMARY KEY`.
@@ -82,8 +114,9 @@ pub const UuidFieldOpts = struct {
     unique: bool = false,
     /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
-    /// Optional raw SQL `DEFAULT` expression (e.g. `"gen_random_uuid()"`).
-    /// Fields with a SQL default may be omitted in `Model(T).create(...)`.
+    /// Optional raw SQL `DEFAULT` expression (e.g. `"gen_random_uuid()"`) OR a Zig generator
+    /// function (e.g. `korent.Uuid.v4`, `fn () Uuid`, `fn (std.Io) Uuid`, or `fn (std.mem.Allocator) !Uuid`).
+    /// Fields with a default may be omitted in `Model(T).create(...)`.
     default: ?[]const u8 = null,
 };
 
@@ -92,22 +125,38 @@ pub const UuidFieldOpts = struct {
 /// Wraps a `korent.Uuid` in `.value` and serializes directly as a hyphenated UUID string
 /// in JSON responses and OpenAPI schemas (`type: "string", format: "uuid"`).
 ///
-/// Example:
+/// `.default` accepts either a SQL expression (`"gen_random_uuid()"`) or a Zig function
+/// (such as `korent.Uuid.v4` or a custom generator):
 /// ```zig
 /// const User = struct {
 ///     pub const table_name = "users";
-///     id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+///     id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
 /// };
 /// ```
-pub fn UuidField(comptime opts: UuidFieldOpts) type {
+pub fn UuidField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("UuidField", OptsT, &.{ "primary_key", "unique", "index", "default" });
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk opts.default;
+        if (isStringLiteralOrSlice(DefT)) break :blk opts.default;
+        @compileError("UuidField .default must be a SQL expression string or a Zig generator function");
+    } else null;
+
     return struct {
         pub const is_db_field = true;
         pub const ValueType = Uuid;
         pub const sql_type: []const u8 = "UUID";
-        pub const is_primary: bool = opts.primary_key;
-        pub const is_unique: bool = opts.unique;
-        pub const is_indexed: bool = opts.index;
-        pub const default_sql: ?[]const u8 = opts.default;
+        pub const is_primary: bool = primary_key_val;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
 
         value: Uuid,
 
@@ -141,7 +190,8 @@ pub const CharFieldOpts = struct {
     unique: bool = false,
     /// Creates a non-unique B-tree index on this column during `Schema.sync`.
     index: bool = false,
-    /// Optional SQL string default (quoted automatically, e.g. `.default = "member"` -> `DEFAULT 'member'`).
+    /// Optional SQL string default (quoted automatically, e.g. `.default = "member"` -> `DEFAULT 'member'`)
+    /// OR a Zig generator function (`fn () []const u8`, `fn (std.mem.Allocator) ![]const u8`, etc.).
     default: ?[]const u8 = null,
 };
 
@@ -149,6 +199,7 @@ pub const CharFieldOpts = struct {
 ///
 /// Combines DDL metadata (`VARCHAR(N)`, `UNIQUE`, `PRIMARY KEY`, `DEFAULT`) with `validation.StringField`
 /// rules (`min_len`, `max_len`, `not_blank`, `alphanumeric`, `prefix`, `suffix`) and OpenAPI schema generation.
+/// `.default` accepts either a string literal or a Zig generator function.
 ///
 /// Example:
 /// ```zig
@@ -156,28 +207,53 @@ pub const CharFieldOpts = struct {
 ///     pub const table_name = "users";
 ///     username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
 ///     role: m.CharField(.{ .max_len = 32, .default = "member" }),
+///     code: m.CharField(.{ .max_len = 32, .default = generateInviteCode }),
 /// };
 /// ```
-pub fn CharField(comptime opts: CharFieldOpts) type {
+pub fn CharField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("CharField", OptsT, &.{
+        "min_len", "max_len", "not_blank", "alphanumeric", "prefix", "suffix",
+        "primary_key", "unique", "index", "default",
+    });
+    const min_len_val: usize = if (@hasField(OptsT, "min_len")) opts.min_len else 0;
+    const max_len_val: u16 = if (@hasField(OptsT, "max_len")) opts.max_len else 255;
+    const not_blank_val: bool = if (@hasField(OptsT, "not_blank")) opts.not_blank else false;
+    const alphanumeric_val: bool = if (@hasField(OptsT, "alphanumeric")) opts.alphanumeric else false;
+    const prefix_val: ?[]const u8 = if (@hasField(OptsT, "prefix")) opts.prefix else null;
+    const suffix_val: ?[]const u8 = if (@hasField(OptsT, "suffix")) opts.suffix else null;
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| "'" ++ d ++ "'" else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk "'" ++ opts.default ++ "'";
+        @compileError("CharField .default must be a string literal or a Zig generator function");
+    } else null;
+
     const Validator = validation.StringField(.{
-        .min_len = opts.min_len,
-        .max_len = opts.max_len,
-        .not_blank = opts.not_blank,
-        .alphanumeric = opts.alphanumeric,
-        .prefix = opts.prefix,
-        .suffix = opts.suffix,
+        .min_len = min_len_val,
+        .max_len = max_len_val,
+        .not_blank = not_blank_val,
+        .alphanumeric = alphanumeric_val,
+        .prefix = prefix_val,
+        .suffix = suffix_val,
     });
     return struct {
         pub const is_db_field = true;
         pub const is_validated_field = true;
         pub const ValueType = []const u8;
-        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{opts.max_len});
-        pub const is_primary: bool = opts.primary_key;
-        pub const is_unique: bool = opts.unique;
-        pub const is_indexed: bool = opts.index;
-        pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
-        pub const min_len: usize = opts.min_len;
-        pub const max_len: usize = opts.max_len;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{max_len_val});
+        pub const is_primary: bool = primary_key_val;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const min_len: usize = min_len_val;
+        pub const max_len: usize = max_len_val;
         pub const openapi_type: []const u8 = "string";
         pub const openapi_format: ?[]const u8 = null;
 
@@ -265,15 +341,29 @@ pub const TextFieldOpts = struct {
 /// body: m.TextField(.{}),
 /// bio: ?m.TextField(.{}) = null,
 /// ```
-pub fn TextField(comptime opts: TextFieldOpts) type {
+pub fn TextField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("TextField", OptsT, &.{ "primary_key", "default", "index" });
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| "'" ++ d ++ "'" else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk "'" ++ opts.default ++ "'";
+        @compileError("TextField .default must be a string literal or a Zig generator function");
+    } else null;
+
     return struct {
         pub const is_db_field = true;
         pub const ValueType = []const u8;
         pub const sql_type: []const u8 = "TEXT";
-        pub const is_primary: bool = opts.primary_key;
+        pub const is_primary: bool = primary_key_val;
         pub const is_unique: bool = false;
-        pub const is_indexed: bool = opts.index;
-        pub const default_sql: ?[]const u8 = if (opts.default) |d| "'" ++ d ++ "'" else null;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
 
         value: []const u8,
 
@@ -290,7 +380,8 @@ pub fn TextField(comptime opts: TextFieldOpts) type {
 
 /// Configuration options for `BoolField`.
 pub const BoolFieldOpts = struct {
-    /// Optional SQL boolean default (`true` -> `DEFAULT true`, `false` -> `DEFAULT false`).
+    /// Optional SQL boolean default (`true` -> `DEFAULT true`, `false` -> `DEFAULT false`)
+    /// OR a Zig generator function (`fn () bool`, etc.).
     /// Fields with a default may be omitted in `Model(T).create(...)`.
     default: ?bool = null,
     /// Creates a non-unique B-tree index on this column during `Schema.sync`.
@@ -304,15 +395,28 @@ pub const BoolFieldOpts = struct {
 /// is_active: m.BoolField(.{ .default = true }),
 /// published: m.BoolField(.{ .default = false, .index = true }),
 /// ```
-pub fn BoolField(comptime opts: BoolFieldOpts) type {
+pub fn BoolField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("BoolField", OptsT, &.{ "default", "index" });
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| (if (d) "true" else "false") else null;
+        const d: bool = opts.default;
+        break :blk if (d) "true" else "false";
+    } else null;
+
     return struct {
         pub const is_db_field = true;
         pub const ValueType = bool;
         pub const sql_type: []const u8 = "BOOLEAN";
         pub const is_primary: bool = false;
         pub const is_unique: bool = false;
-        pub const is_indexed: bool = opts.index;
-        pub const default_sql: ?[]const u8 = if (opts.default) |d| (if (d) "true" else "false") else null;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
 
         value: bool,
 
@@ -364,10 +468,11 @@ pub fn IntField(comptime opts: anytype) type {
     const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
     const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
     const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
-    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default")) blk: {
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
         const DefT = @TypeOf(opts.default);
         if (DefT == @TypeOf(null)) break :blk null;
-        if (DefT == []const u8 or (@typeInfo(DefT) == .pointer and @typeInfo(@typeInfo(DefT).pointer.child) == .array and @typeInfo(@typeInfo(DefT).pointer.child).array.child == u8)) {
+        if (isStringLiteralOrSlice(DefT)) {
             break :blk opts.default;
         }
         const d: T = opts.default;
@@ -387,6 +492,7 @@ pub fn IntField(comptime opts: anytype) type {
         pub const is_unique: bool = unique_val;
         pub const is_indexed: bool = index_val;
         pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
         pub const openapi_type: []const u8 = "integer";
         pub const openapi_format: ?[]const u8 = null;
 

@@ -428,6 +428,58 @@ pub const Route = union(enum) {
             .include => unreachable,
         };
     }
+
+    /// Automatically emits `event_name` to registered observable listeners whenever this route
+    /// succeeds (`res.status < 400`), passing the response body as `event.payload`.
+    ///
+    /// Example:
+    /// ```zig
+    /// korent.Post("/register", register).emit("user_registered")
+    /// ```
+    pub fn emit(comptime self: Route, comptime event_name: []const u8) Route {
+        return self.emitMany(&.{event_name});
+    }
+
+    /// Alias for `.emit(event_name)` (matches Ravyn's `@observable(send=[...])` naming).
+    pub fn send(comptime self: Route, comptime event_name: []const u8) Route {
+        return self.emit(event_name);
+    }
+
+    /// Automatically emits one or more events to registered observable listeners whenever this route
+    /// succeeds (`res.status < 400`), passing the response body as `event.payload`.
+    ///
+    /// Example:
+    /// ```zig
+    /// korent.Post("/register", register).emitMany(&.{ "user_registered", "analytics.signup" })
+    /// ```
+    pub fn emitMany(comptime self: Route, comptime event_names: []const []const u8) Route {
+        return switch (self) {
+            .path => |p| blk: {
+                const inner_action = p.action;
+                const Wrapper = struct {
+                    fn call(h: *Handler, req: *httpz.Request, res: *httpz.Response) anyerror!void {
+                        try inner_action(h, req, res);
+                        if (res.status < 400) {
+                            if (h.events) |bus| {
+                                var ctx = h.makeContext(req, res);
+                                const payload = if (res.buffer.written().len > 0) res.buffer.written() else res.body;
+                                inline for (event_names) |ev| {
+                                    bus.emitWithContext(&ctx, ev, payload) catch {};
+                                }
+                            }
+                        }
+                    }
+                };
+                break :blk .{ .path = .{
+                    .method = p.method,
+                    .pattern = p.pattern,
+                    .action = Wrapper.call,
+                    .meta = p.meta,
+                } };
+            },
+            .include => @compileError("Route.emit() / Route.emitMany() can only be called on a leaf route, not an Include() group"),
+        };
+    }
 };
 
 /// Registers an HTTP `GET` route with comptime handler wrapping and OpenAPI metadata inference.

@@ -10,6 +10,7 @@ const ModelSchema = @import("../db/schema.zig").ModelSchema;
 const Dialect = @import("../db/database.zig").Dialect;
 const template_mod = @import("../template/engine.zig");
 const lifecycle = @import("lifecycle.zig");
+const observables = @import("observables.zig");
 
 /// FastAPI-style lifecycle hook receiving the live `*korent.AppState`.
 pub const LifecycleFn = lifecycle.LifecycleFn;
@@ -355,6 +356,8 @@ pub const Config = struct {
     seeders: []const Seeder = &.{},
     /// Optional registered models (`korent.Models(.{ User, Post })`) used by `make:migration --diff`.
     models: []const ModelSchema = &.{},
+    /// Reactive event listeners (`korent.Listeners(.{ korent.Listen("user_registered", sendEmail) })`).
+    listeners: []const observables.Listener = &.{},
     workers: []const WorkerConfig = &.{},
     schedules: []const ScheduledJob = &.{},
     worker_queue: []const u8 = "default",
