@@ -7,6 +7,8 @@
 	let { children } = $props();
 	let mobileOpen = $state(false);
 
+	let activeDoc = $derived(docs.find((d) => page.url.pathname.endsWith(`/docs/${d.slug}`)));
+
 	function activeGroupForPath(pathname: string): NavGroup | undefined {
 		return docs.find((d) => pathname.endsWith(`/docs/${d.slug}`))?.group;
 	}
@@ -24,20 +26,52 @@
 		if (activeGroup && !openGroups[activeGroup]) {
 			openGroups[activeGroup] = true;
 		}
+		mobileOpen = false;
 	});
 
 	function toggleGroup(group: NavGroup) {
 		openGroups[group] = !openGroups[group];
 	}
+
+	function onKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && mobileOpen) {
+			mobileOpen = false;
+		}
+	}
 </script>
 
-<div class="docs-shell">
-	<button class="mobile-toggle" onclick={() => (mobileOpen = !mobileOpen)}>
-		<Icon name={mobileOpen ? 'close' : 'menu'} size={15} />
-		<span>{mobileOpen ? 'Close Menu' : 'Docs Menu'}</span>
-	</button>
+<svelte:window onkeydown={onKeydown} />
 
-	<aside class="sidebar" class:open={mobileOpen} aria-label="Documentation navigation">
+<div class="docs-shell">
+	<div class="mobile-docs-bar">
+		<button
+			type="button"
+			class="mobile-toggle"
+			aria-expanded={mobileOpen}
+			aria-controls="docs-sidebar"
+			onclick={() => (mobileOpen = !mobileOpen)}
+		>
+			<Icon name={mobileOpen ? 'close' : 'menu'} size={15} />
+			<span>{mobileOpen ? 'Close' : 'Menu'}</span>
+		</button>
+		{#if activeDoc}
+			<span class="mobile-breadcrumb">
+				<span class="crumb-group">{activeDoc.group}</span>
+				<Icon name="chevron-right" size={13} />
+				<span class="crumb-title">{activeDoc.title}</span>
+			</span>
+		{/if}
+	</div>
+
+	{#if mobileOpen}
+		<div
+			class="sidebar-backdrop"
+			aria-hidden="true"
+			onclick={() => (mobileOpen = false)}
+		></div>
+	{/if}
+
+	<aside id="docs-sidebar" class="sidebar" class:open={mobileOpen} aria-label="Documentation navigation">
 		{#each navGroups as group}
 			{@const items = docs.filter((d) => d.group === group)}
 			{#if items.length > 0}
@@ -91,7 +125,8 @@
 		min-height: calc(100vh - var(--nav-height));
 	}
 
-	.mobile-toggle {
+	.mobile-docs-bar,
+	.sidebar-backdrop {
 		display: none;
 	}
 
@@ -205,33 +240,94 @@
 
 	@media (max-width: 900px) {
 		.docs-shell {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+			min-height: auto;
+		}
+		.mobile-docs-bar {
+			display: flex;
+			align-items: center;
+			gap: 0.75rem;
+			position: sticky;
+			top: var(--nav-height);
+			z-index: 30;
+			padding: 0.6rem 1.25rem;
+			background: color-mix(in srgb, var(--bg) 92%, transparent);
+			backdrop-filter: blur(10px);
+			border-bottom: 1px solid var(--border);
+			min-width: 0;
 		}
 		.mobile-toggle {
 			display: inline-flex;
 			align-items: center;
-			gap: 0.45rem;
-			margin: 1rem 1.25rem 0;
-			padding: 0.5rem 0.85rem;
+			gap: 0.4rem;
+			padding: 0.36rem 0.68rem;
 			border-radius: 7px;
 			border: 1px solid var(--border);
 			background: var(--bg-subtle);
 			color: var(--text);
-			font-size: 0.88rem;
-			text-align: left;
+			font-size: 0.84rem;
+			font-weight: 500;
+			flex-shrink: 0;
+		}
+		.mobile-breadcrumb {
+			display: inline-flex;
+			align-items: center;
+			gap: 0.3rem;
+			font-size: 0.82rem;
+			color: var(--text-faint);
+			min-width: 0;
+			overflow: hidden;
+		}
+		.crumb-group {
+			white-space: nowrap;
+			flex-shrink: 0;
+		}
+		.crumb-title {
+			color: var(--text);
+			font-weight: 500;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		.sidebar-backdrop {
+			display: block;
+			position: fixed;
+			inset: var(--nav-height) 0 0 0;
+			z-index: 34;
+			background: rgba(0, 0, 0, 0.45);
 		}
 		.sidebar {
 			display: none;
-			position: static;
-			height: auto;
-			border-right: 0;
-			border-bottom: 1px solid var(--border);
+			position: fixed;
+			top: var(--nav-height);
+			left: 0;
+			bottom: 0;
+			width: min(300px, 86vw);
+			height: calc(100dvh - var(--nav-height));
+			z-index: 35;
+			border-right: 1px solid var(--border);
+			box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
 		}
 		.sidebar.open {
 			display: block;
 		}
 		.docs-content {
 			padding: 1.5rem 1.25rem 3rem;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.mobile-docs-bar {
+			padding: 0.55rem 1rem;
+		}
+		.crumb-group {
+			display: none;
+		}
+		.mobile-breadcrumb :global(svg) {
+			display: none;
+		}
+		.docs-content {
+			padding: 1.25rem 1rem 3rem;
 		}
 	}
 </style>

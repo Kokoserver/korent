@@ -9,6 +9,7 @@
 	let { data } = $props();
 	let activeSectionId = $state('');
 	let copiedMd = $state(false);
+	let mobileTocOpen = $state(false);
 
 	const markdownHref = $derived(`${resolve('/docs/[slug]', { slug: data.doc.slug })}.md`);
 	const jsonLd = $derived(
@@ -94,6 +95,27 @@
 		</div>
 		<h1>{data.doc.title}</h1>
 		<p class="doc-desc">{@html formatInline(data.doc.description)}</p>
+
+		{#if data.doc.sections.length > 1}
+			<details class="mobile-toc" bind:open={mobileTocOpen}>
+				<summary>
+					<span>On this page</span>
+					<Icon name="chevron-right" size={14} class="mobile-toc-chevron" />
+				</summary>
+				<nav class="mobile-toc-list" aria-label="On this page">
+					{#each data.doc.sections as section}
+						<a
+							href={`#${section.id}`}
+							class="mobile-toc-link"
+							class:active={activeSectionId === section.id}
+							onclick={() => (mobileTocOpen = false)}
+						>
+							{stripInlineMarkdown(section.heading)}
+						</a>
+					{/each}
+				</nav>
+			</details>
+		{/if}
 
 		{#each data.doc.sections as section}
 			<section id={section.id} class="doc-section">
@@ -216,7 +238,7 @@
 					<span class="pager-group">{data.prev.group}</span>
 				</a>
 			{:else}
-				<div></div>
+				<div class="pager-spacer"></div>
 			{/if}
 
 			{#if data.next}
@@ -254,6 +276,72 @@
 		justify-content: space-between;
 	}
 
+	.prose {
+		min-width: 0;
+		width: 100%;
+	}
+
+	.mobile-toc {
+		display: none;
+		margin: 0 0 1.75rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--bg-subtle);
+		overflow: hidden;
+	}
+
+	.mobile-toc summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		padding: 0.65rem 0.9rem;
+		font-size: 0.82rem;
+		font-weight: 600;
+		color: var(--text);
+		cursor: pointer;
+		list-style: none;
+	}
+
+	.mobile-toc summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.mobile-toc summary :global(.mobile-toc-chevron) {
+		color: var(--text-faint);
+		transition: transform 140ms ease;
+	}
+
+	.mobile-toc[open] summary {
+		border-bottom: 1px solid var(--border);
+	}
+
+	.mobile-toc[open] summary :global(.mobile-toc-chevron) {
+		transform: rotate(90deg);
+		color: var(--accent);
+	}
+
+	.mobile-toc-list {
+		display: flex;
+		flex-direction: column;
+		padding: 0.45rem 0.65rem;
+		gap: 0.1rem;
+	}
+
+	.mobile-toc-link {
+		padding: 0.35rem 0.45rem;
+		border-radius: 5px;
+		font-size: 0.84rem;
+		color: var(--text-muted);
+		line-height: 1.4;
+	}
+
+	.mobile-toc-link.active {
+		color: var(--accent-text);
+		background: var(--accent-soft);
+		font-weight: 500;
+	}
+
 	.doc-topbar {
 		display: flex;
 		align-items: center;
@@ -274,6 +362,7 @@
 	.agent-actions {
 		display: inline-flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 0.4rem;
 	}
 
@@ -299,13 +388,14 @@
 	}
 
 	h1 {
-		font-size: 2.2rem;
+		font-size: clamp(1.65rem, 4.5vw, 2.2rem);
 		font-weight: 600;
 		letter-spacing: -0.035em;
 		line-height: 1.15;
 		color: var(--text);
 		margin: 0 0 0.75rem;
 		max-width: 680px;
+		overflow-wrap: break-word;
 	}
 
 	.doc-desc {
@@ -316,11 +406,13 @@
 		padding-bottom: 1.75rem;
 		border-bottom: 1px solid var(--border);
 		max-width: 680px;
+		overflow-wrap: break-word;
 	}
 
 	.doc-section {
 		scroll-margin-top: calc(var(--nav-height) + 1.5rem);
 		margin-bottom: 2.5rem;
+		min-width: 0;
 	}
 
 	.doc-section + .doc-section {
@@ -329,7 +421,7 @@
 	}
 
 	h2 {
-		font-size: 1.48rem;
+		font-size: clamp(1.22rem, 3.5vw, 1.48rem);
 		font-weight: 600;
 		letter-spacing: -0.025em;
 		line-height: 1.28;
@@ -339,6 +431,11 @@
 		align-items: baseline;
 		gap: 0.4rem;
 		max-width: 680px;
+	}
+
+	h2 span {
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	h2 :global(code) {
@@ -364,6 +461,7 @@
 		margin: 0 0 1rem;
 		line-height: 1.75;
 		max-width: 680px;
+		overflow-wrap: break-word;
 	}
 
 	.prose :global(strong) {
@@ -391,6 +489,7 @@
 	.prose li {
 		margin-bottom: 0.5rem;
 		line-height: 1.7;
+		overflow-wrap: break-word;
 	}
 
 	/* FastAPI-style step-by-step walkthrough */
@@ -429,23 +528,31 @@
 		margin-top: 0.1rem;
 	}
 
+	.step-body {
+		min-width: 0;
+	}
+
 	.step-title {
 		font-weight: 600;
 		color: var(--text);
 		font-size: 0.94rem;
 		margin-bottom: 0.25rem;
+		overflow-wrap: break-word;
 	}
 
 	.step-detail {
 		margin: 0 !important;
 		font-size: 0.9rem;
 		color: var(--text-muted);
+		overflow-wrap: break-word;
 	}
 
 	/* Reference tables */
 	.table-wrap {
 		width: 100%;
+		max-width: 100%;
 		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
 		margin: 1.1rem 0 1.5rem;
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
@@ -507,6 +614,8 @@
 	.callout-body {
 		color: var(--text-muted);
 		line-height: 1.6;
+		overflow-wrap: break-word;
+		min-width: 0;
 	}
 
 	.callout-info {
@@ -582,12 +691,22 @@
 		cursor: pointer;
 		list-style: none;
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 0.45rem;
+	}
+
+	.tech-details summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.tech-details summary span {
+		min-width: 0;
+		overflow-wrap: break-word;
 	}
 
 	.tech-details summary :global(.details-chevron) {
 		color: var(--accent);
+		margin-top: 0.2rem;
 		transition: transform 140ms ease;
 	}
 
@@ -602,12 +721,14 @@
 	.tech-details-body {
 		padding: 0.85rem 1rem 0.5rem;
 		font-size: 0.9rem;
+		min-width: 0;
+		overflow-wrap: break-word;
 	}
 
 	/* Pager */
 	.pager {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 		gap: 1rem;
 		margin-top: 3rem;
 		padding-top: 1.5rem;
@@ -621,6 +742,8 @@
 		padding: 0.95rem 1.1rem;
 		border: 1px solid var(--border);
 		border-radius: 8px;
+		min-width: 0;
+		overflow-wrap: break-word;
 		transition: border-color 140ms ease, background 140ms ease;
 	}
 
@@ -698,18 +821,57 @@
 		.toc {
 			display: none;
 		}
+		.mobile-toc {
+			display: block;
+		}
+	}
+
+	@media (max-width: 900px) {
+		.doc-section {
+			scroll-margin-top: calc(var(--nav-height) + 4.25rem);
+		}
 	}
 
 	@media (max-width: 640px) {
+		.doc-desc {
+			font-size: 0.96rem;
+			margin-bottom: 1.5rem;
+			padding-bottom: 1.25rem;
+		}
+		.doc-section {
+			margin-bottom: 2rem;
+		}
+		.doc-section + .doc-section {
+			padding-top: 1.75rem;
+		}
 		.walkthrough-step {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 			gap: 0.4rem;
+			padding: 0.8rem 0.85rem;
 		}
 		.step-badge {
 			justify-self: start;
 		}
+		th,
+		td {
+			padding: 0.55rem 0.7rem;
+			font-size: 0.83rem;
+		}
+		.callout {
+			padding: 0.8rem 0.9rem;
+		}
+		.tech-details summary {
+			padding: 0.65rem 0.85rem;
+		}
+		.tech-details-body {
+			padding: 0.75rem 0.85rem 0.45rem;
+		}
 		.pager {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+			margin-top: 2rem;
+		}
+		.pager-spacer {
+			display: none;
 		}
 	}
 </style>

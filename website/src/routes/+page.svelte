@@ -134,6 +134,11 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		border-bottom: 1px solid var(--border);
 	}
 
+	.hero-copy,
+	.hero-code {
+		min-width: 0;
+	}
+
 	.eyebrow {
 		display: inline-block;
 		font-family: var(--font-mono);
@@ -198,7 +203,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		background: var(--bg-subtle);
-		overflow-x: auto;
+		max-width: 100%;
 	}
 
 	.install-bar code {
@@ -207,6 +212,10 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		padding: 0;
 		font-size: 0.8rem;
 		white-space: nowrap;
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		min-width: 0;
+		flex: 1;
 	}
 
 	.install-bar button {
@@ -284,8 +293,9 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 
 	@media (max-width: 960px) {
 		.hero {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 			gap: 2rem;
+			padding-bottom: 3rem;
 		}
 		.feature-grid {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -293,8 +303,14 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 	}
 
 	@media (max-width: 640px) {
+		.landing {
+			padding: 2rem 1rem 3.5rem;
+		}
+		.features {
+			padding-top: 2.5rem;
+		}
 		.feature-grid {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 </style>
