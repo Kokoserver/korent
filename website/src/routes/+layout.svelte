@@ -11,12 +11,18 @@
 	let { children } = $props();
 
 	let searchOpen = $state(false);
+	let navMenuOpen = $state(false);
 	let query = $state('');
 	let dark = $state(false);
 	let searchInputEl = $state<HTMLInputElement | null>(null);
 
 	$effect(() => {
 		dark = document.documentElement.classList.contains('dark');
+	});
+
+	$effect(() => {
+		page.url.pathname;
+		navMenuOpen = false;
 	});
 
 	$effect(() => {
@@ -68,9 +74,11 @@
 	function onKeydown(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
+			navMenuOpen = false;
 			searchOpen = !searchOpen;
-		} else if (e.key === 'Escape' && searchOpen) {
-			searchOpen = false;
+		} else if (e.key === 'Escape') {
+			if (searchOpen) searchOpen = false;
+			if (navMenuOpen) navMenuOpen = false;
 		}
 	}
 
@@ -102,27 +110,56 @@
 		</div>
 
 		<div class="nav-right">
-			<button class="search-trigger" onclick={() => (searchOpen = true)}>
+			<button
+				type="button"
+				class="search-trigger"
+				aria-label="Search documentation"
+				onclick={() => {
+					navMenuOpen = false;
+					searchOpen = true;
+				}}
+			>
 				<span class="search-trigger-label">
 					<Icon name="search" size={14} />
-					<span>Search docs...</span>
+					<span class="search-trigger-text">Search docs...</span>
 				</span>
 				<kbd>Ctrl K</kbd>
 			</button>
-			<button class="icon-btn" onclick={toggleTheme} aria-label="Toggle theme">
+			<button type="button" class="icon-btn theme-btn" onclick={toggleTheme} aria-label="Toggle theme">
 				<Icon name={dark ? 'sun' : 'moon'} size={15} />
-				<span>{dark ? 'Light' : 'Dark'}</span>
+				<span class="btn-label">{dark ? 'Light' : 'Dark'}</span>
 			</button>
 			<a
-				class="icon-btn"
+				class="icon-btn github-btn"
 				href="https://github.com/Kokoserver/korent"
 				target="_blank"
 				rel="noreferrer"
 			>
 				GitHub
 			</a>
+			<button
+				type="button"
+				class="icon-btn mobile-nav-btn"
+				aria-label={navMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+				aria-expanded={navMenuOpen}
+				onclick={() => (navMenuOpen = !navMenuOpen)}
+			>
+				<Icon name={navMenuOpen ? 'close' : 'menu'} size={16} />
+			</button>
 		</div>
 	</div>
+
+	{#if navMenuOpen}
+		<nav class="mobile-nav-drawer" aria-label="Mobile navigation">
+			<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')} onclick={() => (navMenuOpen = false)}>Docs</a>
+			<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')} onclick={() => (navMenuOpen = false)}>Routing</a>
+			<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')} onclick={() => (navMenuOpen = false)}>ORM</a>
+			<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')} onclick={() => (navMenuOpen = false)}>Deploy</a>
+			<a href={resolve('/releases')} class:active={page.url.pathname.startsWith('/releases')} onclick={() => (navMenuOpen = false)}>Releases</a>
+			<a href={resolve('/contributing')} class:active={page.url.pathname.startsWith('/contributing')} onclick={() => (navMenuOpen = false)}>Contribute</a>
+			<a href="https://github.com/Kokoserver/korent" target="_blank" rel="noreferrer" onclick={() => (navMenuOpen = false)}>GitHub</a>
+		</nav>
+	{/if}
 </header>
 
 {@render children()}
@@ -196,6 +233,7 @@
 		display: flex;
 		align-items: center;
 		gap: 2rem;
+		min-width: 0;
 	}
 
 	.brand {
@@ -205,6 +243,7 @@
 		font-weight: 700;
 		font-size: 1rem;
 		letter-spacing: -0.02em;
+		flex-shrink: 0;
 	}
 
 	.brand-mark {
@@ -247,6 +286,15 @@
 		display: flex;
 		align-items: center;
 		gap: 0.55rem;
+		flex-shrink: 0;
+	}
+
+	.mobile-nav-btn {
+		display: none;
+	}
+
+	.mobile-nav-drawer {
+		display: none;
 	}
 
 	.search-trigger {
@@ -306,11 +354,11 @@
 		background: rgba(0, 0, 0, 0.55);
 		display: grid;
 		place-items: start center;
-		padding-top: 12vh;
+		padding: max(1rem, 10vh) 0.75rem 1rem;
 	}
 
 	.modal-box {
-		width: min(580px, 92vw);
+		width: min(580px, 100%);
 		background: var(--bg);
 		border: 1px solid var(--border-strong);
 		border-radius: 10px;
@@ -400,9 +448,78 @@
 		color: var(--text);
 	}
 
-	@media (max-width: 760px) {
-		.nav-links,
+	@media (max-width: 1024px) {
+		.nav-left {
+			gap: 1.25rem;
+		}
+		.nav-links {
+			gap: 0.9rem;
+		}
+		.search-trigger {
+			gap: 0.55rem;
+		}
 		.search-trigger kbd {
+			display: none;
+		}
+	}
+
+	@media (max-width: 860px) {
+		.nav-links {
+			display: none;
+		}
+		.mobile-nav-btn {
+			display: inline-flex;
+			padding: 0.42rem 0.5rem;
+		}
+		.mobile-nav-drawer {
+			display: flex;
+			flex-direction: column;
+			padding: 0.65rem 1rem 1rem;
+			background: var(--bg);
+			border-bottom: 1px solid var(--border);
+			box-shadow: 0 12px 24px rgba(0, 0, 0, 0.16);
+		}
+		.mobile-nav-drawer a {
+			padding: 0.55rem 0.65rem;
+			border-radius: 6px;
+			font-size: 0.92rem;
+			color: var(--text-muted);
+		}
+		.mobile-nav-drawer a:hover,
+		.mobile-nav-drawer a.active {
+			background: var(--bg-muted);
+			color: var(--text);
+			font-weight: 500;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.nav-inner {
+			padding: 0 0.85rem;
+			gap: 0.5rem;
+		}
+		.nav-right {
+			gap: 0.4rem;
+		}
+		.search-trigger {
+			padding: 0.42rem 0.55rem;
+			gap: 0;
+		}
+		.search-trigger-text,
+		.theme-btn .btn-label,
+		.github-btn {
+			display: none;
+		}
+		.theme-btn {
+			padding: 0.42rem 0.55rem;
+		}
+		.search-input {
+			font-size: 16px;
+		}
+	}
+
+	@media (max-width: 380px) {
+		.version-pill {
 			display: none;
 		}
 	}

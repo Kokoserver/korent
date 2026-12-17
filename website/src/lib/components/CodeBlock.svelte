@@ -64,6 +64,8 @@
 <style>
 	.code-figure {
 		margin: 1rem 0 1.35rem;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.code-card {
@@ -72,6 +74,8 @@
 		background: var(--code-bg);
 		color: var(--code-text);
 		overflow: hidden;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.code-caption {
@@ -84,6 +88,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		gap: 0.5rem;
 		padding: 0.5rem 0.9rem;
 		background: var(--code-header-bg);
 		border-bottom: 1px solid var(--code-border);
@@ -94,12 +99,17 @@
 	.code-title {
 		font-family: var(--font-mono);
 		letter-spacing: 0;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.code-actions {
 		display: flex;
 		align-items: center;
 		gap: 0.65rem;
+		flex-shrink: 0;
 	}
 
 	.code-lang {
@@ -131,10 +141,22 @@
 	pre {
 		margin: 0;
 		padding: 1rem 1.15rem;
+		max-width: 100%;
 		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
 		font-size: 0.82rem;
 		line-height: 1.62;
 		letter-spacing: 0;
+	}
+
+	@media (max-width: 640px) {
+		.code-header {
+			padding: 0.45rem 0.75rem;
+		}
+		pre {
+			padding: 0.85rem 0.9rem;
+			font-size: 0.78rem;
+		}
 	}
 
 	pre code {

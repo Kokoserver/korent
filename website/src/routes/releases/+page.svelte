@@ -281,6 +281,10 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	.history-content {
+		min-width: 0;
+	}
+
 	.history-content .release-section:first-child {
 		margin-top: 0;
 	}
@@ -300,7 +304,7 @@
 		}
 
 		.history-entry {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 			gap: 0.6rem;
 		}
 	}
