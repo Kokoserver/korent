@@ -29,16 +29,21 @@ Every request passes through:
 },
 ```
 
-## Gzip Response Compression
+## Response Compression (`zstd`, `gzip`, `deflate`, optional `br`)
 
 ```zig
 .compression = korent.Compression(.{
     .min_bytes = 1024,
     .level = .fastest, // .fastest | .default | .best
+    .zstd = true,      // Pure-Zig RFC 8878 Zstandard
+    .gzip = true,
+    .deflate = true,
+    // Optional: plug in a custom Brotli encoder (e.g. libbrotli)
+    // .brotli_encoder = myBrotliCompress,
 }),
 ```
 
-Automatically parses `Accept-Encoding` quality values, compresses eligible text/JSON/HTML/SVG responses, sets `Vary: Accept-Encoding`, and skips compression if the compressed output is not smaller.
+Automatically parses RFC 9110 `Accept-Encoding` quality values (`q`), selects the best enabled encoding (`br` > `zstd` > `gzip` > `deflate` on equal quality), compresses eligible text/JSON/HTML/SVG responses, sets `Vary: Accept-Encoding`, and skips compression if the compressed output is not smaller.
 
 ## Writing Custom Middleware
 

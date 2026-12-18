@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.15.0 - 2026-12-18
+
+### Added
+- **Pure-Zig Zstandard (`zstd`), `deflate`, and pluggable Brotli (`br`) compression**: `Config.compression = korent.Compression(.{ ... })` now ships a zero-dependency pure-Zig RFC 8878 Zstandard encoder (`src/core/zstd.zig`), zlib `deflate` support, optional `brotli_encoder` hook for `Content-Encoding: br`, and full RFC 9110 `Accept-Encoding` quality-factor (`q`) negotiation (`br` > `zstd` > `gzip` > `deflate`).
+- **Pooled & TLS-enabled MySQL/MariaDB driver**: `MysqlDriver` now maintains a thread-safe connection pool up to `cfg.pool_size` connections with lazy dial and automatic unhealthy-connection replacement, supports `mysqls://` / `?tls=true` / `?sslmode=require` TLS upgrades via MySQL `SSLRequest` + `std.crypto.tls.Client`, and handles `caching_sha2_password` + `AuthSwitchRequest`.
+- **`korent test` CLI command**: Runs `zig build test` directly from the standalone `korent` CLI (forwarding extra flags such as `--summary all`).
+- **Interactive Playground & mobile-responsive docs**: Added `/playground` to the documentation site for live browser previews of request validation, multi-DB SQL DDL (PostgreSQL / SQLite3 / MySQL), OpenAPI 3.1 + TypeScript codegen, and Kora HTML templates, alongside mobile navigation polish and the SVG K-bolt brand logo.
+- **HTTP/2 & TLS reverse-proxy guides**: Added production Caddy, Nginx, and Traefik HTTP/2, WebSocket, and SSE configuration guides to `docs/deployment.md` and the docs website.
+- **Expanded CI**: Added live MySQL 8.4 pool/transaction integration tests, `korent` CLI scaffold smoke tests (`new`, `make:app`, `deploy fly`), and website typecheck/build verification to `.github/workflows/ci.yml`.
+
+### Fixed
+- **MySQL multi-packet read hang**: Persisted `MysqlDriver`'s stream reader across packets so buffered bytes from multi-packet result sets are never discarded between reads.
+
 ## v0.14.0 - 2026-12-15
 
 ### Added

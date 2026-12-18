@@ -179,6 +179,70 @@ korent deploy railway --bin my-api
 korent deploy vps --domain api.example.com --bin my-api`
 					}
 				]
+			},
+			{
+				id: 'http2-reverse-proxy',
+				heading: 'HTTP/2 & TLS Reverse-Proxy Guides (Caddy, Nginx, Traefik)',
+				paragraphs: [
+					'In production, terminate TLS 1.3 and HTTP/2 (or HTTP/3) at Caddy, Nginx, or Traefik in front of Korent (`127.0.0.1:8080`). Disable response buffering for Server-Sent Events (`SSE`) and streaming downloads, and forward WebSocket `Upgrade` headers.'
+				],
+				code: [
+					{
+						lang: 'nginx',
+						title: 'Caddyfile — Automatic HTTPS, HTTP/2 & HTTP/3',
+						code: `api.example.com {
+    encode zstd br gzip
+
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}`
+					},
+					{
+						lang: 'nginx',
+						title: 'Nginx — HTTP/2, Upstream Keep-Alive, WebSockets & SSE',
+						code: `upstream korent_backend {
+    server 127.0.0.1:8080;
+    keepalive 64;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name api.example.com;
+    client_max_body_size 50m;
+
+    location / {
+        proxy_pass http://korent_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}`
+					},
+					{
+						lang: 'yaml',
+						title: 'Traefik — Docker Labels with HTTP/2 & Health Checks',
+						code: `services:
+  api:
+    image: my-korent-app:latest
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.korent.rule=Host(\`api.example.com\`)"
+      - "traefik.http.routers.korent.entrypoints=websecure"
+      - "traefik.http.routers.korent.tls.certresolver=letsencrypt"
+      - "traefik.http.services.korent.loadbalancer.server.port=8080"
+      - "traefik.http.services.korent.loadbalancer.responseforwarding.flushinterval=100ms"
+      - "traefik.http.services.korent.loadbalancer.healthcheck.path=/health"`
+					}
+				]
 			}
 		]
 	}

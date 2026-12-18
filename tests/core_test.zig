@@ -1518,6 +1518,119 @@ test "middleware gzip compression handles Accept-Encoding, content types, min_by
     try std.testing.expectEqualStrings(&repeated, png_res.body);
 }
 
+test "middleware zstd, deflate, and custom brotli compression negotiation and roundtrip" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    // 1. Accept-Encoding negotiation priority & q-values
+    const default_cfg = korent.Compression(.{});
+    try std.testing.expectEqual(korent.CompressionEncoding.zstd, korent.middleware.negotiateEncoding("gzip, deflate, br, zstd", default_cfg).?);
+    try std.testing.expectEqual(korent.CompressionEncoding.gzip, korent.middleware.negotiateEncoding("zstd;q=0.5, gzip;q=0.9", default_cfg).?);
+    try std.testing.expectEqual(korent.CompressionEncoding.deflate, korent.middleware.negotiateEncoding("zstd;q=0, gzip;q=0, deflate", default_cfg).?);
+    try std.testing.expectEqual(korent.CompressionEncoding.zstd, korent.middleware.negotiateEncoding("*", default_cfg).?);
+    try std.testing.expect(korent.middleware.negotiateEncoding("identity", default_cfg) == null);
+
+    // 2. Roundtrip zstd compression on repetitive JSON payload via std.compress.zstd.Decompress
+    var payload_buf: [2048]u8 = undefined;
+    const pattern = "{\"id\":42,\"framework\":\"Korent\",\"status\":\"ok\",\"tags\":[\"zig\",\"web\",\"orm\"]},";
+    var pos: usize = 0;
+    while (pos + pattern.len <= payload_buf.len) : (pos += pattern.len) {
+        @memcpy(payload_buf[pos .. pos + pattern.len], pattern);
+    }
+    const sample = payload_buf[0..pos];
+
+    const zstd_bytes = try korent.middleware.zstdCompress(alloc, sample, .fastest);
+    defer alloc.free(zstd_bytes);
+    try std.testing.expect(zstd_bytes.len < sample.len / 2);
+
+    var z_in = std.Io.Reader.fixed(zstd_bytes);
+    const z_window = try alloc.alloc(u8, std.compress.zstd.default_window_len + std.compress.zstd.block_size_max);
+    defer alloc.free(z_window);
+    var z_decomp = std.compress.zstd.Decompress.init(&z_in, z_window, .{});
+    var z_out = std.Io.Writer.Allocating.init(alloc);
+    defer z_out.deinit();
+    _ = try z_decomp.reader.streamRemaining(&z_out.writer);
+    try std.testing.expectEqualStrings(sample, z_out.written());
+
+    // 3. Roundtrip empty and incompressible payloads with zstd
+    const empty_zstd = try korent.middleware.zstdCompress(alloc, "", .fastest);
+    defer alloc.free(empty_zstd);
+    var empty_in = std.Io.Reader.fixed(empty_zstd);
+    var empty_decomp = std.compress.zstd.Decompress.init(&empty_in, z_window, .{});
+    var empty_out = std.Io.Writer.Allocating.init(alloc);
+    defer empty_out.deinit();
+    _ = try empty_decomp.reader.streamRemaining(&empty_out.writer);
+    try std.testing.expectEqualStrings("", empty_out.written());
+
+    // 4. End-to-end TestClient negotiation for zstd, deflate, and custom brotli_encoder
+    const H = struct {
+        fn bigJson(ctx: *korent.Context) !void {
+            var buf: [2048]u8 = undefined;
+            const pat = "Korent zstd & deflate compression test payload! ";
+            var p: usize = 0;
+            while (p + pat.len <= buf.len) : (p += pat.len) {
+                @memcpy(buf[p .. p + pat.len], pat);
+            }
+            try ctx.ok(.{ .data = buf[0..p] });
+        }
+
+        fn mockBrotli(a: std.mem.Allocator, input: []const u8, _: korent.CompressionLevel) ![]u8 {
+            _ = input;
+            return a.dupe(u8, "BR-MOCK-SMALL");
+        }
+    };
+
+    const routes = korent.Routes(.{
+        korent.Get("/data", H.bigJson),
+    });
+
+    var client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .compression = korent.Compression(.{ .min_bytes = 256, .level = .fastest }),
+    });
+
+    // Client prefers zstd + gzip -> selects zstd
+    const z_res = try client.request(routes, .GET, "/data", .{
+        .headers = &.{.{ "accept-encoding", "gzip, zstd" }},
+    });
+    defer z_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), z_res.status);
+    try std.testing.expectEqualStrings("zstd", z_res.header("content-encoding").?);
+    try std.testing.expectEqualStrings("Accept-Encoding", z_res.header("vary").?);
+    try std.testing.expect(z_res.body.len < 400);
+
+    // Client only accepts deflate -> selects deflate & roundtrips via zlib
+    const d_res = try client.request(routes, .GET, "/data", .{
+        .headers = &.{.{ "accept-encoding", "deflate" }},
+    });
+    defer d_res.deinit(alloc);
+    try std.testing.expectEqualStrings("deflate", d_res.header("content-encoding").?);
+    var d_in = std.Io.Reader.fixed(d_res.body);
+    const d_buf = try alloc.alloc(u8, std.compress.flate.max_window_len);
+    defer alloc.free(d_buf);
+    var d_decomp = std.compress.flate.Decompress.init(&d_in, .zlib, d_buf);
+    var d_out = std.Io.Writer.Allocating.init(alloc);
+    defer d_out.deinit();
+    _ = try d_decomp.reader.streamRemaining(&d_out.writer);
+    try std.testing.expect(std.mem.indexOf(u8, d_out.written(), "Korent zstd & deflate") != null);
+
+    // Custom Brotli encoder hook -> prefers br when Accept-Encoding includes br
+    var br_client = korent.TestClient.init(alloc, .{
+        .io = io,
+        .compression = korent.Compression(.{
+            .min_bytes = 256,
+            .brotli_encoder = H.mockBrotli,
+        }),
+    });
+
+    const br_res = try br_client.request(routes, .GET, "/data", .{
+        .headers = &.{.{ "accept-encoding", "gzip, br, zstd" }},
+    });
+    defer br_res.deinit(alloc);
+    try std.testing.expectEqualStrings("br", br_res.header("content-encoding").?);
+    try std.testing.expectEqualStrings("BR-MOCK-SMALL", br_res.body);
+}
+
 test "server-side Session lifecycle (save, load, regenerate, destroy) and Kora csrf_field helper" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;

@@ -22,6 +22,87 @@ jobs:
       - name: Verify Static Linux Build
         run: zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
 
+      - name: CLI Scaffold & Generator Smoke Test
+        run: |
+          set -euo pipefail
+          zig build cli
+          CLI_BIN="$PWD/zig-out/bin/korent"
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          "$CLI_BIN" new "$TMP_DIR/demo-app"
+          test -f "$TMP_DIR/demo-app/src/main.zig"
+          test -f "$TMP_DIR/demo-app/src/urls.zig"
+          test -f "$TMP_DIR/demo-app/src/apps/accounts/mod.zig"
+
+          "$CLI_BIN" make:app billing --dir "$TMP_DIR/demo-app"
+          test -f "$TMP_DIR/demo-app/src/apps/billing/mod.zig"
+          test -f "$TMP_DIR/demo-app/src/apps/billing/v1/handlers.zig"
+
+          "$CLI_BIN" deploy fly --app demo-app --bin demo-app --dir "$TMP_DIR/demo-app"
+          test -f "$TMP_DIR/demo-app/fly.toml"
+          test -f "$TMP_DIR/demo-app/Dockerfile"
+
+          "$CLI_BIN" new "$TMP_DIR/simple-app" --simple
+          test -f "$TMP_DIR/simple-app/src/main.zig"
+
+  live-mysql:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_USER: korent
+          MYSQL_PASSWORD: korent
+          MYSQL_DATABASE: korent_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.17.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      - name: Run Live MySQL Pool & Transaction Integration Tests
+        env:
+          KORENT_TEST_MYSQL_URL: mysql://korent:korent@127.0.0.1:3306/korent_test
+        run: zig build test
+
+  website-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+
+      - name: Install website dependencies
+        working-directory: website
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & build docs website
+        working-directory: website
+        env:
+          BASE_PATH: /korent
+        run: |
+          pnpm run check
+          pnpm run build
+
   live-services:
     runs-on: ubuntu-latest
     services:
