@@ -19,4 +19,5 @@ Every Korent app binary exposes built-in subcommands via `zig build run -- <cmd>
 | `gen:valibot [out.ts]` | Emits Valibot validation schemas matching Zig request structs |
 | `deploy <fly\|railway\|vps>` | Generates a Zig 0.17.0 multi-stage `Dockerfile` + platform config (`--app`, `--bin`, `--region`, `--domain`, `--dir`) |
 | `install [version-or-ref]` | Fetches `korent` into `build.zig.zon` via `zig fetch --save` (creating `build.zig.zon` if missing) |
+| `update [version]` / `upgrade` | Self-updates the installed `korent` CLI binary to the latest release (or a specific tag) |
 | `new <name> [--simple]` | Scaffolds a new Korent project |

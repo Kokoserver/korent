@@ -14,11 +14,26 @@ if ($Version -eq "latest") {
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $Dest = Join-Path $InstallDir "korent.exe"
 $Tmp = "$Dest.tmp"
+$Old = "$Dest.old"
+
+if (Test-Path $Old) {
+    Remove-Item -Force -Path $Old -ErrorAction SilentlyContinue
+}
 
 Write-Host "Downloading korent ($Version) from $Url..."
 try {
     Invoke-WebRequest -Uri $Url -OutFile $Tmp -UseBasicParsing
-    Move-Item -Force -Path $Tmp -Destination $Dest
+    if (Test-Path $Dest) {
+        try {
+            Move-Item -Force -Path $Tmp -Destination $Dest
+        } catch {
+            # Windows locks running executables against overwrite, but allows renaming them.
+            Move-Item -Force -Path $Dest -Destination $Old
+            Move-Item -Force -Path $Tmp -Destination $Dest
+        }
+    } else {
+        Move-Item -Force -Path $Tmp -Destination $Dest
+    }
 } finally {
     if (Test-Path $Tmp) { Remove-Item -Force $Tmp }
 }
