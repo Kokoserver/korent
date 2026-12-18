@@ -388,22 +388,22 @@
 	}
 
 	h1 {
-		font-size: clamp(1.65rem, 4.5vw, 2.2rem);
+		font-size: clamp(1.45rem, 3.6vw, 2rem);
 		font-weight: 600;
-		letter-spacing: -0.035em;
-		line-height: 1.15;
+		letter-spacing: -0.03em;
+		line-height: 1.18;
 		color: var(--text);
-		margin: 0 0 0.75rem;
+		margin: 0 0 0.6rem;
 		max-width: 680px;
 		overflow-wrap: break-word;
 	}
 
 	.doc-desc {
-		font-size: 1.02rem;
-		line-height: 1.65;
+		font-size: 0.95rem;
+		line-height: 1.6;
 		color: var(--text-muted);
-		margin: 0 0 2.25rem;
-		padding-bottom: 1.75rem;
+		margin: 0 0 1.75rem;
+		padding-bottom: 1.4rem;
 		border-bottom: 1px solid var(--border);
 		max-width: 680px;
 		overflow-wrap: break-word;
@@ -411,31 +411,31 @@
 
 	.doc-section {
 		scroll-margin-top: calc(var(--nav-height) + 1.5rem);
-		margin-bottom: 2.5rem;
+		margin-bottom: 2rem;
 		min-width: 0;
 	}
 
 	.doc-section + .doc-section {
-		padding-top: 2.25rem;
+		padding-top: 1.75rem;
 		border-top: 1px solid var(--border);
 	}
 
 	h2 {
-		font-size: clamp(1.22rem, 3.5vw, 1.48rem);
+		font-size: clamp(1.12rem, 2.8vw, 1.35rem);
 		font-weight: 600;
-		letter-spacing: -0.025em;
-		line-height: 1.28;
+		letter-spacing: -0.02em;
+		line-height: 1.3;
 		color: var(--text);
-		margin: 0 0 0.9rem;
+		margin: 0 0 0.75rem;
 		display: flex;
 		align-items: baseline;
-		gap: 0.4rem;
+		gap: 0.35rem;
 		max-width: 680px;
 	}
 
 	h2 span {
 		min-width: 0;
-		overflow-wrap: anywhere;
+		overflow-wrap: break-word;
 	}
 
 	h2 :global(code) {
@@ -458,8 +458,8 @@
 
 	.prose p {
 		color: var(--text-muted);
-		margin: 0 0 1rem;
-		line-height: 1.75;
+		margin: 0 0 0.85rem;
+		line-height: 1.68;
 		max-width: 680px;
 		overflow-wrap: break-word;
 	}
@@ -480,15 +480,15 @@
 	}
 
 	.prose ul {
-		margin: 0.5rem 0 1.25rem;
-		padding-left: 1.3rem;
+		margin: 0.4rem 0 1.05rem;
+		padding-left: 1.2rem;
 		color: var(--text-muted);
 		max-width: 680px;
 	}
 
 	.prose li {
-		margin-bottom: 0.5rem;
-		line-height: 1.7;
+		margin-bottom: 0.4rem;
+		line-height: 1.64;
 		overflow-wrap: break-word;
 	}
 
@@ -504,10 +504,10 @@
 
 	.walkthrough-step {
 		display: grid;
-		grid-template-columns: 72px minmax(0, 1fr);
-		gap: 0.9rem;
+		grid-template-columns: 68px minmax(0, 1fr);
+		gap: 0.75rem;
 		align-items: start;
-		padding: 0.9rem 1rem;
+		padding: 0.78rem 0.9rem;
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
 		background: var(--bg-subtle);
@@ -516,13 +516,13 @@
 
 	.step-badge {
 		font-family: var(--font-mono);
-		font-size: 0.72rem;
+		font-size: 0.7rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
 		color: var(--accent-text);
 		background: var(--accent-soft);
-		padding: 0.22rem 0.5rem;
+		padding: 0.2rem 0.45rem;
 		border-radius: 5px;
 		text-align: center;
 		margin-top: 0.1rem;
@@ -535,14 +535,15 @@
 	.step-title {
 		font-weight: 600;
 		color: var(--text);
-		font-size: 0.94rem;
-		margin-bottom: 0.25rem;
+		font-size: 0.9rem;
+		margin-bottom: 0.2rem;
 		overflow-wrap: break-word;
 	}
 
 	.step-detail {
 		margin: 0 !important;
-		font-size: 0.9rem;
+		font-size: 0.86rem;
+		line-height: 1.58;
 		color: var(--text-muted);
 		overflow-wrap: break-word;
 	}
@@ -561,7 +562,8 @@
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 0.87rem;
+		font-size: 0.84rem;
+		line-height: 1.52;
 		text-align: left;
 	}
 
@@ -570,7 +572,7 @@
 	}
 
 	th {
-		padding: 0.65rem 0.85rem;
+		padding: 0.58rem 0.78rem;
 		font-weight: 600;
 		color: var(--text);
 		border-bottom: 1px solid var(--border);
@@ -578,7 +580,7 @@
 	}
 
 	td {
-		padding: 0.65rem 0.85rem;
+		padding: 0.58rem 0.78rem;
 		color: var(--text-muted);
 		border-bottom: 1px solid var(--border);
 		vertical-align: top;
@@ -590,11 +592,11 @@
 
 	/* Admonition callouts */
 	.callout {
-		padding: 0.9rem 1.05rem;
-		border-left: 3.5px solid var(--accent);
+		padding: 0.78rem 0.95rem;
+		border-left: 3px solid var(--accent);
 		border-radius: 0 var(--radius) var(--radius) 0;
-		font-size: 0.92rem;
-		margin: 1.15rem 0;
+		font-size: 0.88rem;
+		margin: 1rem 0;
 		border-top: 1px solid var(--border);
 		border-right: 1px solid var(--border);
 		border-bottom: 1px solid var(--border);
@@ -603,17 +605,17 @@
 	.callout-title {
 		display: flex;
 		align-items: center;
-		gap: 0.42rem;
-		font-size: 0.76rem;
+		gap: 0.38rem;
+		font-size: 0.72rem;
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		margin-bottom: 0.35rem;
+		margin-bottom: 0.3rem;
 	}
 
 	.callout-body {
 		color: var(--text-muted);
-		line-height: 1.6;
+		line-height: 1.58;
 		overflow-wrap: break-word;
 		min-width: 0;
 	}
@@ -833,42 +835,48 @@
 	}
 
 	@media (max-width: 640px) {
+		.anchor {
+			display: none;
+		}
 		.doc-desc {
-			font-size: 0.96rem;
-			margin-bottom: 1.5rem;
-			padding-bottom: 1.25rem;
+			font-size: 0.88rem;
+			margin-bottom: 1.25rem;
+			padding-bottom: 1rem;
 		}
 		.doc-section {
-			margin-bottom: 2rem;
+			margin-bottom: 1.65rem;
 		}
 		.doc-section + .doc-section {
-			padding-top: 1.75rem;
+			padding-top: 1.4rem;
 		}
 		.walkthrough-step {
 			grid-template-columns: minmax(0, 1fr);
-			gap: 0.4rem;
-			padding: 0.8rem 0.85rem;
+			gap: 0.35rem;
+			padding: 0.72rem 0.8rem;
 		}
 		.step-badge {
 			justify-self: start;
 		}
 		th,
 		td {
-			padding: 0.55rem 0.7rem;
-			font-size: 0.83rem;
+			padding: 0.48rem 0.62rem;
+			font-size: 0.8rem;
 		}
 		.callout {
-			padding: 0.8rem 0.9rem;
+			font-size: 0.84rem;
+			padding: 0.7rem 0.82rem;
 		}
 		.tech-details summary {
-			padding: 0.65rem 0.85rem;
+			font-size: 0.84rem;
+			padding: 0.6rem 0.8rem;
 		}
 		.tech-details-body {
-			padding: 0.75rem 0.85rem 0.45rem;
+			font-size: 0.84rem;
+			padding: 0.7rem 0.8rem 0.45rem;
 		}
 		.pager {
 			grid-template-columns: minmax(0, 1fr);
-			margin-top: 2rem;
+			margin-top: 1.75rem;
 		}
 		.pager-spacer {
 			display: none;

@@ -140,22 +140,23 @@
 
 	pre {
 		margin: 0;
-		padding: 1rem 1.15rem;
+		padding: 0.9rem 1.05rem;
 		max-width: 100%;
 		overflow-x: auto;
 		-webkit-overflow-scrolling: touch;
-		font-size: 0.82rem;
-		line-height: 1.62;
+		font-size: 0.8rem;
+		line-height: 1.56;
 		letter-spacing: 0;
 	}
 
 	@media (max-width: 640px) {
 		.code-header {
-			padding: 0.45rem 0.75rem;
+			padding: 0.4rem 0.7rem;
 		}
 		pre {
-			padding: 0.85rem 0.9rem;
-			font-size: 0.78rem;
+			padding: 0.75rem 0.85rem;
+			font-size: 0.75rem;
+			line-height: 1.52;
 		}
 	}
 
