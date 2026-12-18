@@ -1342,6 +1342,161 @@ test "MySQL driver parses mysql:// URLs, escapes parameters safely, and talks My
     try std.testing.expectEqualStrings("ada", try row.get([]const u8, 1, arena_state.allocator()));
 }
 
+test "MySQL driver supports mysqls:// TLS config, caching_sha2_password, and multi-connection pooling" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    // 1. TLS URL scheme & query parameter parsing
+    const tls_url_cfg = korent.Database(.{ .url = "mysqls://u:p@db.example.com:3306/app" });
+    try std.testing.expectEqual(korent.Dialect.mysql, tls_url_cfg.dialect);
+    try std.testing.expect(tls_url_cfg.tls);
+
+    const sslmode_cfg = korent.Database(.{ .url = "mysql://u:p@db.example.com/app?sslmode=require" });
+    try std.testing.expectEqual(korent.Dialect.mysql, sslmode_cfg.dialect);
+    try std.testing.expect(sslmode_cfg.tls);
+
+    // 2. caching_sha2_password produces deterministic 32-byte scrambled digest
+    const digest1 = korent.mysql.cachingSha2PasswordAuth("secret", "12345678901234567890");
+    const digest2 = korent.mysql.cachingSha2PasswordAuth("secret", "12345678901234567890");
+    const digest3 = korent.mysql.cachingSha2PasswordAuth("other!", "12345678901234567890");
+    try std.testing.expectEqualSlices(u8, &digest1, &digest2);
+    try std.testing.expect(!std.mem.eql(u8, &digest1, &digest3));
+
+    // 3. Multi-connection pool: holding a transaction on slot 0 allows slot 1 to open lazily and serve queries
+    const PoolMock = struct {
+        server: std.Io.net.Server,
+        io: std.Io,
+        accepted: std.atomic.Value(u32) = .init(0),
+
+        fn writePkt(writer: *std.Io.Writer, payload: []const u8, seq: u8) void {
+            const len: u32 = @intCast(payload.len);
+            const hdr = [4]u8{ @truncate(len), @truncate(len >> 8), @truncate(len >> 16), seq };
+            writer.writeAll(&hdr) catch return;
+            writer.writeAll(payload) catch return;
+            writer.flush() catch return;
+        }
+
+        fn readPkt(reader: *std.Io.Reader, buf: []u8) ?[]const u8 {
+            var hdr: [4]u8 = undefined;
+            reader.readSliceAll(&hdr) catch return null;
+            const len: usize = @as(usize, hdr[0]) | (@as(usize, hdr[1]) << 8) | (@as(usize, hdr[2]) << 16);
+            if (len > buf.len) return null;
+            reader.readSliceAll(buf[0..len]) catch return null;
+            return buf[0..len];
+        }
+
+        fn handleConn(stream_in: std.Io.net.Stream, io_in: std.Io) void {
+            var stream = stream_in;
+            defer stream.close(io_in);
+
+            var r_buf: [4096]u8 = undefined;
+            var w_buf: [4096]u8 = undefined;
+            var sr = stream.reader(io_in, &r_buf);
+            var sw = stream.writer(io_in, &w_buf);
+            const reader = &sr.interface;
+            const writer = &sw.interface;
+
+            var hs: [64]u8 = @splat(0);
+            hs[0] = 10;
+            @memcpy(hs[1..6], "8.0.0");
+            hs[6] = 0;
+            @memcpy(hs[11..19], "12345678");
+            @memcpy(hs[38..50], "abcdefghijkl");
+            writePkt(writer, hs[0..51], 0);
+
+            var pkt_buf: [1024]u8 = undefined;
+            _ = readPkt(reader, &pkt_buf) orelse return;
+            writePkt(writer, &.{ 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 }, 2);
+
+            while (readPkt(reader, &pkt_buf)) |pkt| {
+                if (pkt.len == 0 or pkt[0] == 0x01) break; // COM_QUIT
+                writePkt(writer, &.{ 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00 }, 1);
+            }
+        }
+
+        fn acceptTwo(self: *@This()) void {
+            var t1 = std.Thread.spawn(.{}, handleConn, .{ self.server.accept(self.io) catch return, self.io }) catch return;
+            _ = self.accepted.fetchAdd(1, .monotonic);
+            var t2 = std.Thread.spawn(.{}, handleConn, .{ self.server.accept(self.io) catch {
+                t1.join();
+                return;
+            }, self.io }) catch {
+                t1.join();
+                return;
+            };
+            _ = self.accepted.fetchAdd(1, .monotonic);
+            t1.join();
+            t2.join();
+        }
+    };
+
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var mock = PoolMock{
+        .server = try addr.listen(io, .{}),
+        .io = io,
+    };
+    const port = mock.server.socket.address.getPort();
+    var accept_thread = try std.Thread.spawn(.{}, PoolMock.acceptTwo, .{&mock});
+    defer {
+        mock.server.deinit(io);
+        accept_thread.join();
+    }
+
+    const drv = try korent.mysql.MysqlDriver.connect(io, allocator, korent.Mysql(.{
+        .host = "127.0.0.1",
+        .port = port,
+        .username = "root",
+        .password = "pass",
+        .database = "testdb",
+        .pool_size = 2,
+    }));
+    const db = drv.database();
+    defer db.deinit();
+    try std.testing.expectEqual(@as(usize, 2), drv.poolSize());
+
+    // Hold slot 0 in a transaction while executing a query on slot 1 simultaneously
+    const tx = try db.begin();
+    defer tx.release();
+    try std.testing.expectEqual(@as(usize, 1), try db.exec("INSERT INTO logs (msg) VALUES ('second-slot')", &.{}));
+    try tx.commit();
+    try std.testing.expectEqual(@as(u32, 2), mock.accepted.load(.monotonic));
+}
+
+test "MySQL live server integration (when KORENT_TEST_MYSQL_URL is set)" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const mysql_url = std.testing.environ.getAlloc(allocator, "KORENT_TEST_MYSQL_URL") catch return;
+    defer allocator.free(mysql_url);
+    if (mysql_url.len == 0) return;
+
+    const db = try korent.db.connect(io, allocator, korent.Database(.{
+        .url = mysql_url,
+        .pool_size = 4,
+    }));
+    defer db.deinit();
+
+    _ = try db.exec("DROP TABLE IF EXISTS korent_ci_items", &.{});
+    _ = try db.exec("CREATE TABLE korent_ci_items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64) NOT NULL)", &.{});
+    defer _ = db.exec("DROP TABLE IF EXISTS korent_ci_items", &.{}) catch {};
+
+    _ = try db.exec("INSERT INTO korent_ci_items (name) VALUES (?)", &.{.{ .text = "alpha" }});
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const row = (try db.queryOne(arena_state.allocator(), "SELECT name FROM korent_ci_items WHERE name = ?", &.{.{ .text = "alpha" }})).?;
+    try std.testing.expectEqualStrings("alpha", try row.get([]const u8, 0, arena_state.allocator()));
+
+    // Verify rollback inside pooled transaction
+    const tx = try db.begin();
+    defer tx.release();
+    _ = try tx.exec("INSERT INTO korent_ci_items (name) VALUES (?)", &.{.{ .text = "rolled-back" }});
+    try tx.rollback();
+
+    const missing = try db.queryOne(arena_state.allocator(), "SELECT name FROM korent_ci_items WHERE name = ?", &.{.{ .text = "rolled-back" }});
+    try std.testing.expect(missing == null);
+}
+
 test "model fields accept callable Zig functions in .default (Uuid.v4, zero-arg, and allocator generators)" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;

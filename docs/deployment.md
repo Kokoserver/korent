@@ -80,3 +80,96 @@ On POSIX (`SIGINT`/`SIGTERM`) and Windows (`Ctrl+C`), Korent stops accepting new
 
 - `GET /health` — liveness (`200 {"status":"ok"}`).
 - `GET /ready` — verifies configured Postgres (`SELECT 1`) and Redis (`PING`) connectivity (`200` when healthy, `503` when degraded).
+
+---
+
+## HTTP/2 & TLS Reverse-Proxy Guides
+
+Korent serves fast HTTP/1.1 with keep-alive, WebSockets, and Server-Sent Events (`SSE`). In production, terminate TLS 1.3 and HTTP/2 (or HTTP/3) at a reverse proxy in front of Korent (`127.0.0.1:8080`).
+
+### Caddy (Recommended — Automatic HTTPS, HTTP/2 & HTTP/3)
+
+Caddy enables HTTP/2, HTTP/3, TLS 1.3, and WebSocket upgrades automatically. If you want Caddy to also compress with Brotli/zstd/gzip, keep `encode zstd br gzip` (or let Korent's built-in `zstd`/`gzip`/`deflate` middleware handle it):
+
+```caddyfile
+api.example.com {
+    encode zstd br gzip
+
+    reverse_proxy 127.0.0.1:8080 {
+        # Flush SSE / streaming responses immediately
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+```
+
+### Nginx (HTTP/2, Keep-Alive Pool, WebSockets & SSE)
+
+Enable `http2` on the TLS listener, reuse upstream keep-alive connections to Korent, and disable proxy buffering for `/events` (SSE) or streaming downloads:
+
+```nginx
+upstream korent_backend {
+    server 127.0.0.1:8080;
+    keepalive 64;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name api.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/api.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # Match Korent's .max_body_size for multipart uploads
+    client_max_body_size 50m;
+
+    location / {
+        proxy_pass http://korent_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket upgrades + HTTP/1.1 keep-alive
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+
+        # Disable buffering for SSE and streaming downloads
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}
+
+# Place in http {} block:
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      "";
+}
+```
+
+### Traefik (Docker Labels with HTTP/2 & Let's Encrypt)
+
+Traefik automatically serves HTTP/2 and HTTP/3 to clients while proxying over HTTP/1.1 to the Korent container:
+
+```yaml
+services:
+  api:
+    image: my-korent-app:latest
+    environment:
+      BIND_ALL: "true"
+      PORT: "8080"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.korent.rule=Host(`api.example.com`)"
+      - "traefik.http.routers.korent.entrypoints=websecure"
+      - "traefik.http.routers.korent.tls.certresolver=letsencrypt"
+      - "traefik.http.services.korent.loadbalancer.server.port=8080"
+      - "traefik.http.services.korent.loadbalancer.responseforwarding.flushinterval=100ms"
+      - "traefik.http.services.korent.loadbalancer.healthcheck.path=/health"
+      - "traefik.http.services.korent.loadbalancer.healthcheck.interval=10s"
+```

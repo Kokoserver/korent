@@ -401,12 +401,37 @@ pub fn securityHeaders(comptime opts: SecurityHeadersOpts) config.MiddlewareFn {
 }
 
 // ============================================================================
-// Response Compression (gzip)
+// Response Compression (zstd / gzip / deflate / optional br)
 // ============================================================================
+
+pub const zstd_codec = @import("zstd.zig");
+
+fn parseQuality(part: []const u8, semi: ?usize) f32 {
+    const idx = semi orelse return 1.0;
+    const params = part[idx + 1 ..];
+    var q_it = std.mem.splitScalar(u8, params, ';');
+    while (q_it.next()) |raw_param| {
+        const param = std.mem.trim(u8, raw_param, " \t");
+        if (param.len >= 2 and (param[0] == 'q' or param[0] == 'Q') and param[1] == '=') {
+            const q_val = std.mem.trim(u8, param[2..], " \t");
+            const parsed = std.fmt.parseFloat(f32, q_val) catch return 0.0;
+            if (parsed < 0.0) return 0.0;
+            if (parsed > 1.0) return 1.0;
+            return parsed;
+        }
+    }
+    return 1.0;
+}
 
 /// Returns `true` when the `Accept-Encoding` header advertises `gzip` with a non-zero quality factor.
 pub fn acceptsGzip(accept_encoding: ?[]const u8) bool {
-    const hdr = accept_encoding orelse return false;
+    return encodingQuality(accept_encoding, "gzip") > 0.0;
+}
+
+/// Returns the parsed `q` weight (`0.0..1.0`) for `target` in `Accept-Encoding` (or `0.0` if absent/rejected).
+pub fn encodingQuality(accept_encoding: ?[]const u8, target: []const u8) f32 {
+    const hdr = accept_encoding orelse return 0.0;
+    var wildcard_q: ?f32 = null;
     var parts = std.mem.splitScalar(u8, hdr, ',');
     while (parts.next()) |raw_part| {
         const part = std.mem.trim(u8, raw_part, " \t");
@@ -414,23 +439,42 @@ pub fn acceptsGzip(accept_encoding: ?[]const u8) bool {
 
         const semi = std.mem.indexOfScalar(u8, part, ';');
         const encoding_name = std.mem.trim(u8, if (semi) |i| part[0..i] else part, " \t");
-        if (!std.ascii.eqlIgnoreCase(encoding_name, "gzip")) continue;
-
-        if (semi) |i| {
-            const params = part[i + 1 ..];
-            var q_it = std.mem.splitScalar(u8, params, ';');
-            while (q_it.next()) |raw_param| {
-                const param = std.mem.trim(u8, raw_param, " \t");
-                if (param.len >= 2 and (param[0] == 'q' or param[0] == 'Q') and param[1] == '=') {
-                    const q_val = std.mem.trim(u8, param[2..], " \t");
-                    const parsed = std.fmt.parseFloat(f32, q_val) catch return false;
-                    return parsed > 0.0;
-                }
-            }
+        if (std.ascii.eqlIgnoreCase(encoding_name, target)) {
+            return parseQuality(part, semi);
         }
-        return true;
+        if (std.mem.eql(u8, encoding_name, "*")) {
+            wildcard_q = parseQuality(part, semi);
+        }
     }
-    return false;
+    return wildcard_q orelse 0.0;
+}
+
+/// Selects the best enabled compression encoding for `Accept-Encoding` according to RFC 9110 `q` weights,
+/// breaking ties in preference order: `br` (when `brotli_encoder` is configured) > `zstd` > `gzip` > `deflate`.
+pub fn negotiateEncoding(accept_encoding: ?[]const u8, cfg: config.CompressionConfig) ?config.CompressionEncoding {
+    if (accept_encoding == null) return null;
+
+    const candidates = [_]struct {
+        enc: config.CompressionEncoding,
+        enabled: bool,
+    }{
+        .{ .enc = .br, .enabled = cfg.brotli_encoder != null },
+        .{ .enc = .zstd, .enabled = cfg.zstd },
+        .{ .enc = .gzip, .enabled = cfg.gzip },
+        .{ .enc = .deflate, .enabled = cfg.deflate },
+    };
+
+    var best_enc: ?config.CompressionEncoding = null;
+    var best_q: f32 = 0.0;
+    for (candidates) |c| {
+        if (!c.enabled) continue;
+        const q = encodingQuality(accept_encoding, c.enc.headerValue());
+        if (q > best_q) {
+            best_q = q;
+            best_enc = c.enc;
+        }
+    }
+    return best_enc;
 }
 
 /// Returns `true` when `ct` or a custom `Content-Type` header represents a text/compressible payload.
@@ -453,10 +497,10 @@ pub fn isCompressibleContentType(ct: ?httpz.ContentType, content_type_header: ?[
     return false;
 }
 
-/// Compresses `input` into a gzip stream owned by `allocator`.
-pub fn gzipCompress(
+fn flateCompress(
     allocator: std.mem.Allocator,
     input: []const u8,
+    container: std.compress.flate.Container,
     level: config.CompressionLevel,
 ) ![]u8 {
     const flate = std.compress.flate;
@@ -474,11 +518,38 @@ pub fn gzipCompress(
     var aw = try std.Io.Writer.Allocating.initCapacity(allocator, @max(input.len / 2, 128));
     errdefer aw.deinit();
 
-    comp.* = try flate.Compress.init(&aw.writer, window_buf, .gzip, opts);
+    comp.* = try flate.Compress.init(&aw.writer, window_buf, container, opts);
     try comp.writer.writeAll(input);
     try comp.finish();
     try aw.writer.flush();
     return aw.toOwnedSlice();
+}
+
+/// Compresses `input` into a gzip stream owned by `allocator`.
+pub fn gzipCompress(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    level: config.CompressionLevel,
+) ![]u8 {
+    return flateCompress(allocator, input, .gzip, level);
+}
+
+/// Compresses `input` into a zlib/deflate stream (`Content-Encoding: deflate`) owned by `allocator`.
+pub fn deflateCompress(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    level: config.CompressionLevel,
+) ![]u8 {
+    return flateCompress(allocator, input, .zlib, level);
+}
+
+/// Compresses `input` into an RFC 8878 Zstandard frame (`Content-Encoding: zstd`) owned by `allocator`.
+pub fn zstdCompress(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    level: config.CompressionLevel,
+) ![]u8 {
+    return zstd_codec.compress(allocator, input, level);
 }
 
 fn findResponseHeader(res: *const httpz.Response, name: []const u8) ?[]const u8 {
@@ -491,7 +562,7 @@ fn findResponseHeader(res: *const httpz.Response, name: []const u8) ?[]const u8 
 }
 
 /// Post-action response compression hook invoked by `Handler.dispatch`.
-/// Compresses eligible text/JSON/HTML responses when the client sends `Accept-Encoding: gzip`,
+/// Negotiates `br` (when configured) / `zstd` / `gzip` / `deflate` for eligible text/JSON/HTML responses,
 /// adds `Vary: Accept-Encoding`, and skips compression if the result is not smaller.
 pub fn afterRequestCompress(
     req: *httpz.Request,
@@ -518,14 +589,19 @@ pub fn afterRequestCompress(
         res.header("vary", "Accept-Encoding");
     }
 
-    if (!acceptsGzip(req.header("accept-encoding"))) return;
+    const encoding = negotiateEncoding(req.header("accept-encoding"), cfg) orelse return;
 
-    const compressed = try gzipCompress(req.arena, raw_body, cfg.level);
+    const compressed = switch (encoding) {
+        .br => try cfg.brotli_encoder.?(req.arena, raw_body, cfg.level),
+        .zstd => try zstdCompress(req.arena, raw_body, cfg.level),
+        .gzip => try gzipCompress(req.arena, raw_body, cfg.level),
+        .deflate => try deflateCompress(req.arena, raw_body, cfg.level),
+    };
     if (compressed.len >= raw_body.len) return;
 
     if (from_buffer) {
         res.buffer.clearRetainingCapacity();
     }
     res.body = compressed;
-    res.header("content-encoding", "gzip");
+    res.header("content-encoding", encoding.headerValue());
 }

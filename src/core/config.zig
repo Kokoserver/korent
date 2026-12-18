@@ -55,8 +55,9 @@ pub const AuthConfig = struct {
     }
 };
 
-/// Database connection settings for PostgreSQL (`pg.zig`) or built-in SQLite3.
-/// Pass either PostgreSQL fields, a `postgres://` / `sqlite://` `url`, or `korent.Sqlite("./dev.db")`.
+/// Database connection settings for PostgreSQL (`pg.zig`), SQLite3, or MySQL/MariaDB.
+/// Pass either connection fields, a `postgres://` / `sqlite://` / `mysql://` / `mysqls://` `url`,
+/// `korent.Sqlite("./dev.db")`, or `korent.Mysql(.{ ... })`.
 pub const DatabaseConfig = struct {
     url: ?[]const u8 = null,
     sqlite_path: ?[]const u8 = null,
@@ -67,6 +68,8 @@ pub const DatabaseConfig = struct {
     password: []const u8 = "",
     database: []const u8 = "postgres",
     pool_size: u16 = 10,
+    /// Enable TLS encryption for MySQL (`mysqls://` or `?tls=true` / `?sslmode=require`).
+    tls: bool = false,
 };
 
 /// Local filesystem storage directory configuration.
@@ -484,9 +487,20 @@ pub fn Database(cfg: DatabaseConfig) DatabaseConfig {
                 out.dialect = .sqlite;
                 return out;
             }
-            if (std.mem.startsWith(u8, u, "mysql://")) {
+            if (std.mem.startsWith(u8, u, "mysqls://")) {
                 out.dialect = .mysql;
                 out.port = 3306;
+                out.tls = true;
+            } else if (std.mem.startsWith(u8, u, "mysql://")) {
+                out.dialect = .mysql;
+                out.port = 3306;
+            }
+            if (std.mem.indexOf(u8, u, "tls=true") != null or
+                std.mem.indexOf(u8, u, "ssl=true") != null or
+                std.mem.indexOf(u8, u, "sslmode=require") != null or
+                std.mem.indexOf(u8, u, "sslmode=verify") != null)
+            {
+                out.tls = true;
             }
             const parsed = parseConnectionUrl(u);
             if (parsed.host) |h| out.host = h;
@@ -556,30 +570,65 @@ pub fn Redis(cfg: RedisConfig) RedisConfig {
     return out;
 }
 
-/// Gzip compression level for `CompressionConfig`.
+/// Compression level for `CompressionConfig` (`zstd`, `gzip`, `deflate`, and optional `br`).
 pub const CompressionLevel = enum {
     /// Fastest compression, lowest CPU overhead (recommended default for live HTTP responses).
     fastest,
-    /// Balanced speed and compression ratio (`level_6`).
+    /// Balanced speed and compression ratio (`level_6` for gzip/deflate).
     default,
-    /// Highest compression ratio, higher CPU cost (`level_9`).
+    /// Highest compression ratio, higher CPU cost (`level_9` for gzip/deflate).
     best,
 };
 
-/// Automatic HTTP response compression (`gzip`) configuration.
+/// Supported HTTP `Content-Encoding` algorithms negotiated by `afterRequestCompress`.
+pub const CompressionEncoding = enum {
+    br,
+    zstd,
+    gzip,
+    deflate,
+
+    pub fn headerValue(self: CompressionEncoding) []const u8 {
+        return switch (self) {
+            .br => "br",
+            .zstd => "zstd",
+            .gzip => "gzip",
+            .deflate => "deflate",
+        };
+    }
+};
+
+/// Custom encoder callback signature for pluggable compression codecs (e.g. `libbrotli`).
+pub const CustomEncoderFn = *const fn (std.mem.Allocator, []const u8, CompressionLevel) anyerror![]u8;
+
+/// Automatic HTTP response compression (`zstd`, `gzip`, `deflate`, and optional `br`) configuration.
+///
+/// Negotiates the best encoding from the client's `Accept-Encoding` header (respecting `q` weights,
+/// preferring `br` > `zstd` > `gzip` > `deflate` on equal quality).
 ///
 /// Example:
 /// ```zig
 /// .compression = korent.Compression(.{
 ///     .min_bytes = 1024,
 ///     .level = .fastest,
+///     .zstd = true,
+///     .gzip = true,
+///     .deflate = true,
 /// }),
 /// ```
 pub const CompressionConfig = struct {
     /// Minimum uncompressed body length in bytes required before compressing (default `1024`).
     min_bytes: usize = 1024,
-    /// Gzip compression level (default `.fastest`).
+    /// Compression level (default `.fastest`).
     level: CompressionLevel = .fastest,
+    /// Enable pure-Zig Zstandard (`Content-Encoding: zstd`) compression (default `true`).
+    zstd: bool = true,
+    /// Enable gzip (`Content-Encoding: gzip`) compression (default `true`).
+    gzip: bool = true,
+    /// Enable zlib/deflate (`Content-Encoding: deflate`) compression (default `true`).
+    deflate: bool = true,
+    /// Optional custom Brotli (`Content-Encoding: br`) encoder callback (e.g. wrapping `libbrotli`).
+    /// When set, `br` is negotiated ahead of `zstd` and `gzip` for clients advertising `Accept-Encoding: br`.
+    brotli_encoder: ?CustomEncoderFn = null,
 };
 
 /// Helper constructor for `CompressionConfig`.
