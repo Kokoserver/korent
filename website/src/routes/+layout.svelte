@@ -286,10 +286,6 @@
 		flex-shrink: 0;
 	}
 
-	.mobile-nav-btn {
-		display: none;
-	}
-
 	.mobile-nav-drawer {
 		display: none;
 	}
@@ -342,6 +338,10 @@
 	.icon-btn:hover {
 		border-color: var(--border-strong);
 		color: var(--text);
+	}
+
+	.icon-btn.mobile-nav-btn {
+		display: none;
 	}
 
 	.modal-backdrop {
@@ -464,7 +464,7 @@
 		.nav-links {
 			display: none;
 		}
-		.mobile-nav-btn {
+		.icon-btn.mobile-nav-btn {
 			display: inline-flex;
 			padding: 0.42rem 0.5rem;
 		}
