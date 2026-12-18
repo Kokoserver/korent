@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const config = @import("config.zig");
 const server = @import("server.zig");
 const router_mod = @import("router.zig");
@@ -432,7 +433,19 @@ pub fn scaffoldAppWithTemplate(
             try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.simple_env_example);
             try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.simple_main_zig);
             if (!builtin.is_test) {
-                std.debug.print("Scaffolded simple Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)\n", .{app_name});
+                std.debug.print(
+                    \\Scaffolded simple Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
+                    \\
+                    \\Next steps:
+                    \\  1. cd {s}
+                    \\  2. zig fetch --save "git+https://github.com/Kokoserver/korent#v{s}"
+                    \\  3. korent dev              # or: zig build run
+                    \\
+                    \\Open in your browser:
+                    \\  API:  http://127.0.0.1:8080/
+                    \\  Docs: http://127.0.0.1:8080/docs
+                    \\
+                , .{ app_name, app_name, build_options.version });
             }
         },
         .full => {
@@ -456,7 +469,26 @@ pub fn scaffoldAppWithTemplate(
             try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts", "v1" }, "urls.zig", templates.full_accounts_v1_urls_zig);
             try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", templates.full_test_zig);
             if (!builtin.is_test) {
-                std.debug.print("Scaffolded modular Korent app in ./{s}/\n", .{app_name});
+                std.debug.print(
+                    \\Scaffolded modular Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
+                    \\
+                    \\Next steps:
+                    \\  1. cd {s}
+                    \\  2. zig fetch --save "git+https://github.com/Kokoserver/korent#v{s}"
+                    \\  3. docker compose up -d    # optional: start local Postgres & Redis
+                    \\  4. zig build run -- migrate
+                    \\  5. korent dev              # or: zig build run
+                    \\
+                    \\Useful commands:
+                    \\  korent test                # run unit & integration tests
+                    \\  korent make:app billing    # generate a new domain app in src/apps/
+                    \\  korent deploy fly          # generate Dockerfile + deploy config
+                    \\
+                    \\Open in your browser:
+                    \\  API:    http://127.0.0.1:8080/health
+                    \\  Docs:   http://127.0.0.1:8080/docs
+                    \\
+                , .{ app_name, app_name, build_options.version });
             }
         },
     }
