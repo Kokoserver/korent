@@ -9,21 +9,21 @@ Thanks for contributing to Korent!
 
 ## Project Layout
 
-- `src/root.zig` — Public API facade re-exporting all subsystems.
-- `src/core/` — Config, shared encoding/lookup helpers (`encoding.zig`), comptime router & extractors (`router.zig`, `router_meta.zig`), request context (`context.zig`), middleware pipeline (`middleware.zig`), server bootstrap (`server.zig`), CLI, `.env` loader, JSON logger, static asset routes (`static.zig`), HTTP status constants.
-- `src/auth/` — Argon2id password hashing (`password.zig`), HS256 JWT (`jwt.zig`), and OAuth2 helpers (`oauth2.zig`).
-- `src/cache/` — Unified `Cache` interface over bounded in-memory `MemoryCache` and Redis.
-- `src/db/` — `pg.zig` pool (`pool.zig`), driver-agnostic `Database` vtable (`database.zig`), comptime projection & column-list builders (`projection.zig`), comptime `Model(T)` ORM (`model.zig`), `Query(T)` builder (`query.zig`), `Schema`/`Blueprint` (`schema.zig`), and transactional migrations (`migrate.zig`).
-- `src/template/` — **Kora** HTML template engine (`lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` / `expr.zig` / `filters.zig` / `value.zig`).
-- `src/validation/` — Comptime field, array, and object validators (`fields.zig`).
-- `src/docs/` — Shared docgen helpers (`common.zig`), OpenAPI 3.1 generator (`openapi.zig`), TypeScript client generator (`tsgen.zig`), Valibot schema generator (`valibot.zig`), and embedded Scalar UI.
-- `src/storage/` — `LocalBackend`, pure-Zig SigV4 `S3Backend`, and unified `Storage`.
-- `src/jobs/` — Pure-Zig RESP2 Redis client (`redis.zig`) and `JobQueue` worker (`queue.zig`).
-- `src/realtime/` — WebSocket `Hub`/`Client` (`websocket.zig`), SSE (`sse.zig`), and LiveKit (`livekit.zig`).
-- `src/types/` — `Uuid` (RFC 4122) and `Dict`.
-- `src/testing/` — In-memory `TestClient`.
-- `tests/` — All unit and integration tests (imported via `tests/root.zig`).
-- `examples/` — `minimal` and `blog-api` starter apps.
+- `src/root.zig`: Public API facade re-exporting all subsystems.
+- `src/core/`: Config, shared encoding/lookup helpers (`encoding.zig`), comptime router & extractors (`router.zig`, `router_meta.zig`), request context (`context.zig`), middleware pipeline (`middleware.zig`), server bootstrap (`server.zig`), CLI, `.env` loader, JSON logger, static asset routes (`static.zig`), XML codec (`xml.zig`), pure-Zig `zstd` (`zstd.zig`), HTTP status constants.
+- `src/auth/`: Argon2id password hashing (`password.zig`), HS256 JWT (`jwt.zig`), and OAuth2 helpers (`oauth2.zig`).
+- `src/cache/`: Unified `Cache` interface over bounded in-memory `MemoryCache` and Redis.
+- `src/db/`: `pg.zig` pool (`pool.zig`), driver-agnostic `Database` vtable (`database.zig`), SQLite3 (`sqlite.zig`), pooled/TLS MySQL (`mysql.zig`), comptime projection & column-list builders (`projection.zig`), comptime `Model(T)` ORM (`model.zig`), `Query(T)` builder (`query.zig`), `Schema`/`Blueprint` (`schema.zig`), and transactional migrations (`migrate.zig`).
+- `src/template/`: **Kora** HTML template engine (`lexer.zig` -> `parser.zig` -> `ast.zig` -> `engine.zig` / `expr.zig` / `filters.zig` / `value.zig`).
+- `src/validation/`: Comptime field, array, and object validators (`fields.zig`).
+- `src/docs/`: Shared docgen helpers (`common.zig`), OpenAPI 3.1 generator (`openapi.zig`), TypeScript client generator (`tsgen.zig`), Valibot schema generator (`valibot.zig`), and embedded Scalar UI.
+- `src/storage/`: `LocalBackend`, pure-Zig SigV4 `S3Backend`, and unified `Storage`.
+- `src/jobs/`: Pure-Zig RESP2 Redis client (`redis.zig`) and `JobQueue` worker + UTC cron (`queue.zig`).
+- `src/realtime/`: WebSocket `Hub`/`Client` (`websocket.zig`), SSE (`sse.zig`), and LiveKit (`livekit.zig`).
+- `src/types/`: `Uuid` (RFC 4122) and `Dict`.
+- `src/testing/`: In-memory `TestClient`.
+- `tests/`: All unit and integration tests (imported via `tests/root.zig`).
+- `examples/`: `minimal` and `blog-api` starter apps.
 
 ## Architecture & Request Lifecycle
 
