@@ -47,6 +47,8 @@ pub fn main(init: std.process.Init) !void {
         };
     } else if (std.mem.eql(u8, cmd, "deploy")) {
         try korent.cli.runDeployArgs(io, allocator, &args);
+    } else if (std.mem.eql(u8, cmd, "install")) {
+        try korent.cli.runInstallArgs(io, allocator, &args);
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
@@ -75,6 +77,7 @@ fn printUsage() void {
         \\Usage:
         \\  korent new <app-name>                 Scaffold a full modular Korent project
         \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
+        \\  korent install [version-or-ref]       Add/update the korent dependency in build.zig.zon
         \\  korent make:app <name> [--dir <src/apps>] [--version <v1>]
         \\  korent --app <name>                   Generate a domain module inside src/apps/<name>/
         \\  korent make:migration <name> [--create <table> | --table <table>] [--dir <path>]
