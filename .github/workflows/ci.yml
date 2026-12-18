@@ -30,36 +30,39 @@ jobs:
           TMP_DIR=$(mktemp -d)
           trap 'rm -rf "$TMP_DIR"' EXIT
 
-          "$CLI_BIN" new "$TMP_DIR/demo-app"
-          test -f "$TMP_DIR/demo-app/src/main.zig"
-          test -f "$TMP_DIR/demo-app/src/urls.zig"
-          test -f "$TMP_DIR/demo-app/src/apps/accounts/mod.zig"
+          (
+            cd "$TMP_DIR"
+            "$CLI_BIN" new demo-app
+            test -f demo-app/src/main.zig
+            test -f demo-app/src/urls.zig
+            test -f demo-app/src/apps/accounts/mod.zig
 
-          "$CLI_BIN" make:app billing --dir "$TMP_DIR/demo-app"
-          test -f "$TMP_DIR/demo-app/src/apps/billing/mod.zig"
-          test -f "$TMP_DIR/demo-app/src/apps/billing/v1/handlers.zig"
+            "$CLI_BIN" make:app billing --dir demo-app
+            test -f demo-app/src/apps/billing/mod.zig
+            test -f demo-app/src/apps/billing/v1/handlers.zig
 
-          "$CLI_BIN" deploy fly --app demo-app --bin demo-app --dir "$TMP_DIR/demo-app"
-          test -f "$TMP_DIR/demo-app/fly.toml"
-          test -f "$TMP_DIR/demo-app/Dockerfile"
+            "$CLI_BIN" deploy fly --app demo-app --bin demo-app --dir demo-app
+            test -f demo-app/fly.toml
+            test -f demo-app/Dockerfile
 
-          "$CLI_BIN" new "$TMP_DIR/simple-app" --simple
-          test -f "$TMP_DIR/simple-app/src/main.zig"
+            "$CLI_BIN" new simple-app --simple
+            test -f simple-app/src/main.zig
+          )
 
   live-mysql:
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.4
+        image: mariadb:11
         env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_USER: korent
-          MYSQL_PASSWORD: korent
-          MYSQL_DATABASE: korent_test
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_USER: korent
+          MARIADB_PASSWORD: korent
+          MARIADB_DATABASE: korent_test
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -proot"
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
