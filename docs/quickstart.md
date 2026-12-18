@@ -15,6 +15,16 @@ irm https://kokoserver.github.io/korent/install.ps1 | iex
 korent new my-api
 ```
 
+To uninstall the CLI later:
+
+```bash
+# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
+```
+
 ### Supported Zig Versions
 
 | Zig | Korent | Branch | Status |

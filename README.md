@@ -68,6 +68,16 @@ korent new my-api          # Full modular layout (models/, routes/, services/)
 korent new my-api --simple # Minimal single-file starter
 ```
 
+To uninstall the CLI:
+
+```bash
+# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
+```
+
 ### 2. Add Korent to an existing Zig project
 
 Requires a [compatible Zig version](#versions) (currently **Zig 0.17.0**). Add Korent to your `build.zig.zon`:
