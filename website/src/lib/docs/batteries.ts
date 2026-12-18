@@ -372,7 +372,7 @@ const replayed = try jobs.replayDeadLetters(ctx.arena, "emails", 50);`
 				id: 'cron-schedules',
 				heading: 'Cron Schedules (`korent.Schedule` & `CronExpr`)',
 				paragraphs: [
-					'Register recurring 5-field UTC cron jobs on `Config.schedules` using `korent.Schedules(.{ korent.Schedule(name, expr, handler), ... })`. Schedules run inside `zig build run -- worker` alongside Redis queue workers — or **standalone without Redis** when no `.workers` are configured.',
+					'Register recurring 5-field UTC cron jobs on `Config.schedules` using `korent.Schedules(.{ korent.Schedule(name, expr, handler), ... })`. Schedules run inside `zig build run -- worker` alongside Redis queue workers, or **standalone without Redis** when no `.workers` are configured.',
 					'Every cron expression is validated eagerly at worker startup. Each matching job fires at most once per UTC minute inside a fresh per-run arena allocator, and errors are logged without stopping other scheduled jobs.'
 				],
 				table: {
@@ -382,7 +382,7 @@ const replayed = try jobs.replayDeadLetters(ctx.arena, "emails", 50);`
 						['`*/15 * * * *`', 'Every 15 minutes', 'Step (`*/N`)'],
 						['`0 * * * *`', 'Top of every hour', 'Exact value'],
 						['`0 3 * * *`', 'Daily at 03:00 UTC', 'Exact minute & hour'],
-						['`0 9 * * 1-5`', 'Weekdays (Mon–Fri) at 09:00 UTC', 'Inclusive range (`A-B`)'],
+						['`0 9 * * 1-5`', 'Weekdays (Mon to Fri) at 09:00 UTC', 'Inclusive range (`A-B`)'],
 						['`0-30/5 8-18 * * 1-5`', 'Every 5 min in first half of work hours', 'Stepped range (`A-B/N`)'],
 						['`0,30 6,18 * * 0,7`', 'Sundays at 06:00, 06:30, 18:00, 18:30 UTC', 'Comma list (`0` and `7` = Sunday)']
 					]

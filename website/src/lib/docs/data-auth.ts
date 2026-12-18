@@ -6,14 +6,14 @@ export const dataAuthDocs: DocPage[] = [
 		title: 'Models, ORM & Migrations',
 		group: 'Data & Authentication',
 		description:
-			'Database-agnostic ORM for PostgreSQL, built-in SQLite3, MySQL / MariaDB, and custom `korent.Db` drivers. Define tables as Zig structs with comptime DDL, primary key defaults, hidden columns, projections, relations, fluent `Query(T)` filters, pagination, bulk writes, Blueprint migrations, and transactions.',
+			'Database-agnostic ORM for PostgreSQL, built-in SQLite3, MySQL/MariaDB, and custom `korent.Db` drivers. Define tables as Zig structs with comptime DDL, fluent queries, relations, migrations, and transactions.',
 		sections: [
 			{
 				id: 'supported-databases',
 				heading: 'Supported Databases (PostgreSQL, SQLite, MySQL & Custom Drivers)',
 				paragraphs: [
 					'Korent\'s ORM is **not tied to PostgreSQL**. `Model(T)`, `Query(T)`, `autoMigration`, `Blueprint`, and transactions all run through the unified `korent.Db` interface, adapting SQL dialect and parameter placeholders automatically.',
-					'Switch backends by changing a single config line (or `DATABASE_URL` scheme) — or plug in any other database engine by implementing the `korent.Db` vtable.'
+					'Switch backends by changing a single config line (or `DATABASE_URL` scheme), or plug in any other database engine by implementing the `korent.Db` vtable.'
 				],
 				table: {
 					headers: ['Database', 'Config Helper', 'DATABASE_URL Scheme'],
@@ -51,12 +51,12 @@ export const dataAuthDocs: DocPage[] = [
 				heading: 'Defining Models & Field Types',
 				paragraphs: [
 					'A Korent model is a plain Zig struct with `pub const table_name` and field types from `korent.models`. At compile time, Korent generates `CREATE TABLE IF NOT EXISTS` DDL, validates field constraints, maps JSON serialization, and strips `pub const hidden` columns from default reads.',
-					'Primary keys and fields (`UuidField`, `IntField`, `CharField`, `TextField`, `BoolField`) all accept `.default` as either a SQL literal/expression (such as `"gen_random_uuid()"` or `"member"`) **or a Zig generator function** (such as `korent.Uuid.v4`, `fn () T`, `fn (std.Io) T`, `fn (std.mem.Allocator) !T`, or `fn (std.Io, std.mem.Allocator) !T`) so defaults work portably across PostgreSQL, SQLite, and MySQL and `Model(T).create` lets you omit them.'
+					'Fields (`UuidField`, `IntField`, `CharField`, `TextField`, `BoolField`) accept `.default` as either a SQL expression or a Zig generator function like `korent.Uuid.v4`. Callable defaults work portably across PostgreSQL, SQLite, and MySQL, and let you omit defaulted fields in `Model(T).create`.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Define User and Post models with primary key defaults and relations',
+						title: 'Define User and Post models with portable primary key defaults and relations',
 						code: `const korent = @import("korent");
 const m = korent.models;
 
@@ -64,7 +64,7 @@ pub const User = struct {
     pub const table_name = "users";
     pub const hidden = &.{"password_hash"};
 
-    id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
     username: m.CharField(.{ .min_len = 3, .max_len = 30, .not_blank = true, .unique = true }),
     email: m.EmailField(.{ .unique = true }),
     password_hash: m.TextField(.{}),
@@ -76,7 +76,7 @@ pub const User = struct {
 pub const Post = struct {
     pub const table_name = "posts";
 
-    id: m.UuidField(.{ .primary_key = true, .default = "gen_random_uuid()" }),
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
     author_id: m.ForeignKey(User, .{ .on_delete = .cascade, .index = true }),
     title: m.CharField(.{ .max_len = 200 }),
     body: m.TextField(.{}),

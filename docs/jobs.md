@@ -109,7 +109,7 @@ Supported field operators:
 | `*` | Every value in range | `* * * * *` (every minute) |
 | `*/N` | Every `N` units | `*/15 * * * *` (every 15 minutes) |
 | `V` | Exact value | `0 3 * * *` (daily at 03:00 UTC) |
-| `A-B` | Inclusive range | `0 9 * * 1-5` (09:00 UTC Mon–Fri) |
+| `A-B` | Inclusive range | `0 9 * * 1-5` (09:00 UTC Mon to Fri) |
 | `A-B/N` | Stepped range | `0-30/5 * * * *` (minutes 0, 5, 10, 15, 20, 25, 30) |
 | `A,B,C` | Comma-separated list | `0,15,30,45 8-18 * * 1-5` |
 
@@ -121,7 +121,7 @@ Common schedule recipes:
 | `*/15 * * * *` | Every 15 minutes |
 | `0 * * * *` | Top of every hour |
 | `0 3 * * *` | Every day at 03:00 UTC |
-| `0 9 * * 1-5` | Weekdays (Mon–Fri) at 09:00 UTC |
+| `0 9 * * 1-5` | Weekdays (Mon to Fri) at 09:00 UTC |
 | `30 9 * * 1` | Every Monday at 09:30 UTC |
 | `0 0 1 * *` | 1st of every month at 00:00 UTC |
 

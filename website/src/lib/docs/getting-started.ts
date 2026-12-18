@@ -17,8 +17,8 @@ export const gettingStartedDocs: DocPage[] = [
 				table: {
 					headers: ['Zig', 'Korent', 'Branch', 'Status'],
 					rows: [
-						['`0.17.x`', '—', '`main`', 'Development'],
-						['`0.17.x`', '`v0.12.0`', '—', '**Latest**'],
+						['`0.17.x`', 'Unpublished', '`main`', 'Development'],
+						['`0.17.x`', `\`v${__KORENT_VERSION__}\``, 'Release tag', '**Latest**'],
 						['`0.16.0`', '`v0.10.0`', '`zig-0.16.0`', 'Legacy']
 					]
 				},
@@ -60,7 +60,7 @@ exe.root_module.addImport("korent", korent_dep.module("korent"));`
 					{
 						kind: 'tip',
 						title: 'Scaffold a ready-to-run project',
-						body: 'If you have the `korent` CLI installed, run `korent new my-service` for a full multi-folder layout (`models/`, `routes/`, `services/`) or `korent new my-service --simple` for a single-file starter.'
+						body: 'If you have the `korent` CLI installed, run `korent new my-service` for a modular domain layout (`src/configs/`, `src/urls.zig`, `src/apps/<domain>/`) or `korent new my-service --simple` for a single-file starter.'
 					}
 				]
 			},
@@ -182,7 +182,136 @@ curl http://127.0.0.1:8080/`
 					{
 						kind: 'check',
 						title: 'Recap',
-						body: 'You installed Korent, created a typed JSON endpoint, started the server, and got live interactive OpenAPI 3.1 docs at `/docs`. Next, learn how to load `.env` files and manage app lifecycle in [Configuration, Env & Lifecycle](/docs/configuration), or jump straight into [Path Parameters](/docs/path-parameters).'
+						body: 'You installed Korent, created a typed JSON endpoint, started the server, and got live interactive OpenAPI 3.1 docs at `/docs`. Next, read [Core Concepts](/docs/core-concepts) for a 5-minute mental model, or jump into [Configuration, Env & Lifecycle](/docs/configuration).'
+					}
+				]
+			}
+		]
+	},
+	{
+		slug: 'core-concepts',
+		title: 'Core Concepts',
+		group: 'Getting Started',
+		description:
+			'A plain-English 5-minute overview of how Korent handles per-request memory (`ctx.arena`), shared resources (`AppState`), the request lifecycle, and end-to-end testing.',
+		sections: [
+			{
+				id: 'request-lifecycle',
+				heading: 'How a Request Flows Through Korent',
+				paragraphs: [
+					'Every incoming HTTP request moves through a predictable pipeline before and after your handler runs. You only pay for the features you turn on in `korent.Korent(.{ ... })`.'
+				],
+				steps: [
+					{
+						title: 'Security, CORS, CSRF & Rate Limiting',
+						detail:
+							'Korent attaches `X-Request-ID`, enforces CORS and CSRF rules when configured, and checks rate limits before parsing the body.'
+					},
+					{
+						title: 'Typed Extractors & Validation',
+						detail:
+							'Handler parameters like `id: korent.Uuid`, `query: korent.QueryParams(T)`, `body: korent.Body(T)`, and `user: korent.RequireRole("admin")` are parsed and validated automatically. Bad input returns `400`, `401`, `403`, or `422` before your handler runs.'
+					},
+					{
+						title: 'Your Handler Runs',
+						detail:
+							'Your function reads from `ctx.db`, `ctx.cache`, `ctx.jobs`, or `ctx.storage`, then returns a struct or calls `ctx.ok(...)` / `ctx.created(...)` / `ctx.render(...)`.'
+					},
+					{
+						title: 'Compression & Observables',
+						detail:
+							'If enabled, Korent compresses text/JSON/HTML responses with `zstd`, `gzip`, or `deflate` and emits any route events declared with `.emit("...")` when the status is below `400`.'
+					}
+				]
+			},
+			{
+				id: 'per-request-memory',
+				heading: 'Per-Request Memory (`ctx.arena`)',
+				paragraphs: [
+					'Zig does not have a garbage collector, so normally you have to `defer allocator.free(...)` every string or slice you allocate. Inside a Korent handler, `ctx.arena` is a per-request arena allocator that Korent resets automatically as soon as the response is sent.',
+					'Use `ctx.arena` for anything that only needs to live for the current HTTP request (formatted strings, queried database rows, parsed JSON, or rendered HTML). Use `app.allocator` (or `AppState`) only for long-lived data that outlives a single request.'
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'No manual cleanup for request data',
+						body: 'Allocating with `ctx.arena` inside a handler will not leak memory. The entire request arena is reclaimed in one fast reset after the response finishes.'
+					}
+				]
+			},
+			{
+				id: 'shared-resources',
+				heading: 'Shared Resources (`AppState` & `Context`)',
+				paragraphs: [
+					'Connections that should stay open across requests (PostgreSQL, SQLite, MySQL, Redis, S3 storage, caches, and templates) are opened once at startup and attached to `Context` for every handler.'
+				],
+				table: {
+					headers: ['Field on `ctx`', 'What It Gives You'],
+					rows: [
+						['`ctx.arena`', 'Per-request arena allocator (automatically freed after response).'],
+						['`ctx.db`', 'Unified `korent.Db` handle for PostgreSQL, SQLite3, or MySQL.'],
+						['`ctx.cache`', 'Configured in-memory or Redis TTL cache (`get`, `set`, `getOrSet`).'],
+						['`ctx.jobs`', 'Background job queue (`enqueue`, `enqueueIn`, `replayDeadLetters`).'],
+						['`ctx.storage`', 'Local disk or S3-compatible object storage (`put`, `get`, `presign`).'],
+						['`ctx.io`', 'Zig 0.17 `std.Io` handle for UUIDs, clocks, HTTP client, and files.']
+					]
+				}
+			},
+			{
+				id: 'end-to-end-example',
+				heading: 'Putting It All Together (Model + Route + Test)',
+				paragraphs: [
+					'Here is a complete vertical slice: one model, one validated `POST` route, and an in-memory test that runs in milliseconds without starting a TCP server or Docker container.'
+				],
+				code: [
+					{
+						lang: 'zig',
+						title: 'Complete vertical slice with SQLite and TestClient',
+						code: `const std = @import("std");
+const korent = @import("korent");
+const m = korent.models;
+const v = korent.validation;
+
+const Task = struct {
+    pub const table_name = "tasks";
+
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+    title: m.CharField(.{ .min_len = 3, .max_len = 120 }),
+    done: m.BoolField(.{ .default = false }),
+};
+
+const CreateTask = struct {
+    title: v.StringField(.{ .min_len = 3, .max_len = 120 }),
+};
+
+fn createTask(ctx: *korent.Context, body: korent.Body(CreateTask)) !void {
+    const task = try korent.Model(Task).create(ctx.db.?, ctx.arena, .{
+        .title = body.data.title.value,
+    });
+    try ctx.created(task);
+}
+
+test "POST /tasks validates input and saves to in-memory SQLite" {
+    const routes = korent.Routes(.{
+        korent.Post("/tasks", createTask),
+    });
+
+    var client = korent.TestClient.init(std.testing.allocator, .{
+        .io = std.testing.io,
+        .db = korent.Sqlite(":memory:"),
+        .migrations = korent.Migrations(.{
+            korent.autoMigration(1, "init_tasks", .{Task}),
+        }),
+    });
+    defer client.deinit();
+
+    const res = try client.request(routes, .POST, "/tasks", .{
+        .json_body = .{ .title = "Ship v1.0" },
+    });
+    defer res.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(u16, 201), res.status);
+}`
 					}
 				]
 			}

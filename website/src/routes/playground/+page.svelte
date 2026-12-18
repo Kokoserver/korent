@@ -189,7 +189,7 @@
 			<p class="eyebrow">Interactive Workbench</p>
 			<h1>Korent Playground</h1>
 			<p class="subtitle">
-				Edit real Korent Zig structs, models, Kora templates, and cron jobs — inspect live HTTP validation,
+				Edit real Korent Zig structs, models, Kora templates, and cron jobs to inspect live HTTP validation,
 				middleware traces, multi-DB SQL DDL, and OpenAPI / TypeScript / Valibot codegen instantly.
 			</p>
 		</div>
