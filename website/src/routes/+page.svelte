@@ -79,8 +79,8 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		<div class="hero-copy">
 			<h1>A complete web framework for Zig.</h1>
 			<p class="lead">
-				Routing, validation, Postgres models, HTML templates, caching, and background workers, all
-				compiled into one fast static binary.
+				Routing, validation, ORM (Postgres, SQLite &amp; MySQL), auth, Kora templates, realtime, and
+				background jobs — compiled into one fast static binary.
 			</p>
 
 			<div class="cta-row">

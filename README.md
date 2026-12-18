@@ -18,8 +18,8 @@
 </p>
 
 <p>
-  <em>A complete, compile-time-typed web framework for Zig 0.17.0.<br />
-  Routing, validation, Postgres models, Kora templates, caching, metrics, and background workers in one static binary.</em>
+  <em>A batteries-included, compile-time-typed web framework for Zig.<br />
+  Routing, validation, ORM (Postgres, SQLite &amp; MySQL), auth, Kora templates, realtime, and background jobs in one fast static binary.</em>
 </p>
 
 <p>
