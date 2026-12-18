@@ -14,7 +14,16 @@
 		| 'sun'
 		| 'moon'
 		| 'menu'
-		| 'close';
+		| 'close'
+		| 'file-code'
+		| 'rotate-ccw'
+		| 'share'
+		| 'globe'
+		| 'database'
+		| 'shield'
+		| 'layout'
+		| 'clock'
+		| 'x-circle';
 
 	let {
 		name,
@@ -93,6 +102,41 @@
 	{:else if name === 'close'}
 		<path d="M18 6 6 18" />
 		<path d="m6 6 12 12" />
+	{:else if name === 'file-code'}
+		<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+		<path d="M14 2v4a2 2 0 0 0 2 2h4" />
+		<path d="m10 13-2 2 2 2" />
+		<path d="m14 17 2-2-2-2" />
+	{:else if name === 'rotate-ccw'}
+		<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+		<path d="M3 3v5h5" />
+	{:else if name === 'share'}
+		<circle cx="18" cy="5" r="3" />
+		<circle cx="6" cy="12" r="3" />
+		<circle cx="18" cy="19" r="3" />
+		<line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+		<line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+	{:else if name === 'globe'}
+		<circle cx="12" cy="12" r="10" />
+		<path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+		<path d="M2 12h20" />
+	{:else if name === 'database'}
+		<ellipse cx="12" cy="5" rx="9" ry="3" />
+		<path d="M3 5v14a9 3 0 0 0 18 0V5" />
+		<path d="M3 12a9 3 0 0 0 18 0" />
+	{:else if name === 'shield'}
+		<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+	{:else if name === 'layout'}
+		<rect width="18" height="18" x="3" y="3" rx="2" />
+		<path d="M3 9h18" />
+		<path d="M9 21V9" />
+	{:else if name === 'clock'}
+		<circle cx="12" cy="12" r="10" />
+		<polyline points="12 6 12 12 16 14" />
+	{:else if name === 'x-circle'}
+		<circle cx="12" cy="12" r="10" />
+		<path d="m15 9-6 6" />
+		<path d="m9 9 6 6" />
 	{/if}
 </svg>
 
