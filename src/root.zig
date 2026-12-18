@@ -79,6 +79,7 @@ pub const Json = router.Json;
 pub const Result = router.Result;
 pub const Param = router.Param;
 pub const Body = router.Body;
+pub const XmlBody = router.XmlBody;
 pub const Form = router.Form;
 pub const QueryParams = router.QueryParams;
 pub const AuthUser = router.AuthUser;

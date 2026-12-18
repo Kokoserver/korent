@@ -2123,3 +2123,110 @@ test "xml.stringify and Context XML responses (ctx.xml, ctx.xmlStatus, ctx.xmlRa
     try std.testing.expectEqual(@as(u16, 200), r5.status);
     try std.testing.expect(std.mem.indexOf(u8, r5.body, "\"name\":\"Linus\"") != null);
 }
+
+test "xml.parse, korent.XmlBody(T), auto-XML Body(T), and ctx.parseXml(T)" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const v = korent.validation;
+
+    const Address = struct {
+        city: []const u8,
+    };
+    const CreateUser = struct {
+        username: v.StringField(.{ .min_len = 3, .max_len = 30 }),
+        email: v.EmailField,
+        age: i32 = 18,
+        note: ?[]const u8 = null,
+        address: Address,
+        tags: []const []const u8,
+    };
+
+    // 1. Direct xml.parse with XML declaration, comments, entities, CDATA, nested struct, slices, defaults
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const xml_in =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<!-- incoming user -->
+        \\<user>
+        \\  <username>ada_lovelace</username>
+        \\  <email>ada@korent.dev</email>
+        \\  <note><![CDATA[A & B <tag>]]></note>
+        \\  <address><city>London &amp; Bath</city></address>
+        \\  <tags><item>zig</item><item>xml</item></tags>
+        \\</user>
+    ;
+    const parsed = try korent.xml.parse(CreateUser, arena_state.allocator(), xml_in);
+    try std.testing.expectEqualStrings("ada_lovelace", parsed.username.value);
+    try std.testing.expectEqualStrings("ada@korent.dev", parsed.email.value);
+    try std.testing.expectEqual(@as(i32, 18), parsed.age);
+    try std.testing.expectEqualStrings("A & B <tag>", parsed.note.?);
+    try std.testing.expectEqualStrings("London & Bath", parsed.address.city);
+    try std.testing.expectEqual(@as(usize, 2), parsed.tags.len);
+    try std.testing.expectEqualStrings("zig", parsed.tags[0]);
+    try std.testing.expectEqualStrings("xml", parsed.tags[1]);
+
+    // 2. End-to-end XmlBody(T) and Body(T) auto-XML with validation
+    const SimpleInput = struct {
+        username: v.StringField(.{ .min_len = 3, .max_len = 30 }),
+        email: v.EmailField,
+    };
+
+    const H = struct {
+        fn viaXmlBody(ctx: *korent.Context, body: korent.XmlBody(SimpleInput)) !void {
+            try ctx.xmlStatus(201, "user", .{
+                .username = body.data.username.value,
+                .email = body.data.email.value,
+            });
+        }
+        fn viaAutoBody(ctx: *korent.Context, body: korent.Body(SimpleInput)) !void {
+            try ctx.negotiate("user", .{
+                .username = body.data.username.value,
+                .email = body.data.email.value,
+            });
+        }
+    };
+
+    const routes = korent.Routes(.{
+        korent.Post("/xml-users", H.viaXmlBody),
+        korent.Post("/users", H.viaAutoBody),
+    });
+
+    var client = korent.TestClient.init(alloc, .{ .io = io });
+
+    // Valid XML -> 201 XML
+    const ok_res = try client.request(routes, .POST, "/xml-users", .{
+        .body = "<user><username>grace</username><email>grace@navy.mil</email></user>",
+        .headers = &.{.{ "content-type", "application/xml" }},
+    });
+    defer ok_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 201), ok_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, ok_res.body, "<username>grace</username>") != null);
+
+    // Invalid email in XML -> 422 Validation failed
+    const val_res = try client.request(routes, .POST, "/xml-users", .{
+        .body = "<user><username>grace</username><email>not-an-email</email></user>",
+        .headers = &.{.{ "content-type", "application/xml" }},
+    });
+    defer val_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 422), val_res.status);
+
+    // Malformed XML -> 400 Bad Request
+    const bad_res = try client.request(routes, .POST, "/xml-users", .{
+        .body = "<user><username>grace",
+        .headers = &.{.{ "content-type", "application/xml" }},
+    });
+    defer bad_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 400), bad_res.status);
+
+    // Body(T) with Content-Type: application/xml + Accept: application/xml -> full XML roundtrip!
+    const auto_res = try client.request(routes, .POST, "/users", .{
+        .body = "<?xml version=\"1.0\"?><user><username>linus</username><email>linus@kernel.org</email></user>",
+        .headers = &.{
+            .{ "content-type", "application/xml" },
+            .{ "accept", "application/xml" },
+        },
+    });
+    defer auto_res.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), auto_res.status);
+    try std.testing.expect(std.mem.indexOf(u8, auto_res.body, "<username>linus</username>") != null);
+}

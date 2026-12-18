@@ -5,7 +5,7 @@ Every handler accepting `ctx: *korent.Context` receives request-scoped access to
 ## Response Helpers
 
 - **JSON**: `ctx.ok(val)` (`200`), `ctx.created(val)` (`201`), `ctx.noContent()` (`204`), `ctx.badRequest(msg)`, `ctx.unauthorized(msg)`, `ctx.forbidden(msg)`, `ctx.notFound(msg)`, `ctx.conflict(msg)`, `ctx.internalError(msg)`.
-- **XML & Content Negotiation**: `ctx.xml("user", val)` (`200`), `ctx.xmlStatus(201, "user", val)`, `ctx.xmlRaw(body)`, `ctx.xmlRawStatus(code, body)`, and `ctx.negotiate("user", val)` (returns XML when `Accept` prefers `application/xml` or `text/xml`, otherwise JSON). Automatically escapes XML entities and strips `pub const hidden` fields.
+- **XML & Content Negotiation**: `ctx.xml("user", val)` (`200`), `ctx.xmlStatus(201, "user", val)`, `ctx.xmlRaw(body)`, `ctx.xmlRawStatus(code, body)`, `ctx.parseXml(T)`, and `ctx.negotiate("user", val)` (returns XML when `Accept` prefers `application/xml` or `text/xml`, otherwise JSON). For incoming XML requests, use `korent.XmlBody(T)` or `korent.Body(T)` (which automatically parses XML when `Content-Type` is `application/xml` or `text/xml`), with full comptime validation (`400`/`422`).
 - **HTML & Text**: `ctx.html(body)`, `ctx.text(body)`, `ctx.render("page.html", .{ ... })`, `ctx.renderToString(...)`.
 - **Redirects**: `ctx.redirect("/login")` (`302`), `ctx.redirectStatus(303, "/dashboard")`, `ctx.redirectBack("/fallback")`.
 - **Files**: `ctx.sendFile(path, content_type)` (buffered) and `ctx.sendFileStream(path, content_type)` (chunked streaming for large files).

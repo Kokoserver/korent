@@ -748,6 +748,12 @@ pub const Context = struct {
         self.res.body = body;
     }
 
+    /// Parses the incoming request body as XML into struct `T` using `ctx.arena`.
+    pub fn parseXml(self: *Context, comptime T: type) xml_mod.ParseError!T {
+        const raw = self.req.body() orelse return error.InvalidXml;
+        return xml_mod.parse(T, self.arena, raw);
+    }
+
     /// Sends a `200 OK` raw XML response (`application/xml`).
     pub fn xmlRaw(self: *Context, body: []const u8) void {
         self.xmlRawStatus(200, body);

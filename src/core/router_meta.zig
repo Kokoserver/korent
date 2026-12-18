@@ -78,6 +78,8 @@ pub fn extractMeta(comptime pattern: []const u8, comptime handler: anytype) Rout
                 query_params = extractQueryParams(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
                 body_fields = extractStructFields(ParamT.Inner);
+            } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_xml_body_extractor")) {
+                body_fields = extractStructFields(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_form_extractor")) {
                 body_fields = extractStructFields(ParamT.Inner);
             } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
