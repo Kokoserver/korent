@@ -37,7 +37,7 @@ jobs:
             test -f demo-app/src/urls.zig
             test -f demo-app/src/apps/accounts/mod.zig
 
-            "$CLI_BIN" make:app billing --dir demo-app
+            "$CLI_BIN" make:app billing --dir demo-app/src/apps
             test -f demo-app/src/apps/billing/mod.zig
             test -f demo-app/src/apps/billing/v1/handlers.zig
 
