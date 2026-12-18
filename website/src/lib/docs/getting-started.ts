@@ -37,12 +37,15 @@ korent new my-api`
 					},
 					{
 						lang: 'bash',
-						title: 'Uninstall the korent CLI',
-						code: `# macOS / Linux
-curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
-# Or manually: rm -f ~/.local/bin/korent
+						title: 'Update or uninstall the korent CLI',
+						code: `# Update to the latest CLI release (or a specific tag)
+korent update
+korent update v${__KORENT_VERSION__}
 
-# Windows (PowerShell)
+# Uninstall on macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
+
+# Uninstall on Windows (PowerShell)
 irm https://kokoserver.github.io/korent/uninstall.ps1 | iex`
 					},
 					{

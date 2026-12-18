@@ -68,13 +68,16 @@ korent new my-api          # Full modular layout (models/, routes/, services/)
 korent new my-api --simple # Minimal single-file starter
 ```
 
-To uninstall the CLI:
+To update or uninstall the CLI:
 
 ```bash
-# macOS / Linux
+# Update to the latest CLI release
+korent update
+
+# Uninstall (macOS / Linux)
 curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
 
-# Windows (PowerShell)
+# Uninstall (Windows PowerShell)
 irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
 ```
 

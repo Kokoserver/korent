@@ -1132,3 +1132,75 @@ pub fn runInstallArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !
     }
     std.debug.print("Installed korent into build.zig.zon.\n", .{});
 }
+
+/// Self-updates the installed `korent` CLI binary using the official installer script
+/// (`install.ps1` on Windows, `install.sh` on macOS/Linux).
+/// Optionally accepts a specific version tag (e.g. `korent update v0.16.1`).
+pub fn runUpdateArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    var target_version: ?[]const u8 = null;
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            std.debug.print(
+                \\Usage: korent update [version]
+                \\
+                \\Updates the korent CLI binary to the latest release (or a specific tag).
+                \\Examples:
+                \\  korent update           # updates to latest release
+                \\  korent update v0.16.1   # installs a specific CLI version
+                \\
+            , .{});
+            return;
+        }
+        if (target_version == null and !std.mem.startsWith(u8, arg, "-")) {
+            // Reject shell metacharacters in version argument.
+            for (arg) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '-' and c != '_') {
+                    return error.InvalidVersion;
+                }
+            }
+            target_version = arg;
+        }
+    }
+
+    std.debug.print("Current version: korent {s}\n", .{build_options.version});
+
+    if (builtin.os.tag == .windows) {
+        const script = if (target_version) |ver|
+            try std.fmt.allocPrint(
+                allocator,
+                "$env:KORENT_VERSION='{s}'; irm https://kokoserver.github.io/korent/install.ps1 | iex",
+                .{ver},
+            )
+        else
+            try allocator.dupe(u8, "irm https://kokoserver.github.io/korent/install.ps1 | iex");
+        defer allocator.free(script);
+
+        var child = try std.process.spawn(io, .{
+            .argv = &.{ "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script },
+        });
+        const term = try child.wait(io);
+        switch (term) {
+            .exited => |code| if (code != 0) return error.UpdateFailed,
+            else => return error.UpdateFailed,
+        }
+    } else {
+        const script = if (target_version) |ver|
+            try std.fmt.allocPrint(
+                allocator,
+                "KORENT_VERSION='{s}' sh -c 'curl -fsSL https://kokoserver.github.io/korent/install.sh | sh'",
+                .{ver},
+            )
+        else
+            try allocator.dupe(u8, "curl -fsSL https://kokoserver.github.io/korent/install.sh | sh");
+        defer allocator.free(script);
+
+        var child = try std.process.spawn(io, .{
+            .argv = &.{ "sh", "-c", script },
+        });
+        const term = try child.wait(io);
+        switch (term) {
+            .exited => |code| if (code != 0) return error.UpdateFailed,
+            else => return error.UpdateFailed,
+        }
+    }
+}
