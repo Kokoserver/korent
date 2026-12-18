@@ -295,10 +295,10 @@ fn requestUploadUrl(ctx: *korent.Context, user: korent.AuthUser) !void {
 	},
 	{
 		slug: 'jobs',
-		title: 'Background Jobs & Redis',
+		title: 'Background Jobs, Cron & Redis',
 		group: 'Batteries Included',
 		description:
-			'Offload emails, video transcoding, and webhook deliveries to Redis-backed background queues with `JobQueue`, and run low-level RESP2 commands with `korent.RedisClient`.',
+			'Offload emails, webhooks, and recurring maintenance to Redis-backed background queues (`JobQueue`), exponential-backoff retries, DLQ, and pure-Zig 5-field UTC cron schedules (`korent.Schedule` & `CronExpr`).',
 		sections: [
 			{
 				id: 'queues-and-workers',
@@ -340,40 +340,100 @@ fn inviteUser(ctx: *korent.Context) !void {
 				]
 			},
 			{
-				id: 'retries-dlq-cron',
-				heading: 'Retries, Dead-Letter Queues, Delayed Jobs & Cron Schedules',
+				id: 'retries-dlq-delayed',
+				heading: 'Retries, Dead-Letter Queues & Delayed Jobs',
 				paragraphs: [
-					'Every worker supports exponential-backoff retries and automatic dead-letter queuing via `.withRetry(.{ ... })`. Failed jobs are scheduled in `<queue>:delayed` (Redis sorted set) and promoted atomically with `ZREM` when due; exhausted jobs move to `<queue>:dead` with failure metadata and can be inspected or replayed.',
-					'You can also schedule recurring 5-field UTC cron jobs (`*`, `*/N`, `A-B`, `A-B/N`, comma lists) on `Config.schedules` — they run alongside queue workers (or standalone without Redis) inside `zig build run -- worker`.'
+					'Every worker supports exponential-backoff retries and automatic dead-letter queuing via `.withRetry(.{ ... })`. Failed jobs are scheduled in `<queue>:delayed` (Redis sorted set) and promoted atomically with `ZREM` when due; exhausted jobs move to `<queue>:dead` with failure metadata and can be inspected or replayed.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Retries, delayed jobs, DLQ replay & cron schedules',
+						title: 'Configure RetryPolicy, delayed jobs & DLQ replay',
+						code: `.workers = korent.Workers(.{
+    korent.Worker("emails", sendEmail).withRetry(.{
+        .max_retries = 5,
+        .base_delay_secs = 10,
+        .max_delay_secs = 600,
+        .dead_letter_suffix = ":dead",
+    }),
+}),
+
+// Enqueue with a delay (seconds from now or explicit Unix timestamp):
+try jobs.enqueueIn(ctx.arena, "emails", .{ .to = "ada@example.com" }, 60);
+try jobs.enqueueAt(ctx.arena, "emails", .{ .to = "ada@example.com" }, run_at_unix_secs);
+
+// Inspect & replay Dead-Letter Queue items:
+const failed_count = try jobs.deadLetterCount(ctx.arena, "emails");
+const replayed = try jobs.replayDeadLetters(ctx.arena, "emails", 50);`
+					}
+				]
+			},
+			{
+				id: 'cron-schedules',
+				heading: 'Cron Schedules (`korent.Schedule` & `CronExpr`)',
+				paragraphs: [
+					'Register recurring 5-field UTC cron jobs on `Config.schedules` using `korent.Schedules(.{ korent.Schedule(name, expr, handler), ... })`. Schedules run inside `zig build run -- worker` alongside Redis queue workers — or **standalone without Redis** when no `.workers` are configured.',
+					'Every cron expression is validated eagerly at worker startup. Each matching job fires at most once per UTC minute inside a fresh per-run arena allocator, and errors are logged without stopping other scheduled jobs.'
+				],
+				table: {
+					headers: ['Expression', 'Schedule (UTC)', 'Operators Used'],
+					rows: [
+						['`*/5 * * * *`', 'Every 5 minutes', 'Step (`*/N`)'],
+						['`*/15 * * * *`', 'Every 15 minutes', 'Step (`*/N`)'],
+						['`0 * * * *`', 'Top of every hour', 'Exact value'],
+						['`0 3 * * *`', 'Daily at 03:00 UTC', 'Exact minute & hour'],
+						['`0 9 * * 1-5`', 'Weekdays (Mon–Fri) at 09:00 UTC', 'Inclusive range (`A-B`)'],
+						['`0-30/5 8-18 * * 1-5`', 'Every 5 min in first half of work hours', 'Stepped range (`A-B/N`)'],
+						['`0,30 6,18 * * 0,7`', 'Sundays at 06:00, 06:30, 18:00, 18:30 UTC', 'Comma list (`0` and `7` = Sunday)']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Register recurring cron schedules on Config.schedules',
 						code: `fn cleanupSessions(allocator: std.mem.Allocator) !void {
     _ = allocator;
-    // Runs every 15 minutes UTC
+    std.log.info("Purging expired sessions...", .{});
+}
+
+fn sendDailyDigest(allocator: std.mem.Allocator) !void {
+    _ = allocator;
+    std.log.info("Sending 08:00 UTC daily digest...", .{});
 }
 
 var app = korent.Korent(.{
-    .redis = korent.Redis(.{ .url = "redis://127.0.0.1:6379" }),
-    .workers = korent.Workers(.{
-        korent.Worker("emails", sendEmail).withRetry(.{
-            .max_retries = 5,
-            .base_delay_secs = 10,
-            .max_delay_secs = 600,
-        }),
-    }),
+    // Works with Redis workers or standalone (no Redis needed if .workers is empty)
     .schedules = korent.Schedules(.{
         korent.Schedule("cleanup_sessions", "*/15 * * * *", cleanupSessions),
         korent.Schedule("daily_digest", "0 8 * * *", sendDailyDigest),
+        korent.Schedule("weekly_billing", "30 9 * * 1", sendDailyDigest),
     }),
-});
+});`
+					},
+					{
+						lang: 'zig',
+						title: 'Parse, match, and compute next run times with korent.CronExpr',
+						code: `const cron = try korent.CronExpr.parse("30 9 * * 1");
 
-// Enqueue with delay or replay dead letters:
-try jobs.enqueueIn(ctx.arena, "emails", .{ .to = "ada@example.com" }, 60);
-const failed_count = try jobs.deadLetterCount(ctx.arena, "emails");
-const replayed = try jobs.replayDeadLetters(ctx.arena, "emails", 50);`
+const now = korent.DateTime.now(io);
+if (cron.matches(now)) {
+    // Current UTC minute matches the schedule
+}
+
+// Searches up to 4 years ahead (including leap years)
+if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
+    const next_dt = korent.DateTime.fromTimestamp(next_unix);
+    std.log.info("Next run: {d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} UTC", .{
+        next_dt.year, next_dt.month, next_dt.day, next_dt.hour, next_dt.minute,
+    });
+}`
+					}
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'Multi-Replica Production Deployments',
+						body: 'Run a single worker instance for cron schedules (e.g. `deploy/korent-worker.service`). If you scale multiple worker containers horizontally, run schedules on one dedicated scheduler process or guard handlers with a Redis lock so a cron tick never runs twice.'
 					}
 				]
 			},
