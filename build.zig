@@ -1,4 +1,5 @@
 const std = @import("std");
+const manifest = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -78,6 +79,9 @@ pub fn build(b: *std.Build) void {
     run_blog_step.dependOn(&run_blog_cmd.step);
 
     // 2c. Build standalone `korent` CLI binary (`zig build cli`)
+    const cli_options = b.addOptions();
+    cli_options.addOption([]const u8, "version", manifest.version);
+
     const cli_exe = b.addExecutable(.{
         .name = "korent",
         .root_module = b.createModule(.{
@@ -86,6 +90,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "korent", .module = korent_mod },
+                .{ .name = "build_options", .module = cli_options.createModule() },
             },
         }),
     });
