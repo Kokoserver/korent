@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="korent-amber" x1="21" y1="15" x2="107" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C" />
+      <stop offset="45%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+    <linearGradient id="korent-bolt" x1="94" y1="7" x2="47" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="55%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="korent-bolt-edge" x1="94" y1="7" x2="55" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+
+  <!-- Left K stem with diagonal kick -->
+  <path
+    d="M21 28 L41 15 L41 65 L54 65 L41 100 L21 114 Z"
+    fill="url(#korent-amber)"
+  />
+
+  <!-- Center-top Zig lightning bolt -->
+  <path
+    d="M92 7 L48 56 L66 56 L47 96 L94 46.5 L74 46.5 Z"
+    fill="url(#korent-bolt)"
+  />
+  <!-- Subtle faceted highlight along the bolt's right edge -->
+  <path
+    d="M92 7 L74 46.5 L94 46.5 L47 96 L81 51 L68 51 Z"
+    fill="url(#korent-bolt-edge)"
+    opacity="0.55"
+  />
+
+  <!-- Lower-right K leg shard -->
+  <path
+    d="M76 77.5 L62 92 L107 122 Z"
+    fill="url(#korent-amber)"
+  />
+</svg>

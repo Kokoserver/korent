@@ -2,7 +2,7 @@
 	import '../app.css';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
+	import { asset, resolve } from '$app/paths';
 	import { docs } from '$lib/docs';
 	import { stripInlineMarkdown } from '$lib/format';
 	import Icon from '$lib/components/Icon.svelte';
@@ -95,7 +95,7 @@
 	<div class="nav-inner">
 		<div class="nav-left">
 			<a href={resolve('/')} class="brand">
-				<span class="brand-mark">K</span>
+				<img src={asset('logo.svg')} alt="" class="brand-logo" width="26" height="26" />
 				<span class="brand-name">Korent</span>
 				<span class="version-pill">v{korentVersion}</span>
 			</a>
@@ -246,16 +246,11 @@
 		flex-shrink: 0;
 	}
 
-	.brand-mark {
+	.brand-logo {
 		width: 26px;
 		height: 26px;
-		border-radius: 6px;
-		background: var(--accent);
-		color: #09090b;
-		display: grid;
-		place-items: center;
-		font-weight: 800;
-		font-size: 0.9rem;
+		display: block;
+		flex-shrink: 0;
 	}
 
 	.version-pill {
