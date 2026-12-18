@@ -3,47 +3,46 @@
 ## v0.15.0 - 2026-12-18
 
 ### Added
-- **Pure-Zig Zstandard (`zstd`), `deflate`, and pluggable Brotli (`br`) compression**: `Config.compression = korent.Compression(.{ ... })` now ships a zero-dependency pure-Zig RFC 8878 Zstandard encoder (`src/core/zstd.zig`), zlib `deflate` support, optional `brotli_encoder` hook for `Content-Encoding: br`, and full RFC 9110 `Accept-Encoding` quality-factor (`q`) negotiation (`br` > `zstd` > `gzip` > `deflate`).
-- **Pooled & TLS-enabled MySQL/MariaDB driver**: `MysqlDriver` now maintains a thread-safe connection pool up to `cfg.pool_size` connections with lazy dial and automatic unhealthy-connection replacement, supports `mysqls://` / `?tls=true` / `?sslmode=require` TLS upgrades via MySQL `SSLRequest` + `std.crypto.tls.Client`, and handles `caching_sha2_password` + `AuthSwitchRequest`.
-- **`korent test` CLI command**: Runs `zig build test` directly from the standalone `korent` CLI (forwarding extra flags such as `--summary all`).
-- **Interactive Playground & mobile-responsive docs**: Added `/playground` to the documentation site for live browser previews of request validation, multi-DB SQL DDL (PostgreSQL / SQLite3 / MySQL), OpenAPI 3.1 + TypeScript codegen, and Kora HTML templates, alongside mobile navigation polish and the SVG K-bolt brand logo.
-- **HTTP/2 & TLS reverse-proxy guides**: Added production Caddy, Nginx, and Traefik HTTP/2, WebSocket, and SSE configuration guides to `docs/deployment.md` and the docs website.
-- **Expanded CI**: Added live MySQL 8.4 pool/transaction integration tests, `korent` CLI scaffold smoke tests (`new`, `make:app`, `deploy fly`), and website typecheck/build verification to `.github/workflows/ci.yml`.
+- **Multi-codec compression**: Pure-Zig `zstd`, `deflate`, `gzip`, and pluggable `brotli_encoder` with `Accept-Encoding` quality negotiation.
+- **Pooled & TLS MySQL driver**: Connection pooling (`pool_size`), `mysqls://` / `?tls=true` TLS upgrades, and `caching_sha2_password` auth.
+- **`korent test` CLI**: Runs `zig build test` directly from the `korent` CLI.
+- **Interactive Playground & HTTP/2 guides**: Live browser workbench at `/playground` plus Caddy, Nginx, and Traefik HTTP/2 proxy guides.
+- **Expanded CI**: Added live MySQL 8.4 integration tests, CLI scaffold smoke tests, and website build checks.
 
 ### Fixed
-- **MySQL multi-packet read hang**: Persisted `MysqlDriver`'s stream reader across packets so buffered bytes from multi-packet result sets are never discarded between reads.
+- **MySQL multi-packet reads**: Persisted `MysqlDriver`'s stream reader across packets to prevent multi-packet result-set hangs.
 
 ## v0.14.0 - 2026-12-15
 
 ### Added
-- **Feature-modular `korent new <app-name>` scaffold**: Generates a Ravyn/Django-inspired scalable layout (`src/configs/settings.zig`, `src/urls.zig`, `src/apps/health/`, and `src/apps/accounts/` with `mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, and `v1/urls.zig` using callable `.default = korent.Uuid.v4` and `.emit("account.registered")`).
-- **Domain module generator CLI (`korent --app <name>` / `korent make:app <name>`)**: Scaffolds a new domain app under `src/apps/<name>/` (with `--dir` and `--version` flags) ready to mount in `src/urls.zig`.
-- **Complete per-module documentation in `docs/` & Raw SQL reference**: Added `docs/README.md` plus dedicated guides for every subsystem (`raw-sql.md`, `project-structure.md`, `config-and-lifecycle.md`, `context-and-responses.md`, `middleware-and-security.md`, `sessions.md`, `observables.md`, `http-client.md`, `utilities.md`, `cli.md`, `validation.md`, `storage.md`, `caching.md`, `jobs.md`, `realtime.md`, `templates.md`, `testing.md`), and added the Raw SQL reference section to the website ORM docs and `llms.txt` / `SKILL.md`.
+- **Modular `korent new` scaffold**: Generates a scalable `src/apps/<domain>/` layout with `configs/`, `urls.zig`, and versioned handlers.
+- **Domain generator (`korent make:app <name>`)**: Scaffolds a new domain app under `src/apps/<name>/` ready to mount.
+- **Per-module docs & Raw SQL guide**: Added dedicated guides for every subsystem in `docs/` plus Raw SQL docs on the website.
 
 ## v0.13.0 - 2026-12-15
 
 ### Added
-- **Observables (reactive event-driven hooks)**: Built-in thread-safe `korent.EventBus`, `korent.Listen` / `korent.ListenSync` / `korent.ListenMany` / `korent.Listeners` on `Config.listeners`, Ravyn-style route emitters (`.emit("event")`, `.send("event")`, `.emitMany(&.{ ... })`) that auto-broadcast on successful (`status < 400`) responses, wildcard subscriptions (`"*"`, `"user.*"`), typed `event.json(T)` decoding, and manual `ctx.emit` / `ctx.emitJson` / `app.emitJson`.
-- **Callable `.default` functions on model fields**: `UuidField`, `CharField`, `TextField`, `IntField`, and `BoolField` now accept Zig generator functions directly in `.default` (e.g. `.default = korent.Uuid.v4`, `fn () T`, `fn (std.Io) T`, `fn (std.mem.Allocator) !T`, or `fn (std.Io, std.mem.Allocator) !T`) alongside SQL literals/expressions, working portably across PostgreSQL, SQLite, and MySQL.
-- **Schema-diff migrations (`make:migration --diff`)**: Register models via `Config.models = korent.Models(.{ ... })` to inspect live database tables/columns and auto-generate diff migrations.
-- **Pure-Zig MySQL driver (`Dialect.mysql`)**: Native MySQL protocol support via `korent.Mysql(.{ ... })` / `mysql://` URLs with `mysql_native_password` and `caching_sha2_password` authentication.
-- **Streaming multipart uploads & chunked file downloads**: `ctx.multipartStream(opts, on_part)` and `ctx.sendFileStream(path, content_type)` for handling large files without full-body memory buffering.
-- **One-command deploy generator (`korent deploy`)**: `korent deploy <fly|railway|vps>` (`--app`, `--bin`, `--region`, `--domain`, `--dir`) generates a Zig 0.17.0 multi-stage `Dockerfile` plus `fly.toml`, `railway.toml`, or `docker-compose.prod.yml` + `Caddyfile`.
-- **Agent-first docs website**: Per-page `/docs/<slug>.md` endpoints, `/docs-index.json`, `/SKILL.md` (and `skills/korent/SKILL.md`), `sitemap.xml`, `robots.txt`, `Copy Markdown` / `View .md` buttons, `TechArticle` JSON-LD, and refined `Inter` + `JetBrains Mono` typography.
+- **Observables (`EventBus`)**: Thread-safe `Listen` / `ListenSync`, route `.emit("event")` hooks, and wildcard subscriptions.
+- **Callable model `.default`**: Pass Zig generators like `korent.Uuid.v4` directly to model fields across Postgres, SQLite, and MySQL.
+- **Schema-diff migrations**: `make:migration --diff` inspects live tables against `Config.models`.
+- **MySQL driver (`Dialect.mysql`)**: Native pure-Zig MySQL/MariaDB wire protocol support.
+- **Streaming uploads & downloads**: Added `ctx.multipartStream` and `ctx.sendFileStream`.
+- **`korent deploy`**: Generates `Dockerfile` + configs for Fly.io, Railway, and VPS (Docker Compose + Caddy).
+- **Agent-first docs**: Added per-page `.md`, `/docs-index.json`, `/SKILL.md`, and `sitemap.xml`.
 
 ### Fixed
-- **S3 download & signing hardening**: `S3Backend` now preserves endpoint base path prefixes (e.g. Contabo tenant URLs) in `canonical_uri`, normalizes explicit default ports (`:80`/`:443`) in signed `Host` headers, and maps `404` to `error.ObjectNotFound` and `401`/`403` to `error.S3AccessDenied`.
+- **S3 signing & errors**: Preserved endpoint path prefixes, normalized default ports in `Host`, and mapped `404`/`403` errors.
 
 ## v0.12.0 - 2026-12-15
 
 ### Added
-- **One-line CLI installers**: `website/static/install.sh` (Linux/macOS) and `website/static/install.ps1` (Windows PowerShell) plus a Zig `Versions` compatibility matrix in `README.md`, `docs/quickstart.md`, and the docs website.
-- **Background job retries, DLQ & cron schedules**: `RetryPolicy`, `Worker(...).withRetry(...)`, exponential backoff retries via Redis sorted sets (`<queue>:delayed`), atomic `ZREM` promotion, dead-letter queue inspection/replay (`deadLetterCount`, `deadLetterItems`, `replayDeadLetters`), `enqueueIn`/`enqueueAt`, and pure-Zig 5-field UTC `CronExpr` + `Schedule`/`Schedules` in `Config.schedules`.
-- **Opt-in gzip response compression**: `Config.compression = korent.Compression(.{ .min_bytes = 1024, .level = .fastest })` using Zig 0.17.0 `std.compress.flate`, `Accept-Encoding` quality parsing, content-type filtering, and `Vary: Accept-Encoding`.
-- **Database seeding & reset CLI**: `Seed`/`Seeders` on `Config.seeders`, `migrate.reset`, `migrate.runSeeders`, and `zig build run -- seed [name]` / `db:reset [--seed]` CLI commands.
-- **Server-side sessions & Kora CSRF helpers**: Cache-backed `korent.Session` (`ctx.session()`, `save`, `regenerate`, `destroy`, `verifyCsrf`) working across `MemoryCache` and `RedisCache`, plus built-in Kora `{! csrf_field() !}` and `{csrf_token()}` template helpers.
-- **Built-in SQLite3 driver**: Zero-Docker `Dialect.sqlite` support via `korent.Sqlite("./dev.db")` or `korent.Database(.{ .url = "sqlite://:memory:" })`, compiling the official SQLite 3.55.0 amalgamation cleanly across Windows, Linux musl, and macOS.
-- **Live E2E HTTP CI checks**: Extended `.github/workflows/ci.yml` to boot `blog-api` against live Postgres + Redis and test `/health`, `/ready`, `/openapi.json`, `/auth/register`, `/auth/login`, `/auth/me`, `/posts` CRUD, and `/metrics`.
+- **One-line CLI installers**: Added `install.sh` (macOS/Linux) and `install.ps1` (Windows).
+- **Job retries, DLQ & cron**: Exponential backoff retries, dead-letter queue replay, delayed jobs, and 5-field UTC `Schedule`.
+- **Gzip compression**: Opt-in `Config.compression` using `std.compress.flate`.
+- **Seeding & reset CLI**: Added `Config.seeders`, `seed`, and `db:reset`.
+- **Sessions & CSRF**: Cache-backed `korent.Session` and Kora `{! csrf_field() !}` helpers.
+- **Built-in SQLite3**: Zero-Docker `korent.Sqlite(...)` driver via the SQLite amalgamation.
+- **Live E2E CI**: Boots `blog-api` against live Postgres + Redis on every PR.
 
 ## v0.11.0 - 2026-12-15
 
