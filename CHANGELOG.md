@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.1 - 2026-12-18
+
+### Fixed
+- **CLI version sync**: Wired `korent --version` to read `.version` directly from `build.zig.zon` via `build_options` so release binaries never report a stale hardcoded version.
+
 ## v0.16.0 - 2026-12-18
 
 ### Added

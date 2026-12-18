@@ -2,8 +2,9 @@
 
 const std = @import("std");
 const korent = @import("korent");
+const build_options = @import("build_options");
 
-pub const version = "0.14.0";
+pub const version = build_options.version;
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
