@@ -24,6 +24,7 @@ const projection = @import("../db/projection.zig");
 const Dict = @import("../types/dict.zig").Dict;
 const config = @import("config.zig");
 const status_mod = @import("status.zig");
+const xml_mod = @import("xml.zig");
 const jwt = @import("../auth/jwt.zig");
 const Storage = @import("../storage/storage.zig").Storage;
 const redis_mod = @import("../jobs/redis.zig");
@@ -745,6 +746,53 @@ pub const Context = struct {
         self.res.status = code;
         self.res.content_type = .HTML;
         self.res.body = body;
+    }
+
+    /// Sends a `200 OK` raw XML response (`application/xml`).
+    pub fn xmlRaw(self: *Context, body: []const u8) void {
+        self.xmlRawStatus(200, body);
+    }
+
+    /// Sends a raw XML response (`application/xml`) with an explicit HTTP status `code`.
+    pub fn xmlRawStatus(self: *Context, code: u16, body: []const u8) void {
+        self.res.status = code;
+        self.res.content_type = .XML;
+        self.res.body = body;
+    }
+
+    /// Serializes `value` to UTF-8 XML wrapped in `<root_tag>...</root_tag>` (stripping any
+    /// `pub const hidden` fields and escaping XML entities) and sends a `200 OK` `application/xml` response.
+    pub fn xml(self: *Context, root_tag: []const u8, value: anytype) !void {
+        try self.xmlStatus(200, root_tag, value);
+    }
+
+    /// Serializes `value` to UTF-8 XML wrapped in `<root_tag>...</root_tag>` and sends it with HTTP status `code`.
+    pub fn xmlStatus(self: *Context, code: u16, root_tag: []const u8, value: anytype) !void {
+        const encoded = try xml_mod.stringify(self.arena, root_tag, value);
+        self.xmlRawStatus(code, encoded);
+    }
+
+    /// Responds with XML when the client's `Accept` header prefers `application/xml` or `text/xml`,
+    /// otherwise responds with JSON (`ctx.ok(value)`). Automatically adds `Vary: Accept`.
+    pub fn negotiate(self: *Context, root_tag: []const u8, value: anytype) !void {
+        self.res.header("vary", "Accept");
+        if (self.header("accept")) |accept| {
+            const wants_xml = std.mem.indexOf(u8, accept, "application/xml") != null or
+                std.mem.indexOf(u8, accept, "text/xml") != null;
+            const wants_json = std.mem.indexOf(u8, accept, "application/json") != null;
+            if (wants_xml and !wants_json) {
+                return self.xml(root_tag, value);
+            }
+            if (wants_xml and wants_json) {
+                const xml_pos = std.mem.indexOf(u8, accept, "application/xml") orelse
+                    std.mem.indexOf(u8, accept, "text/xml").?;
+                const json_pos = std.mem.indexOf(u8, accept, "application/json").?;
+                if (xml_pos < json_pos) {
+                    return self.xml(root_tag, value);
+                }
+            }
+        }
+        try self.ok(value);
     }
 
     /// Resolves a named route (registered via `.name("users.show")`) to a concrete URL path.
