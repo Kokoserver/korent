@@ -43,7 +43,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		},
 		{
 			title: 'Declarative Models & ORM',
-			desc: 'Define Postgres tables as Zig structs, hide sensitive columns automatically, paginate queries, and load relations without N+1 queries.',
+			desc: 'Define PostgreSQL, SQLite, or MySQL tables as Zig structs, hide sensitive columns automatically, paginate queries, and load relations without N+1 queries.',
 			slug: 'orm'
 		},
 		{
