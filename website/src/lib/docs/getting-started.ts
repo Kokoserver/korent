@@ -37,6 +37,16 @@ korent new my-api`
 					},
 					{
 						lang: 'bash',
+						title: 'Uninstall the korent CLI',
+						code: `# macOS / Linux
+curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
+# Or manually: rm -f ~/.local/bin/korent
+
+# Windows (PowerShell)
+irm https://kokoserver.github.io/korent/uninstall.ps1 | iex`
+					},
+					{
+						lang: 'bash',
 						title: 'Or add Korent to an existing Zig project',
 						code: `mkdir my-api && cd my-api
 zig init
