@@ -6,8 +6,46 @@ export const dataAuthDocs: DocPage[] = [
 		title: 'Models, ORM & Migrations',
 		group: 'Data & Authentication',
 		description:
-			'Define tables as Zig structs with comptime DDL, primary key defaults, hidden columns, projections, relations, fluent `Query(T)` filters, pagination, bulk writes, Blueprint migrations, and transactions.',
+			'Database-agnostic ORM for PostgreSQL, built-in SQLite3, MySQL / MariaDB, and custom `korent.Db` drivers. Define tables as Zig structs with comptime DDL, primary key defaults, hidden columns, projections, relations, fluent `Query(T)` filters, pagination, bulk writes, Blueprint migrations, and transactions.',
 		sections: [
+			{
+				id: 'supported-databases',
+				heading: 'Supported Databases (PostgreSQL, SQLite, MySQL & Custom Drivers)',
+				paragraphs: [
+					'Korent\'s ORM is **not tied to PostgreSQL**. `Model(T)`, `Query(T)`, `autoMigration`, `Blueprint`, and transactions all run through the unified `korent.Db` interface, adapting SQL dialect and parameter placeholders automatically.',
+					'Switch backends by changing a single config line (or `DATABASE_URL` scheme) — or plug in any other database engine by implementing the `korent.Db` vtable.'
+				],
+				table: {
+					headers: ['Database', 'Config Helper', 'DATABASE_URL Scheme'],
+					rows: [
+						['**PostgreSQL**', '`korent.Database(.{ ... })`', '`postgres://user:pass@host:5432/db`'],
+						['**SQLite3** (built-in)', '`korent.Sqlite("./dev.db")` / `korent.Sqlite(":memory:")`', '`sqlite://./dev.db` or `sqlite://:memory:`'],
+						['**MySQL / MariaDB**', '`korent.Mysql(.{ ... })`', '`mysql://user:pass@host:3306/db`'],
+						['**Other Databases**', 'Custom `korent.Db` vtable (`exec`, `queryOne`, `queryAll`, `begin`)', 'Pass your `korent.Db` directly to `Model(T)` / `Query(T)`']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Switch between PostgreSQL, SQLite, and MySQL with the same models',
+						code: `// PostgreSQL (or auto-configured from DATABASE_URL)
+.db = korent.Database(.{ .host = "127.0.0.1", .database = "app", .username = "postgres", .password = "secret" }),
+
+// Built-in SQLite3 (file or :memory:)
+.db = korent.Sqlite("./dev.db"),
+
+// MySQL / MariaDB
+.db = korent.Mysql(.{ .host = "127.0.0.1", .port = 3306, .database = "app", .username = "root", .password = "secret" }),`
+					}
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'Portable defaults across databases',
+						body: 'Prefer Zig callable defaults (such as `.default = korent.Uuid.v4`) over dialect-specific SQL functions like `"gen_random_uuid()"` when targeting multiple databases.'
+					}
+				]
+			},
 			{
 				id: 'models-and-fields',
 				heading: 'Defining Models & Field Types',
