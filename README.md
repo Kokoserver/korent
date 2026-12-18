@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="./website/static/logo.svg" alt="Korent logo" width="96" height="96" />
+</p>
+
 <h1>Korent</h1>
 
 <p>
