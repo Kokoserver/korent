@@ -438,7 +438,7 @@ pub fn scaffoldAppWithTemplate(
                     \\
                     \\Next steps:
                     \\  1. cd {s}
-                    \\  2. zig fetch --save "git+https://github.com/Kokoserver/korent#v{s}"
+                    \\  2. korent install          # fetches korent v{s} into build.zig.zon
                     \\  3. korent dev              # or: zig build run
                     \\
                     \\Open in your browser:
@@ -474,7 +474,7 @@ pub fn scaffoldAppWithTemplate(
                     \\
                     \\Next steps:
                     \\  1. cd {s}
-                    \\  2. zig fetch --save "git+https://github.com/Kokoserver/korent#v{s}"
+                    \\  2. korent install          # fetches korent v{s} into build.zig.zon
                     \\  3. docker compose up -d    # optional: start local Postgres & Redis
                     \\  4. zig build run -- migrate
                     \\  5. korent dev              # or: zig build run
@@ -1065,4 +1065,70 @@ pub fn runTestArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !voi
         .exited => |code| if (code != 0) return error.TestsFailed,
         else => return error.TestsFailed,
     }
+}
+
+/// Installs the `korent` package dependency into `build.zig.zon` via `zig fetch --save`.
+/// Creates a minimal `build.zig.zon` first if one does not yet exist in the current directory.
+/// Defaults to the CLI's own release tag (`v<version>`), or accepts an explicit git ref (`v0.16.1`, `main`, etc.).
+pub fn runInstallArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    var target_ref: ?[]const u8 = null;
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            std.debug.print(
+                \\Usage: korent install [version-or-ref]
+                \\
+                \\Fetches Korent into build.zig.zon using `zig fetch --save`.
+                \\Examples:
+                \\  korent install           # installs v{s}
+                \\  korent install main      # installs latest main branch
+                \\  korent install v0.16.1   # installs a specific release tag
+                \\
+            , .{build_options.version});
+            return;
+        }
+        if (target_ref == null and !std.mem.startsWith(u8, arg, "-")) {
+            target_ref = arg;
+        }
+    }
+
+    // Ensure build.zig.zon exists so `zig fetch --save` can update it directly.
+    const zon_exists = blk: {
+        std.Io.Dir.cwd().access(io, "build.zig.zon", .{}) catch break :blk false;
+        break :blk true;
+    };
+    if (!zon_exists) {
+        const starter_zon =
+            \\.{
+            \\    .name = .app,
+            \\    .version = "0.1.0",
+            \\    .minimum_zig_version = "0.17.0",
+            \\    .dependencies = .{},
+            \\    .paths = .{
+            \\        "build.zig",
+            \\        "build.zig.zon",
+            \\        "src",
+            \\    },
+            \\}
+            \\
+        ;
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "build.zig.zon", .data = starter_zon });
+        std.debug.print("Created build.zig.zon\n", .{});
+    }
+
+    const url = if (target_ref) |ref|
+        try std.fmt.allocPrint(allocator, "git+https://github.com/Kokoserver/korent#{s}", .{ref})
+    else
+        try std.fmt.allocPrint(allocator, "git+https://github.com/Kokoserver/korent#v{s}", .{build_options.version});
+    defer allocator.free(url);
+
+    std.debug.print("Running: zig fetch --save \"{s}\"\n", .{url});
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "zig", "fetch", "--save", url },
+    });
+    const term = try child.wait(io);
+    switch (term) {
+        .exited => |code| if (code != 0) return error.InstallFailed,
+        else => return error.InstallFailed,
+    }
+    std.debug.print("Installed korent into build.zig.zon.\n", .{});
 }
