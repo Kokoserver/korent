@@ -1,42 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="korent-amber" x1="21" y1="15" x2="107" y2="122" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FB923C" />
-      <stop offset="45%" stop-color="#F59E0B" />
-      <stop offset="100%" stop-color="#D97706" />
+    <linearGradient id="korent-stem" x1="20" y1="14" x2="55" y2="115" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="35%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#E58500" />
     </linearGradient>
-    <linearGradient id="korent-bolt" x1="94" y1="7" x2="47" y2="96" gradientUnits="userSpaceOnUse">
+    <linearGradient id="korent-bolt-base" x1="96" y1="6" x2="47" y2="97" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FDE047" />
-      <stop offset="55%" stop-color="#FBBF24" />
+      <stop offset="50%" stop-color="#FBBF24" />
       <stop offset="100%" stop-color="#F59E0B" />
     </linearGradient>
-    <linearGradient id="korent-bolt-edge" x1="94" y1="7" x2="55" y2="92" gradientUnits="userSpaceOnUse">
+    <linearGradient id="korent-bolt-core" x1="93" y1="6" x2="47" y2="97" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="55%" stop-color="#FACC15" />
       <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+    <linearGradient id="korent-leg" x1="62" y1="77" x2="108" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
     </linearGradient>
   </defs>
 
-  <!-- Left K stem with diagonal kick -->
+  <!-- Left K stem with angular kick -->
   <path
-    d="M21 28 L41 15 L41 65 L54 65 L41 100 L21 114 Z"
-    fill="url(#korent-amber)"
+    d="M20 27 L41 14 L41 64 L54.5 64 L40.5 101 L20 115 Z"
+    fill="url(#korent-stem)"
   />
 
-  <!-- Center-top Zig lightning bolt -->
+  <!-- Center Zig lightning bolt -->
   <path
-    d="M92 7 L48 56 L66 56 L47 96 L94 46.5 L74 46.5 Z"
-    fill="url(#korent-bolt)"
+    d="M93 6 L48 55.5 L66 55.5 L47 97 L96 46 L75.5 46 Z"
+    fill="url(#korent-bolt-base)"
   />
-  <!-- Subtle faceted highlight along the bolt's right edge -->
+  <!-- Clean inner faceted ridge -->
   <path
-    d="M92 7 L74 46.5 L94 46.5 L47 96 L81 51 L68 51 Z"
-    fill="url(#korent-bolt-edge)"
-    opacity="0.55"
+    d="M93 6 L75.5 46 L96 46 L47 97 L84.5 49.5 L69.5 49.5 Z"
+    fill="url(#korent-bolt-core)"
   />
 
-  <!-- Lower-right K leg shard -->
+  <!-- Lower-right K leg -->
   <path
-    d="M76 77.5 L62 92 L107 122 Z"
-    fill="url(#korent-amber)"
+    d="M77 77 L61.5 92.5 L108 122 Z"
+    fill="url(#korent-leg)"
   />
 </svg>
