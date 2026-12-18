@@ -6,10 +6,10 @@ When you need CTEs, window functions, `JOIN` aggregations, PostgreSQL advisory l
 
 Every database driver (PostgreSQL, built-in SQLite3, and MySQL) implements the same `korent.Db` interface:
 
-- `db.exec(sql, params) !usize` — runs `INSERT`, `UPDATE`, `DELETE`, or DDL and returns affected row count.
-- `db.queryOne(allocator, sql, params) !?korent.DbRow` — returns the first matching row or `null`.
-- `db.queryAll(allocator, sql, params) ![]korent.DbRow` — returns all matching rows.
-- `db.ping(allocator) bool` — executes `SELECT 1`.
+- `db.exec(sql, params) !usize`: runs `INSERT`, `UPDATE`, `DELETE`, or DDL and returns affected row count.
+- `db.queryOne(allocator, sql, params) !?korent.DbRow`: returns the first matching row or `null`.
+- `db.queryAll(allocator, sql, params) ![]korent.DbRow`: returns all matching rows.
+- `db.ping(allocator) bool`: executes `SELECT 1`.
 
 ```zig
 const std = @import("std");

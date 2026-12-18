@@ -5,7 +5,7 @@ Korent's ORM (`Model(T)`, `Query(T)`, `Schema`, and `autoMigration`) is **databa
 - **PostgreSQL** (`korent.Database(.{ ... })` or `postgres://...`)
 - **SQLite3** (built-in amalgamation: `korent.Sqlite("./dev.db")`, `korent.Sqlite(":memory:")`, or `sqlite://...`)
 - **MySQL / MariaDB** (`korent.Mysql(.{ ... })` or `mysql://...`)
-- **Other databases** — any custom driver implementing the `korent.Db` vtable can be passed directly to `Model(T)` and `Query(T)`.
+- **Other databases**: any custom driver implementing the `korent.Db` vtable can be passed directly to `Model(T)` and `Query(T)`.
 
 ## Declarative Models (Django-style Auto-DDL)
 

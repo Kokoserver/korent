@@ -69,17 +69,17 @@ Use `deploy/korent-api.service` (runs `migrate` via `ExecStartPre`, then `serve`
 
 Configure production HTTP limits directly on `korent.Korent(.{ ... })`:
 
-- `.bind_all = true` — bind `0.0.0.0` inside containers.
-- `.max_body_size` — cap incoming request body size in bytes.
-- `.request_timeout_seconds` / `.keepalive_timeout_seconds` — bound slow requests and idle keep-alive sockets.
-- `.worker_threads` / `.io_workers` — tune request handler threads and I/O workers.
+- `.bind_all = true`: bind `0.0.0.0` inside containers.
+- `.max_body_size`: cap incoming request body size in bytes.
+- `.request_timeout_seconds` / `.keepalive_timeout_seconds`: bound slow requests and idle keep-alive sockets.
+- `.worker_threads` / `.io_workers`: tune request handler threads and I/O workers.
 
 On POSIX (`SIGINT`/`SIGTERM`) and Windows (`Ctrl+C`), Korent stops accepting new connections, finishes in-flight requests, runs `before_shutdown` hooks in reverse order, and closes database and Redis connections.
 
 ## Health & Readiness Probes
 
-- `GET /health` — liveness (`200 {"status":"ok"}`).
-- `GET /ready` — verifies configured Postgres (`SELECT 1`) and Redis (`PING`) connectivity (`200` when healthy, `503` when degraded).
+- `GET /health`: liveness (`200 {"status":"ok"}`).
+- `GET /ready`: verifies configured Postgres (`SELECT 1`) and Redis (`PING`) connectivity (`200` when healthy, `503` when degraded).
 
 ---
 
@@ -87,7 +87,7 @@ On POSIX (`SIGINT`/`SIGTERM`) and Windows (`Ctrl+C`), Korent stops accepting new
 
 Korent serves fast HTTP/1.1 with keep-alive, WebSockets, and Server-Sent Events (`SSE`). In production, terminate TLS 1.3 and HTTP/2 (or HTTP/3) at a reverse proxy in front of Korent (`127.0.0.1:8080`).
 
-### Caddy (Recommended — Automatic HTTPS, HTTP/2 & HTTP/3)
+### Caddy (Recommended: Automatic HTTPS, HTTP/2 & HTTP/3)
 
 Caddy enables HTTP/2, HTTP/3, TLS 1.3, and WebSocket upgrades automatically. If you want Caddy to also compress with Brotli/zstd/gzip, keep `encode zstd br gzip` (or let Korent's built-in `zstd`/`gzip`/`deflate` middleware handle it):
 

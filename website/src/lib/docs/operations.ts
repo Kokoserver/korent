@@ -189,7 +189,7 @@ korent deploy vps --domain api.example.com --bin my-api`
 				code: [
 					{
 						lang: 'nginx',
-						title: 'Caddyfile — Automatic HTTPS, HTTP/2 & HTTP/3',
+						title: 'Caddyfile: Automatic HTTPS, HTTP/2 & HTTP/3',
 						code: `api.example.com {
     encode zstd br gzip
 
@@ -202,7 +202,7 @@ korent deploy vps --domain api.example.com --bin my-api`
 					},
 					{
 						lang: 'nginx',
-						title: 'Nginx — HTTP/2, Upstream Keep-Alive, WebSockets & SSE',
+						title: 'Nginx: HTTP/2, Upstream Keep-Alive, WebSockets & SSE',
 						code: `upstream korent_backend {
     server 127.0.0.1:8080;
     keepalive 64;
@@ -229,7 +229,7 @@ server {
 					},
 					{
 						lang: 'yaml',
-						title: 'Traefik — Docker Labels with HTTP/2 & Health Checks',
+						title: 'Traefik: Docker Labels with HTTP/2 & Health Checks',
 						code: `services:
   api:
     image: my-korent-app:latest
