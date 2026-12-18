@@ -65,11 +65,21 @@
 		return version === 'v0.1.0' || version === 'v0.2.0' ? 'View source tag' : 'GitHub release';
 	}
 
-	function inlineParts(text: string): { text: string; code: boolean }[] {
-		return text.split(/(`[^`]+`)/g).map((part) => {
-			const code = part.startsWith('`') && part.endsWith('`');
-			return { text: code ? part.slice(1, -1) : part, code };
-		});
+	type InlinePart = { text: string; kind: 'text' | 'code' | 'strong' };
+
+	function inlineParts(text: string): InlinePart[] {
+		const out: InlinePart[] = [];
+		for (const seg of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+			if (!seg) continue;
+			if (seg.startsWith('**') && seg.endsWith('**')) {
+				out.push({ text: seg.slice(2, -2).replace(/`/g, ''), kind: 'strong' });
+			} else if (seg.startsWith('`') && seg.endsWith('`')) {
+				out.push({ text: seg.slice(1, -1), kind: 'code' });
+			} else {
+				out.push({ text: seg, kind: 'text' });
+			}
+		}
+		return out;
 	}
 </script>
 
@@ -100,7 +110,7 @@
 						{#each section.items as item}
 							<li>
 								{#each inlineParts(item) as part}
-									{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}
+									{#if part.kind === 'code'}<code>{part.text}</code>{:else if part.kind === 'strong'}<strong>{part.text}</strong>{:else}{part.text}{/if}
 								{/each}
 							</li>
 						{/each}
@@ -134,7 +144,7 @@
 									{#each section.items as item}
 										<li>
 											{#each inlineParts(item) as part}
-												{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}
+												{#if part.kind === 'code'}<code>{part.text}</code>{:else if part.kind === 'strong'}<strong>{part.text}</strong>{:else}{part.text}{/if}
 											{/each}
 										</li>
 									{/each}
