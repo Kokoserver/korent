@@ -1,10 +1,12 @@
 <div align="center">
 
-<p>
-  <img src="./website/static/logo.svg" alt="Korent logo" width="96" height="96" />
-</p>
-
-<h1>Korent</h1>
+<h1>
+  <a href="https://kokoserver.github.io/korent/">
+    <img src="./website/static/logo.svg" alt="Korent" width="104" height="104" />
+  </a>
+  <br />
+  Korent
+</h1>
 
 <p>
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
