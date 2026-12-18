@@ -67,6 +67,7 @@ pub const Context = context.Context;
 pub const CookieOpts = context.CookieOpts;
 pub const AuthTokens = context.AuthTokens;
 pub const status = @import("core/status.zig");
+pub const xml = @import("core/xml.zig");
 pub const wrapPublic = context.wrapPublic;
 
 /// Route constructors and comptime request extractors.

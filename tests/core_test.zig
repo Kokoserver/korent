@@ -2031,3 +2031,95 @@ test "cli.scaffoldAppModule generates a modular domain app inside src/apps/<name
 
     try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldAppModule(io, alloc, "../evil", .{ .dir = base_dir }));
 }
+
+test "xml.stringify and Context XML responses (ctx.xml, ctx.xmlStatus, ctx.xmlRaw, ctx.negotiate)" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const User = struct {
+        pub const hidden = &.{"password_hash"};
+        id: i64,
+        name: []const u8,
+        password_hash: []const u8,
+        active: bool,
+        bio: ?[]const u8 = null,
+        tags: []const []const u8,
+    };
+
+    const sample = User{
+        .id = 42,
+        .name = "Ada & <Grace>",
+        .password_hash = "super-secret",
+        .active = true,
+        .bio = null,
+        .tags = &.{ "zig", "web" },
+    };
+
+    const xml_doc = try korent.xml.stringify(alloc, "user", sample);
+    defer alloc.free(xml_doc);
+
+    try std.testing.expectEqualStrings(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><user><id>42</id><name>Ada &amp; &lt;Grace&gt;</name><active>true</active><tags><item>zig</item><item>web</item></tags></user>",
+        xml_doc,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, xml_doc, "password_hash") == null);
+    try std.testing.expect(std.mem.indexOf(u8, xml_doc, "super-secret") == null);
+
+    const H = struct {
+        fn getUserXml(ctx: *korent.Context) !void {
+            try ctx.xml("user", .{ .id = 7, .name = "Ada" });
+        }
+        fn createXml(ctx: *korent.Context) !void {
+            try ctx.xmlStatus(201, "created", .{ .ok = true });
+        }
+        fn rawFeed(ctx: *korent.Context) !void {
+            ctx.xmlRaw("<?xml version=\"1.0\"?><rss version=\"2.0\"/>");
+        }
+        fn negotiateUser(ctx: *korent.Context) !void {
+            try ctx.negotiate("user", .{ .id = 9, .name = "Linus" });
+        }
+    };
+
+    const routes = korent.Routes(.{
+        korent.Get("/user.xml", H.getUserXml),
+        korent.Post("/items", H.createXml),
+        korent.Get("/feed.xml", H.rawFeed),
+        korent.Get("/user", H.negotiateUser),
+    });
+
+    var client = korent.TestClient.init(alloc, .{ .io = io });
+
+    const r1 = try client.request(routes, .GET, "/user.xml", .{});
+    defer r1.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r1.status);
+    try std.testing.expectEqualStrings(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><user><id>7</id><name>Ada</name></user>",
+        r1.body,
+    );
+
+    const r2 = try client.request(routes, .POST, "/items", .{});
+    defer r2.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 201), r2.status);
+    try std.testing.expect(std.mem.indexOf(u8, r2.body, "<created><ok>true</ok></created>") != null);
+
+    const r3 = try client.request(routes, .GET, "/feed.xml", .{});
+    defer r3.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r3.status);
+    try std.testing.expectEqualStrings("<?xml version=\"1.0\"?><rss version=\"2.0\"/>", r3.body);
+
+    // Content negotiation: Accept: application/xml -> XML
+    const r4 = try client.request(routes, .GET, "/user", .{
+        .headers = &.{.{ "accept", "application/xml" }},
+    });
+    defer r4.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r4.status);
+    try std.testing.expect(std.mem.startsWith(u8, r4.body, "<?xml version=\"1.0\""));
+
+    // Content negotiation: Accept: application/json -> JSON
+    const r5 = try client.request(routes, .GET, "/user", .{
+        .headers = &.{.{ "accept", "application/json" }},
+    });
+    defer r5.deinit(alloc);
+    try std.testing.expectEqual(@as(u16, 200), r5.status);
+    try std.testing.expect(std.mem.indexOf(u8, r5.body, "\"name\":\"Linus\"") != null);
+}
