@@ -18,6 +18,10 @@ pub fn build(b: *std.Build) void {
     const sqlite3_dep = b.dependency("sqlite3", .{});
 
     // 1. Expose Korent as a reusable Zig module
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", manifest.version);
+    const build_options_mod = build_options.createModule();
+
     const korent_mod = b.addModule("korent", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -26,6 +30,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "httpz", .module = httpz_dep.module("httpz") },
             .{ .name = "pg", .module = pg_dep.module("pg") },
+            .{ .name = "build_options", .module = build_options_mod },
         },
     });
     korent_mod.addCSourceFile(.{
@@ -79,9 +84,6 @@ pub fn build(b: *std.Build) void {
     run_blog_step.dependOn(&run_blog_cmd.step);
 
     // 2c. Build standalone `korent` CLI binary (`zig build cli`)
-    const cli_options = b.addOptions();
-    cli_options.addOption([]const u8, "version", manifest.version);
-
     const cli_exe = b.addExecutable(.{
         .name = "korent",
         .root_module = b.createModule(.{
@@ -90,7 +92,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "korent", .module = korent_mod },
-                .{ .name = "build_options", .module = cli_options.createModule() },
             },
         }),
     });
