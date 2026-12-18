@@ -39,6 +39,7 @@ const encoding = @import("encoding.zig");
 const Handler = @import("server.zig").Handler;
 const router_meta = @import("router_meta.zig");
 const validation = @import("../validation/fields.zig");
+const xml_mod = @import("xml.zig");
 const jwt = @import("../auth/jwt.zig");
 const ws = @import("../realtime/websocket.zig");
 const model_mod = @import("../db/model.zig");
@@ -144,6 +145,17 @@ pub fn Param(comptime param_name: []const u8, comptime T: type) type {
 pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
+        pub const Inner = T;
+        data: T,
+    };
+}
+
+/// XML (`application/xml` or `text/xml`) request body extractor (`body: korent.XmlBody(CreateUser)`).
+/// Parses XML elements into `T`, runs `validation.validateStruct`, and short-circuits
+/// with `400` (malformed/missing XML) or `422` (validation errors).
+pub fn XmlBody(comptime T: type) type {
+    return struct {
+        pub const is_xml_body_extractor = true;
         pub const Inner = T;
         data: T,
     };
@@ -811,10 +823,44 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     }
                     args[i] = .{ .data = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
-                    const parsed = req.json(ParamT.Inner) catch {
+                    const is_xml_ct = if (req.header("content-type")) |ct|
+                        (std.mem.indexOf(u8, ct, "application/xml") != null or std.mem.indexOf(u8, ct, "text/xml") != null)
+                    else
+                        false;
+
+                    const parsed = if (is_xml_ct) blk: {
+                        const raw_body = req.body() orelse {
+                            return ctx.status(400, .{ .detail = "Request body is required" });
+                        };
+                        break :blk xml_mod.parse(ParamT.Inner, req.arena, raw_body) catch |err| {
+                            return ctx.status(400, .{ .detail = switch (err) {
+                                error.MissingXmlField => "Missing required XML field",
+                                error.InvalidXmlValue => "Invalid XML field value",
+                                else => "Invalid XML payload",
+                            } });
+                        };
+                    } else req.json(ParamT.Inner) catch {
                         return ctx.status(400, .{ .detail = "Invalid JSON payload" });
                     } orelse {
                         return ctx.status(400, .{ .detail = "Request body is required" });
+                    };
+
+                    var errors: std.ArrayList(validation.FieldError) = .empty;
+                    try validation.validateStruct(req.arena, parsed, "", &errors);
+                    if (errors.items.len > 0) {
+                        return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
+                    }
+                    args[i] = .{ .data = parsed };
+                } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_xml_body_extractor")) {
+                    const raw_body = req.body() orelse {
+                        return ctx.status(400, .{ .detail = "Request body is required" });
+                    };
+                    const parsed = xml_mod.parse(ParamT.Inner, req.arena, raw_body) catch |err| {
+                        return ctx.status(400, .{ .detail = switch (err) {
+                            error.MissingXmlField => "Missing required XML field",
+                            error.InvalidXmlValue => "Invalid XML field value",
+                            else => "Invalid XML payload",
+                        } });
                     };
 
                     var errors: std.ArrayList(validation.FieldError) = .empty;
