@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.16.0 - 2026-12-18
+
+### Added
+- **XML API requests & responses**: Added pure-Zig `korent.xml` (`stringify`, `parse`, `escape`, `unescape`), `ctx.xml`, `ctx.xmlStatus`, `ctx.xmlRaw`, `ctx.parseXml`, `ctx.negotiate`, `korent.XmlBody(T)`, and automatic XML parsing in `korent.Body(T)` for `application/xml` and `text/xml`.
+- **Upgraded Interactive Playground**: Prism syntax-highlighted editor, 5 presets, live middleware pipeline trace, Valibot/TypeScript/OpenAPI codegen, Kora XSS tester, and Cron schedule preview.
+- **Core Concepts & expanded Cron docs**: Added `/docs/core-concepts` (request pipeline, `ctx.arena`, `AppState`, vertical slice) and a dedicated 5-field UTC Cron guide (`korent.Schedule` and `CronExpr`).
+
+### Fixed
+- **Docs navbar on desktop**: Hid the mobile menu toggler on desktop viewports and rendered `**bold**` markdown cleanly on `/releases`.
+- **CI checks**: Fixed `korent new` / `make:app` CLI smoke test paths and switched `live-mysql` to MariaDB 11.
+
 ## v0.15.0 - 2026-12-18
 
 ### Added
