@@ -184,6 +184,8 @@ pub const MysqlDriver = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     stream: ?std.Io.net.Stream,
+    read_buf: [4096]u8 = undefined,
+    stream_reader: ?std.Io.net.Stream.Reader = null,
     mutex: std.Io.Mutex = .init,
     in_tx: bool = false,
 
@@ -202,6 +204,7 @@ pub const MysqlDriver = struct {
             .allocator = allocator,
             .stream = stream,
         };
+        self.stream_reader = self.stream.?.reader(io, &self.read_buf);
         errdefer self.deinit();
 
         try self.handshake(cfg);
@@ -220,6 +223,7 @@ pub const MysqlDriver = struct {
     pub fn deinit(self: *MysqlDriver) void {
         if (self.stream) |*s| {
             self.writePacket(&.{COM_QUIT}, 0) catch {};
+            self.stream_reader = null;
             s.close(self.io);
             self.stream = null;
         }
@@ -227,9 +231,7 @@ pub const MysqlDriver = struct {
     }
 
     fn readPacket(self: *MysqlDriver, allocator: std.mem.Allocator) !Packet {
-        var s = &(self.stream orelse return error.MysqlDisconnected);
-        var r_buf: [4096]u8 = undefined;
-        var sr = s.reader(self.io, &r_buf);
+        const sr = &(self.stream_reader orelse return error.MysqlDisconnected);
         const reader = &sr.interface;
 
         var hdr: [4]u8 = undefined;
