@@ -1315,10 +1315,12 @@ test "MySQL driver parses mysql:// URLs, escapes parameters safely, and talks My
         .server = try addr.listen(io, .{}),
         .io = io,
     };
-    defer mock.server.deinit(io);
     const port = mock.server.socket.address.getPort();
     var thread = try std.Thread.spawn(.{}, MockMysql.serve, .{&mock});
-    defer thread.join();
+    defer {
+        mock.server.deinit(io);
+        thread.join();
+    }
 
     const db = try korent.db.connect(io, allocator, korent.Mysql(.{
         .host = "127.0.0.1",
