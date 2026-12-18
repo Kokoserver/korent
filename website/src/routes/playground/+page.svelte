@@ -202,7 +202,7 @@
 					class:active={activePreset === preset.id}
 					onclick={() => selectPreset(preset.id)}
 				>
-					<span class="preset-badge">{preset.badge}</span>
+					<Icon name={preset.icon} size={14} />
 					<span>{preset.label}</span>
 				</button>
 			{/each}
@@ -214,15 +214,17 @@
 		<div class="pane editor-pane">
 			<div class="pane-head editor-head">
 				<div class="file-meta">
-					<span class="dot red"></span>
-					<span class="dot yellow"></span>
-					<span class="dot green"></span>
+					<Icon name="file-code" size={14} class="file-icon" />
 					<span class="file-name">{currentPreset.fileName}</span>
 				</div>
 				<div class="head-actions">
-					<button type="button" class="dark-btn" onclick={resetPreset} title="Reset preset">Reset</button>
+					<button type="button" class="dark-btn" onclick={resetPreset} title="Reset preset">
+						<Icon name="rotate-ccw" size={13} />
+						<span>Reset</span>
+					</button>
 					<button type="button" class="dark-btn" onclick={shareSnippet} title="Copy shareable link">
-						{sharedUrl ? 'Link Copied!' : 'Share'}
+						<Icon name={sharedUrl ? 'copied' : 'share'} size={13} />
+						<span>{sharedUrl ? 'Link Copied' : 'Share'}</span>
 					</button>
 					<button type="button" class="dark-btn" onclick={copyEditorCode} title="Copy code">
 						<Icon name={copiedCode ? 'copied' : 'copy'} size={13} />
@@ -258,8 +260,9 @@
 
 			<div class="pane-foot editor-foot">
 				<span>{currentPreset.summary}</span>
-				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })}>
-					Run natively with <code>korent new</code> →
+				<a class="foot-link" href={resolve('/docs/[slug]', { slug: 'quickstart' })}>
+					<span>Run natively with <code>korent new</code></span>
+					<Icon name="arrow-right" size={13} />
 				</a>
 			</div>
 		</div>
@@ -269,19 +272,24 @@
 			<div class="pane-head tabs-head">
 				<div class="tabs" role="tablist">
 					<button type="button" class="tab" class:active={activeTab === 'http'} onclick={() => (activeTab = 'http')}>
-						HTTP &amp; Pipeline
+						<Icon name="globe" size={13} />
+						<span>HTTP &amp; Pipeline</span>
 					</button>
 					<button type="button" class="tab" class:active={activeTab === 'sql'} onclick={() => (activeTab = 'sql')}>
-						SQL &amp; ORM
+						<Icon name="database" size={13} />
+						<span>SQL &amp; ORM</span>
 					</button>
 					<button type="button" class="tab" class:active={activeTab === 'codegen'} onclick={() => (activeTab = 'codegen')}>
-						Codegen
+						<Icon name="technical" size={13} />
+						<span>Codegen</span>
 					</button>
 					<button type="button" class="tab" class:active={activeTab === 'kora'} onclick={() => (activeTab = 'kora')}>
-						Kora HTML
+						<Icon name="layout" size={13} />
+						<span>Kora HTML</span>
 					</button>
 					<button type="button" class="tab" class:active={activeTab === 'cron'} onclick={() => (activeTab = 'cron')}>
-						Jobs &amp; Cron
+						<Icon name="clock" size={13} />
+						<span>Jobs &amp; Cron</span>
 					</button>
 				</div>
 			</div>
@@ -340,7 +348,7 @@
 							<span class="metric-text">
 								{httpSim.rawBytes} B
 								{#if httpSim.encoding}
-									→ <strong>{httpSim.wireBytes} B</strong> ({httpSim.encoding}, -{Math.round((1 - httpSim.wireBytes / httpSim.rawBytes) * 100)}%)
+									<Icon name="arrow-right" size={12} /> <strong>{httpSim.wireBytes} B</strong> ({httpSim.encoding}, -{Math.round((1 - httpSim.wireBytes / httpSim.rawBytes) * 100)}%)
 								{/if}
 							</span>
 							<span class="metric-text">
@@ -351,7 +359,9 @@
 						<div class="pipeline-list">
 							{#each httpSim.pipeline as step}
 								<div class="pipe-row {step.status}">
-									<span class="pipe-dot"></span>
+									<span class="pipe-icon">
+										<Icon name={step.status === 'pass' ? 'check' : step.status === 'fail' ? 'x-circle' : 'info'} size={13} />
+									</span>
 									<span class="pipe-stage">{step.stage}</span>
 									<span class="pipe-detail">{step.detail}</span>
 									<span class="pipe-us">{step.us} µs</span>
@@ -545,26 +555,11 @@
 		transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
 	}
 
-	.preset-badge {
-		font-family: var(--font-mono);
-		font-size: 0.66rem;
-		font-weight: 700;
-		padding: 0.08rem 0.36rem;
-		border-radius: 4px;
-		background: var(--bg-muted);
-		color: var(--text-faint);
-	}
-
 	.preset-btn.active,
 	.preset-btn:hover {
 		border-color: var(--accent);
 		color: var(--text);
 		background: var(--accent-soft);
-	}
-
-	.preset-btn.active .preset-badge {
-		background: var(--accent);
-		color: #111;
 	}
 
 	.workbench {
@@ -607,22 +602,12 @@
 	.file-meta {
 		display: flex;
 		align-items: center;
-		gap: 0.42rem;
+		gap: 0.45rem;
 		min-width: 0;
+		color: #a1a1aa;
 	}
-
-	.dot {
-		width: 9px;
-		height: 9px;
-		border-radius: 50%;
-		opacity: 0.8;
-	}
-	.dot.red { background: #ef4444; }
-	.dot.yellow { background: #f59e0b; }
-	.dot.green { background: #22c55e; }
 
 	.file-name {
-		margin-left: 0.35rem;
 		font-family: var(--font-mono);
 		font-size: 0.78rem;
 		color: #a1a1aa;
@@ -747,7 +732,10 @@
 		color: #a1a1aa;
 	}
 
-	.editor-foot a {
+	.editor-foot .foot-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 		color: #fbbf24;
 		font-weight: 500;
 	}
@@ -765,6 +753,9 @@
 	}
 
 	.tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.36rem;
 		padding: 0.34rem 0.68rem;
 		border-radius: 6px;
 		border: 1px solid transparent;
@@ -905,23 +896,23 @@
 
 	.pipe-row {
 		display: grid;
-		grid-template-columns: 10px minmax(140px, 0.9fr) minmax(0, 1.3fr) auto;
+		grid-template-columns: 16px minmax(140px, 0.9fr) minmax(0, 1.3fr) auto;
 		align-items: center;
 		gap: 0.5rem;
 		font-size: 0.76rem;
-		padding: 0.28rem 0.45rem;
+		padding: 0.3rem 0.48rem;
 		border-radius: 5px;
 		background: var(--bg-subtle);
 	}
 
-	.pipe-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
+	.pipe-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
-	.pipe-row.pass .pipe-dot { background: #22c55e; }
-	.pipe-row.fail .pipe-dot { background: #ef4444; }
-	.pipe-row.info .pipe-dot { background: #f59e0b; }
+	.pipe-row.pass .pipe-icon { color: #22c55e; }
+	.pipe-row.fail .pipe-icon { color: #ef4444; }
+	.pipe-row.info .pipe-icon { color: #f59e0b; }
 
 	.pipe-stage {
 		font-weight: 600;
@@ -1128,7 +1119,7 @@
 
 	@media (max-width: 640px) {
 		.pipe-row {
-			grid-template-columns: 8px 1fr auto;
+			grid-template-columns: 16px 1fr auto;
 		}
 		.pipe-detail {
 			display: none;

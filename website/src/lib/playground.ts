@@ -5,7 +5,7 @@ export type Dialect = 'postgres' | 'sqlite' | 'mysql';
 export interface Preset {
 	id: PresetKey;
 	label: string;
-	badge: string;
+	icon: 'globe' | 'database' | 'shield' | 'layout' | 'clock';
 	fileName: string;
 	lang: 'zig' | 'kora';
 	summary: string;
@@ -23,7 +23,7 @@ export const PRESETS: Preset[] = [
 	{
 		id: 'rest',
 		label: 'REST + Validation',
-		badge: 'API',
+		icon: 'globe',
 		fileName: 'src/apps/users/v1/handlers.zig',
 		lang: 'zig',
 		summary: 'Comptime field validators, OpenAPI 3.1, TypeScript + Valibot codegen, and zstd/gzip negotiation.',
@@ -70,7 +70,7 @@ fn createUser(ctx: *korent.Context, body: korent.Body(CreateUser)) !void {
 	{
 		id: 'orm',
 		label: 'Multi-DB ORM',
-		badge: 'SQL',
+		icon: 'database',
 		fileName: 'src/apps/blog/models.zig',
 		lang: 'zig',
 		summary: 'Define structs once -> generate PostgreSQL, SQLite3 & MySQL DDL, ForeignKeys, and hidden-field-safe SQL.',
@@ -109,7 +109,7 @@ const Post = struct {
 	{
 		id: 'auth',
 		label: 'RBAC + Observables',
-		badge: 'Auth',
+		icon: 'shield',
 		fileName: 'src/apps/billing/v1/handlers.zig',
 		lang: 'zig',
 		summary: 'HS256 JWT role guards (`RequireRole`), validated payloads, and reactive `.emit(...)` event listeners.',
@@ -155,7 +155,7 @@ fn issueRefund(
 	{
 		id: 'kora',
 		label: 'Kora Templates',
-		badge: 'HTML',
+		icon: 'layout',
 		fileName: 'templates/dashboard.kora.html',
 		lang: 'kora',
 		summary: 'Strict server-side templates with auto HTML escaping, filters, @if/@else/@for, and built-in CSRF.',
@@ -205,7 +205,7 @@ fn issueRefund(
 	{
 		id: 'jobs',
 		label: 'Jobs & Cron',
-		badge: 'Worker',
+		icon: 'clock',
 		fileName: 'src/configs/schedules.zig',
 		lang: 'zig',
 		summary: 'Redis background queues with exponential backoff retries, DLQ, and pure-Zig 5-field UTC cron schedules.',
