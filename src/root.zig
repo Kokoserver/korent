@@ -3,6 +3,10 @@
 //! auth helpers, storage backends, job queues, and testing utilities.
 
 const std = @import("std");
+const build_options = @import("build_options");
+
+/// Framework semantic version synced automatically from `build.zig.zon`.
+pub const version = build_options.version;
 const config = @import("core/config.zig");
 pub const cli = @import("core/cli.zig");
 pub const dev = @import("core/dev.zig");

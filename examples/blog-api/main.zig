@@ -350,7 +350,7 @@ pub fn main(init: std.process.Init) !void {
         },
         .docs = korent.Docs(.{
             .title = "Korent Blog API",
-            .version = "0.12.0",
+            .version = korent.version,
         }),
         .auth = korent.Auth(.{
             .jwt_secret = env.get("JWT_SECRET", "dev-blog-secret-key-at-least-32-bytes-long!"),

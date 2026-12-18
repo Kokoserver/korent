@@ -479,7 +479,7 @@ export function generateCodegen(
 		return {
 			tsClient: '// Define a request/model struct in the editor to generate a TypeScript client.',
 			valibot: '// Define a request/model struct in the editor to generate Valibot v1 schemas.',
-			openapiJson: JSON.stringify({ openapi: '3.1.0', info: { title: 'Korent API', version: '0.15.0' }, paths: {} }, null, 2)
+			openapiJson: JSON.stringify({ openapi: '3.1.0', info: { title: 'Korent API', version: __KORENT_VERSION__ }, paths: {} }, null, 2)
 		};
 	}
 
@@ -584,7 +584,7 @@ ${valibotBlocks.join('\n\n')}`;
 
 	const openapi = {
 		openapi: '3.1.0',
-		info: { title: 'Korent API', version: '0.15.0' },
+		info: { title: 'Korent API', version: __KORENT_VERSION__ },
 		paths: {
 			[path]: {
 				[method.toLowerCase()]: {
