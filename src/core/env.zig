@@ -110,6 +110,15 @@ pub const Env = struct {
         return self.map.get(key) orelse default;
     }
 
+    /// Looks up `key` in OS env first, then `.env`, returning `null` if unset or empty.
+    pub fn getOptional(self: *const Env, key: []const u8) ?[]const u8 {
+        if (self.os_env) |os| {
+            if (os.get(key)) |v| return if (v.len > 0) v else null;
+        }
+        if (self.map.get(key)) |v| return if (v.len > 0) v else null;
+        return null;
+    }
+
     /// Looks up a required key, returning `error.MissingEnvVar` if unset in both OS env and `.env`.
     pub fn require(self: *const Env, key: []const u8) ![]const u8 {
         if (self.os_env) |os| {

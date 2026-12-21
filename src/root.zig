@@ -7,7 +7,7 @@ const build_options = @import("build_options");
 
 /// Framework semantic version synced automatically from `build.zig.zon`.
 pub const version = build_options.version;
-const config = @import("core/config.zig");
+pub const config = @import("core/config.zig");
 pub const cli = @import("core/cli.zig");
 pub const dev = @import("core/dev.zig");
 const router = @import("core/router.zig");
@@ -18,6 +18,7 @@ pub const Config = config.Config;
 pub const Docs = config.Docs;
 pub const Auth = config.Auth;
 pub const Database = config.Database;
+pub const DatabaseConfig = config.DatabaseConfig;
 pub const Sqlite = config.Sqlite;
 pub const Mysql = config.Mysql;
 pub const LocalStorage = config.LocalStorage;

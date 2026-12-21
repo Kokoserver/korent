@@ -56,6 +56,7 @@ test "Env parses .env, strips quotes, handles defaults, and respects OS env prec
         \\JWT_SECRET="my-super-secret"
         \\APP_ENV='production'
         \\DB_HOST = 127.0.0.1
+        \\EMPTY_VAR=
     );
 
     try std.testing.expectEqual(@as(u16, 9090), env.getInt(u16, "PORT", 3000));
@@ -63,6 +64,10 @@ test "Env parses .env, strips quotes, handles defaults, and respects OS env prec
     try std.testing.expectEqualStrings("production", env.get("APP_ENV", "dev"));
     try std.testing.expectEqualStrings("127.0.0.1", env.get("DB_HOST", "localhost"));
     try std.testing.expectEqualStrings("fallback", env.get("MISSING_KEY", "fallback"));
+    try std.testing.expectEqualStrings("9090", env.getOptional("PORT").?);
+    try std.testing.expectEqualStrings("production", env.getOptional("APP_ENV").?);
+    try std.testing.expect(env.getOptional("EMPTY_VAR") == null);
+    try std.testing.expect(env.getOptional("MISSING_KEY") == null);
     try std.testing.expectError(error.MissingEnvVar, env.require("MISSING_SECRET"));
 }
 
@@ -2025,6 +2030,15 @@ test "cli.scaffoldAppWithTemplateInDir supports '.' for current directory" {
     const full_build = try full_dir.readFileAlloc(io, "build.zig", alloc, .limited(16 * 1024));
     defer alloc.free(full_build);
     try std.testing.expect(std.mem.indexOf(u8, full_build, ".name = \"korent-dot-full-app\"") != null);
+
+    const full_zon = try full_dir.readFileAlloc(io, "build.zig.zon", alloc, .limited(16 * 1024));
+    defer alloc.free(full_zon);
+    try std.testing.expect(std.mem.indexOf(u8, full_zon, ".name = .korent_dot_full_app,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, full_zon, ".fingerprint = 0x") != null);
+    // Verify fingerprint upper 32 bits match CRC32("korent_dot_full_app")
+    const fp = korent.cli.generateZonFingerprint(io, "app");
+    try std.testing.expectEqual(@as(u32, 0xc96e70cf), @as(u32, @truncate(fp >> 32)));
+    try std.testing.expect(@as(u32, @truncate(fp)) != 0);
 
     const full_main = try full_dir.readFileAlloc(io, "src/main.zig", alloc, .limited(16 * 1024));
     defer alloc.free(full_main);
