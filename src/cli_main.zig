@@ -54,21 +54,14 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
-        var incremental: bool = false;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
             } else if (std.mem.eql(u8, arg, "--valibot")) {
                 valibot_out = args.next();
-            } else if (std.mem.eql(u8, arg, "--incremental")) {
-                incremental = true;
             }
         }
-        try korent.dev.run(io, allocator, .{
-            .ts_out = ts_out,
-            .valibot_out = valibot_out,
-            .incremental = incremental,
-        });
+        try korent.dev.run(io, allocator, .{ .ts_out = ts_out, .valibot_out = valibot_out });
     } else if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-v") or std.mem.eql(u8, cmd, "version")) {
         std.debug.print("korent {s}\n", .{version});
     } else if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
@@ -94,7 +87,7 @@ fn printUsage() void {
         \\                                        Generate a Laravel-style Blueprint migration file
         \\  korent deploy <fly|railway|vps> [--app <name>] [--region <iad>] [--domain <host>] [--bin <name>]
         \\                                        Generate production Dockerfile & deployment config
-        \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>] [--incremental]  Watch src/ & auto-reload
+        \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>]  Watch src/ & auto-reload
         \\  korent test [zig-build-args...]       Run the project test suite (`zig build test`)
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message

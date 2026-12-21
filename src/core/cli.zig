@@ -152,21 +152,14 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
-        var incremental: bool = false;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
             } else if (std.mem.eql(u8, arg, "--valibot")) {
                 valibot_out = args.next();
-            } else if (std.mem.eql(u8, arg, "--incremental")) {
-                incremental = true;
             }
         }
-        try dev.run(io, allocator, .{
-            .ts_out = ts_out,
-            .valibot_out = valibot_out,
-            .incremental = incremental,
-        });
+        try dev.run(io, allocator, .{ .ts_out = ts_out, .valibot_out = valibot_out });
     } else if (std.mem.eql(u8, cmd, "new")) {
         var app_name: ?[]const u8 = null;
         var template: ScaffoldTemplate = .full;
