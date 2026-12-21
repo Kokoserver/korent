@@ -11,8 +11,6 @@ pub const DevOptions = struct {
     ts_out: ?[]const u8 = null,
     valibot_out: ?[]const u8 = null,
     poll_ms: i64 = 500,
-    /// Pass `-fincremental` to `zig build` (opt-in via `--incremental`; default `false` so Zig's build cache hits on startup).
-    incremental: bool = false,
 };
 
 const fp_cache_path = ".zig-cache/korent-dev.fp";
@@ -106,12 +104,8 @@ fn findBuiltBinary(io: std.Io, allocator: std.mem.Allocator) ?[]u8 {
     return null;
 }
 
-fn buildApp(io: std.Io, incremental: bool) !bool {
-    const argv: []const []const u8 = if (incremental)
-        &.{ "zig", "build", "-fincremental" }
-    else
-        &.{ "zig", "build" };
-    var builder = try std.process.spawn(io, .{ .argv = argv });
+fn buildApp(io: std.Io) !bool {
+    var builder = try std.process.spawn(io, .{ .argv = &.{ "zig", "build" } });
     const term = try builder.wait(io);
     return switch (term) {
         .exited => |code| code == 0,
@@ -121,11 +115,9 @@ fn buildApp(io: std.Io, incremental: bool) !bool {
 
 fn spawnBuiltOrFallback(
     io: std.Io,
-    allocator: std.mem.Allocator,
     bin_path: ?[]const u8,
     ts_out: ?[]const u8,
     valibot_out: ?[]const u8,
-    incremental: bool,
 ) !std.process.Child {
     if (bin_path) |bin| {
         if (ts_out) |ts_path| {
@@ -138,37 +130,20 @@ fn spawnBuiltOrFallback(
         }
         return try std.process.spawn(io, .{ .argv = &.{bin} });
     }
-    _ = allocator;
     if (ts_out) |ts_path| {
-        const argv: []const []const u8 = if (incremental)
-            &.{ "zig", "build", "run", "-fincremental", "--", "gen:ts", ts_path }
-        else
-            &.{ "zig", "build", "run", "--", "gen:ts", ts_path };
-        var gen = try std.process.spawn(io, .{ .argv = argv });
+        var gen = try std.process.spawn(io, .{ .argv = &.{ "zig", "build", "run", "--", "gen:ts", ts_path } });
         _ = gen.wait(io) catch {};
     }
     if (valibot_out) |vb_path| {
-        const argv: []const []const u8 = if (incremental)
-            &.{ "zig", "build", "run", "-fincremental", "--", "gen:valibot", vb_path }
-        else
-            &.{ "zig", "build", "run", "--", "gen:valibot", vb_path };
-        var gen_vb = try std.process.spawn(io, .{ .argv = argv });
+        var gen_vb = try std.process.spawn(io, .{ .argv = &.{ "zig", "build", "run", "--", "gen:valibot", vb_path } });
         _ = gen_vb.wait(io) catch {};
     }
-    const run_argv: []const []const u8 = if (incremental)
-        &.{ "zig", "build", "run", "-fincremental" }
-    else
-        &.{ "zig", "build", "run" };
-    return try std.process.spawn(io, .{ .argv = run_argv });
+    return try std.process.spawn(io, .{ .argv = &.{ "zig", "build", "run" } });
 }
 
 /// Runs the blocking `korent dev` watch-and-restart loop.
 pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
-    if (opts.incremental) {
-        std.debug.print("[korent dev] Watching ./{s}/ for .zig changes with -fincremental (Ctrl+C to stop)\n", .{opts.watch_dir});
-    } else {
-        std.debug.print("[korent dev] Watching ./{s}/ for .zig changes (Ctrl+C to stop)\n", .{opts.watch_dir});
-    }
+    std.debug.print("[korent dev] Watching ./{s}/ for .zig changes (Ctrl+C to stop)\n", .{opts.watch_dir});
     if (opts.ts_out) |ts_path| {
         std.debug.print("[korent dev] Auto-generating TypeScript client -> {s}\n", .{ts_path});
     }
@@ -189,15 +164,15 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
     defer if (child) |*c| c.kill(io);
 
     if (needs_initial_build) {
-        if (try buildApp(io, opts.incremental)) {
+        if (try buildApp(io)) {
             saveFingerprint(io, last_build_fp);
             if (bin_path) |p| allocator.free(p);
             bin_path = findBuiltBinary(io, allocator);
-            child = try spawnBuiltOrFallback(io, allocator, bin_path, opts.ts_out, opts.valibot_out, opts.incremental);
+            child = try spawnBuiltOrFallback(io, bin_path, opts.ts_out, opts.valibot_out);
         }
     } else {
         std.debug.print("[korent dev] Build up to date, starting {s}\n", .{bin_path.?});
-        child = try spawnBuiltOrFallback(io, allocator, bin_path, opts.ts_out, opts.valibot_out, opts.incremental);
+        child = try spawnBuiltOrFallback(io, bin_path, opts.ts_out, opts.valibot_out);
     }
 
     while (true) {
@@ -218,7 +193,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
 
         if (build_changed) {
             std.debug.print("\n[korent dev] Change detected, rebuilding...\n", .{});
-            const ok = buildApp(io, opts.incremental) catch |err| blk: {
+            const ok = buildApp(io) catch |err| blk: {
                 std.debug.print("[korent dev] Build failed to start: {}\n", .{err});
                 break :blk false;
             };
@@ -230,7 +205,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
             std.debug.print("\n[korent dev] .env changed, restarting...\n", .{});
         }
 
-        child = spawnBuiltOrFallback(io, allocator, bin_path, opts.ts_out, opts.valibot_out, opts.incremental) catch |err| blk: {
+        child = spawnBuiltOrFallback(io, bin_path, opts.ts_out, opts.valibot_out) catch |err| blk: {
             std.debug.print("[korent dev] Failed to restart: {}\n", .{err});
             break :blk null;
         };

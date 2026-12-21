@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.11 - 2026-12-21
+
+### Changed
+- **Simplified `korent dev`**: Removed `-fincremental` / `--incremental` flag plumbing and kept the clean fingerprint-cached `korent dev` watcher.
+
 ## v0.16.10 - 2026-12-21
 
 ### Added
