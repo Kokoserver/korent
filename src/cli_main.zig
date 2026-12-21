@@ -54,14 +54,14 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
-        var incremental: bool = true;
+        var incremental: bool = false;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
             } else if (std.mem.eql(u8, arg, "--valibot")) {
                 valibot_out = args.next();
-            } else if (std.mem.eql(u8, arg, "--no-incremental")) {
-                incremental = false;
+            } else if (std.mem.eql(u8, arg, "--incremental")) {
+                incremental = true;
             }
         }
         try korent.dev.run(io, allocator, .{
@@ -94,7 +94,7 @@ fn printUsage() void {
         \\                                        Generate a Laravel-style Blueprint migration file
         \\  korent deploy <fly|railway|vps> [--app <name>] [--region <iad>] [--domain <host>] [--bin <name>]
         \\                                        Generate production Dockerfile & deployment config
-        \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>] [--no-incremental]  Watch src/ & auto-reload
+        \\  korent dev [--ts <api.ts>] [--valibot <schemas.ts>] [--incremental]  Watch src/ & auto-reload
         \\  korent test [zig-build-args...]       Run the project test suite (`zig build test`)
         \\  korent version                        Show CLI version
         \\  korent help                           Show this help message

@@ -152,14 +152,14 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
     } else if (std.mem.eql(u8, cmd, "dev")) {
         var ts_out: ?[]const u8 = null;
         var valibot_out: ?[]const u8 = null;
-        var incremental: bool = true;
+        var incremental: bool = false;
         while (args.next()) |arg| {
             if (std.mem.eql(u8, arg, "--ts")) {
                 ts_out = args.next();
             } else if (std.mem.eql(u8, arg, "--valibot")) {
                 valibot_out = args.next();
-            } else if (std.mem.eql(u8, arg, "--no-incremental")) {
-                incremental = false;
+            } else if (std.mem.eql(u8, arg, "--incremental")) {
+                incremental = true;
             }
         }
         try dev.run(io, allocator, .{

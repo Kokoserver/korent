@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.9 - 2026-12-21
+
+### Fixed
+- **`korent dev` startup caching**: Made `-fincremental` opt-in (`korent dev --incremental`) instead of default because single-shot `zig build run -fincremental` bypasses Zig's build cache and recompiles on every cold start. Plain `korent dev` now hits Zig's cache immediately (~1s) when no files have changed.
+
 ## v0.16.8 - 2026-12-21
 
 ### Added

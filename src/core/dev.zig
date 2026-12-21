@@ -9,8 +9,8 @@ pub const DevOptions = struct {
     ts_out: ?[]const u8 = null,
     valibot_out: ?[]const u8 = null,
     poll_ms: i64 = 500,
-    /// Pass `-fincremental` to `zig build` for faster edit-rebuild cycles (default `true`).
-    incremental: bool = true,
+    /// Pass `-fincremental` to `zig build` (opt-in via `--incremental`; default `false` so Zig's build cache hits on startup).
+    incremental: bool = false,
 };
 
 /// Computes an order-independent, deterministic fingerprint over all `.zig` files
