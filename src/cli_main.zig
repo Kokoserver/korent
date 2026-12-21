@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         const name = app_name orelse {
-            std.debug.print("Usage: korent new <app-name> [--simple]\n", .{});
+            std.debug.print("Usage: korent new <app-name|.> [--simple]\n", .{});
             return;
         };
         try korent.cli.scaffoldAppWithTemplate(io, allocator, name, template);
@@ -77,8 +77,8 @@ fn printUsage() void {
         \\korent {s} - Batteries-included Zig 0.17 web framework CLI
         \\
         \\Usage:
-        \\  korent new <app-name>                 Scaffold a full modular Korent project
-        \\  korent new <app-name> --simple        Scaffold a minimal single-file starter
+        \\  korent new <app-name|.>               Scaffold a full modular Korent project (use `.` for current directory)
+        \\  korent new <app-name|.> --simple      Scaffold a minimal single-file starter
         \\  korent install [version-or-ref]       Add/update the korent dependency in build.zig.zon
         \\  korent update [version]               Update the korent CLI to the latest release
         \\  korent make:app <name> [--dir <src/apps>] [--version <v1>]

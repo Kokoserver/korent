@@ -2003,6 +2003,53 @@ test "cli.scaffoldApp generates Ravyn-style modular project layout (apps/, confi
     try std.testing.expect(std.mem.indexOf(u8, v1_urls, ".emit(\"account.registered\")") != null);
 }
 
+test "cli.scaffoldAppWithTemplateInDir supports '.' for current directory" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    // Unsafe dot variants are still rejected
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(io, alloc, ".."));
+    try std.testing.expectError(error.InvalidAppName, korent.cli.scaffoldApp(io, alloc, ".hidden"));
+
+    // Full template into current directory
+    const full_dir_path = ".zig-cache/korent-dot-full-app";
+    std.Io.Dir.cwd().deleteTree(io, full_dir_path) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, full_dir_path) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, full_dir_path);
+
+    var full_dir = try std.Io.Dir.cwd().openDir(io, full_dir_path, .{});
+    defer full_dir.close(io);
+
+    try korent.cli.scaffoldAppWithTemplateInDir(io, alloc, full_dir, ".", .full);
+
+    const full_build = try full_dir.readFileAlloc(io, "build.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(full_build);
+    try std.testing.expect(std.mem.indexOf(u8, full_build, ".name = \"korent-dot-full-app\"") != null);
+
+    const full_main = try full_dir.readFileAlloc(io, "src/main.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(full_main);
+    try std.testing.expect(full_main.len > 0);
+
+    // Simple template into current directory (with "./" and a directory name needing sanitization)
+    const simple_dir_path = ".zig-cache/my.cool app";
+    std.Io.Dir.cwd().deleteTree(io, simple_dir_path) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, simple_dir_path) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, simple_dir_path);
+
+    var simple_dir = try std.Io.Dir.cwd().openDir(io, simple_dir_path, .{});
+    defer simple_dir.close(io);
+
+    try korent.cli.scaffoldAppWithTemplateInDir(io, alloc, simple_dir, "./", .simple);
+
+    const simple_build = try simple_dir.readFileAlloc(io, "build.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(simple_build);
+    try std.testing.expect(std.mem.indexOf(u8, simple_build, ".name = \"my-cool-app\"") != null);
+
+    const simple_main = try simple_dir.readFileAlloc(io, "src/main.zig", alloc, .limited(16 * 1024));
+    defer alloc.free(simple_main);
+    try std.testing.expect(std.mem.indexOf(u8, simple_main, "Hello from Korent!") != null);
+}
+
 test "cli.scaffoldAppModule generates a modular domain app inside src/apps/<name>/" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;

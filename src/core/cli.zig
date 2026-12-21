@@ -171,7 +171,7 @@ pub fn dispatch(init: std.process.Init, cfg: config.Config) !void {
             }
         }
         const name = app_name orelse {
-            std.debug.print("Usage: korent new <app-name> [--simple]\n", .{});
+            std.debug.print("Usage: korent new <app-name|.> [--simple]\n", .{});
             return;
         };
         try scaffoldAppWithTemplate(io, allocator, name, template);
@@ -401,97 +401,202 @@ pub fn scaffoldApp(io: std.Io, allocator: std.mem.Allocator, app_name: []const u
 }
 
 /// Scaffolds a new Korent project using either the `.full` modular layout or `.simple` single-file layout.
+/// Pass `"."` to scaffold directly into the current working directory (inferring the project name from its folder name).
 pub fn scaffoldAppWithTemplate(
     io: std.Io,
     allocator: std.mem.Allocator,
     app_name: []const u8,
     template: ScaffoldTemplate,
 ) !void {
-    // Step 1: Validate app_name is a safe directory/identifier name.
-    if (app_name.len == 0 or app_name.len > 64) return error.InvalidAppName;
-    for (app_name) |c| {
-        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidAppName;
-    }
+    return scaffoldAppWithTemplateInDir(io, allocator, std.Io.Dir.cwd(), app_name, template);
+}
+
+/// Scaffolds a new Korent project relative to `base_dir`.
+/// When `app_name` is `"."` (or `"./"` / `".\\"`), files are written directly into `base_dir`
+/// and the executable name in `build.zig` is derived from `base_dir`'s directory name.
+pub fn scaffoldAppWithTemplateInDir(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    base_dir: std.Io.Dir,
+    app_name: []const u8,
+    template: ScaffoldTemplate,
+) !void {
+    const in_current_dir = isCurrentDirTarget(app_name);
+
+    // Step 1: Validate app_name is a safe directory/identifier name (or derive it from cwd for `.`).
+    const owned_name: ?[]u8 = if (in_current_dir)
+        try deriveAppNameFromDir(io, allocator, base_dir)
+    else blk: {
+        if (app_name.len == 0 or app_name.len > 64) return error.InvalidAppName;
+        for (app_name) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidAppName;
+        }
+        break :blk null;
+    };
+    defer if (owned_name) |n| allocator.free(n);
+
+    const project_name = owned_name orelse app_name;
+    const target_dir: []const u8 = if (in_current_dir) "." else app_name;
 
     // Step 2: Generate a 256-bit cryptographically random JWT secret and write shared root files.
     var secret_bytes: [32]u8 = undefined;
     io.random(&secret_bytes);
     const jwt_secret = std.fmt.bytesToHex(secret_bytes, .lower);
 
-    const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ app_name, app_name });
+    const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ project_name, project_name });
     defer allocator.free(build_zig);
 
-    try writeFileRel(io, allocator, &.{app_name}, "build.zig", build_zig);
-    try writeFileRel(io, allocator, &.{app_name}, ".gitignore", templates.gitignore);
+    try writeFileInDir(io, allocator, base_dir, &.{target_dir}, "build.zig", build_zig);
+    try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".gitignore", templates.gitignore);
 
     // Step 3: Write either the minimal single-file starter or the full scalable layout.
     switch (template) {
         .simple => {
             const env_content = try std.fmt.allocPrint(allocator, templates.simple_env_fmt, .{jwt_secret});
             defer allocator.free(env_content);
-            try writeFileRel(io, allocator, &.{app_name}, ".env", env_content);
-            try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.simple_env_example);
-            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.simple_main_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".env", env_content);
+            try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".env.example", templates.simple_env_example);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src" }, "main.zig", templates.simple_main_zig);
             if (!builtin.is_test) {
-                std.debug.print(
-                    \\Scaffolded simple Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
-                    \\
-                    \\Next steps:
-                    \\  1. cd {s}
-                    \\  2. korent install          # fetches korent v{s} into build.zig.zon
-                    \\  3. korent dev              # or: zig build run
-                    \\
-                    \\Open in your browser:
-                    \\  API:  http://127.0.0.1:8080/
-                    \\  Docs: http://127.0.0.1:8080/docs
-                    \\
-                , .{ app_name, app_name, build_options.version });
+                if (in_current_dir) {
+                    std.debug.print(
+                        \\Scaffolded simple Korent app ({s}) in current directory (with random 256-bit JWT_SECRET in .env)
+                        \\
+                        \\Next steps:
+                        \\  1. korent install          # fetches korent v{s} into build.zig.zon
+                        \\  2. korent dev              # or: zig build run
+                        \\
+                        \\Open in your browser:
+                        \\  API:  http://127.0.0.1:8080/
+                        \\  Docs: http://127.0.0.1:8080/docs
+                        \\
+                    , .{ project_name, build_options.version });
+                } else {
+                    std.debug.print(
+                        \\Scaffolded simple Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
+                        \\
+                        \\Next steps:
+                        \\  1. cd {s}
+                        \\  2. korent install          # fetches korent v{s} into build.zig.zon
+                        \\  3. korent dev              # or: zig build run
+                        \\
+                        \\Open in your browser:
+                        \\  API:  http://127.0.0.1:8080/
+                        \\  Docs: http://127.0.0.1:8080/docs
+                        \\
+                    , .{ project_name, project_name, build_options.version });
+                }
             }
         },
         .full => {
             const env_content = try std.fmt.allocPrint(allocator, templates.full_env_fmt, .{jwt_secret});
             defer allocator.free(env_content);
-            try writeFileRel(io, allocator, &.{app_name}, ".env", env_content);
-            try writeFileRel(io, allocator, &.{app_name}, ".env.example", templates.full_env_example);
-            try writeFileRel(io, allocator, &.{app_name}, "docker-compose.yml", templates.full_docker_compose);
-            try writeFileRel(io, allocator, &.{ app_name, "src" }, "main.zig", templates.full_main_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src" }, "urls.zig", templates.full_urls_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "configs" }, "settings.zig", templates.full_settings_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "migrations" }, "mod.zig", templates.full_migrations_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "middleware" }, "mod.zig", templates.full_middleware_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "health" }, "routes.zig", templates.full_health_routes_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "mod.zig", templates.full_accounts_mod_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "models.zig", templates.full_accounts_models_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "schemas.zig", templates.full_accounts_schemas_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "service.zig", templates.full_accounts_service_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts" }, "listeners.zig", templates.full_accounts_listeners_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts", "v1" }, "handlers.zig", templates.full_accounts_v1_handlers_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "src", "apps", "accounts", "v1" }, "urls.zig", templates.full_accounts_v1_urls_zig);
-            try writeFileRel(io, allocator, &.{ app_name, "tests" }, "api_test.zig", templates.full_test_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".env", env_content);
+            try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".env.example", templates.full_env_example);
+            try writeFileInDir(io, allocator, base_dir, &.{target_dir}, "docker-compose.yml", templates.full_docker_compose);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src" }, "main.zig", templates.full_main_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src" }, "urls.zig", templates.full_urls_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "configs" }, "settings.zig", templates.full_settings_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "migrations" }, "mod.zig", templates.full_migrations_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "middleware" }, "mod.zig", templates.full_middleware_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "health" }, "routes.zig", templates.full_health_routes_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts" }, "mod.zig", templates.full_accounts_mod_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts" }, "models.zig", templates.full_accounts_models_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts" }, "schemas.zig", templates.full_accounts_schemas_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts" }, "service.zig", templates.full_accounts_service_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts" }, "listeners.zig", templates.full_accounts_listeners_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts", "v1" }, "handlers.zig", templates.full_accounts_v1_handlers_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "src", "apps", "accounts", "v1" }, "urls.zig", templates.full_accounts_v1_urls_zig);
+            try writeFileInDir(io, allocator, base_dir, &.{ target_dir, "tests" }, "api_test.zig", templates.full_test_zig);
             if (!builtin.is_test) {
-                std.debug.print(
-                    \\Scaffolded modular Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
-                    \\
-                    \\Next steps:
-                    \\  1. cd {s}
-                    \\  2. korent install          # fetches korent v{s} into build.zig.zon
-                    \\  3. docker compose up -d    # optional: start local Postgres & Redis
-                    \\  4. zig build run -- migrate
-                    \\  5. korent dev              # or: zig build run
-                    \\
-                    \\Useful commands:
-                    \\  korent test                # run unit & integration tests
-                    \\  korent make:app billing    # generate a new domain app in src/apps/
-                    \\  korent deploy fly          # generate Dockerfile + deploy config
-                    \\
-                    \\Open in your browser:
-                    \\  API:    http://127.0.0.1:8080/health
-                    \\  Docs:   http://127.0.0.1:8080/docs
-                    \\
-                , .{ app_name, app_name, build_options.version });
+                if (in_current_dir) {
+                    std.debug.print(
+                        \\Scaffolded modular Korent app ({s}) in current directory (with random 256-bit JWT_SECRET in .env)
+                        \\
+                        \\Next steps:
+                        \\  1. korent install          # fetches korent v{s} into build.zig.zon
+                        \\  2. docker compose up -d    # optional: start local Postgres & Redis
+                        \\  3. zig build run -- migrate
+                        \\  4. korent dev              # or: zig build run
+                        \\
+                        \\Useful commands:
+                        \\  korent test                # run unit & integration tests
+                        \\  korent make:app billing    # generate a new domain app in src/apps/
+                        \\  korent deploy fly          # generate Dockerfile + deploy config
+                        \\
+                        \\Open in your browser:
+                        \\  API:    http://127.0.0.1:8080/health
+                        \\  Docs:   http://127.0.0.1:8080/docs
+                        \\
+                    , .{ project_name, build_options.version });
+                } else {
+                    std.debug.print(
+                        \\Scaffolded modular Korent app in ./{s}/ (with random 256-bit JWT_SECRET in .env)
+                        \\
+                        \\Next steps:
+                        \\  1. cd {s}
+                        \\  2. korent install          # fetches korent v{s} into build.zig.zon
+                        \\  3. docker compose up -d    # optional: start local Postgres & Redis
+                        \\  4. zig build run -- migrate
+                        \\  5. korent dev              # or: zig build run
+                        \\
+                        \\Useful commands:
+                        \\  korent test                # run unit & integration tests
+                        \\  korent make:app billing    # generate a new domain app in src/apps/
+                        \\  korent deploy fly          # generate Dockerfile + deploy config
+                        \\
+                        \\Open in your browser:
+                        \\  API:    http://127.0.0.1:8080/health
+                        \\  Docs:   http://127.0.0.1:8080/docs
+                        \\
+                    , .{ project_name, project_name, build_options.version });
+                }
             }
         },
     }
+}
+
+fn isCurrentDirTarget(app_name: []const u8) bool {
+    return std.mem.eql(u8, app_name, ".") or
+        std.mem.eql(u8, app_name, "./") or
+        std.mem.eql(u8, app_name, ".\\");
+}
+
+fn deriveAppNameFromDir(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir) ![]u8 {
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = dir.realPath(io, &path_buf) catch return allocator.dupe(u8, "app");
+    const base = std.fs.path.basename(path_buf[0..len]);
+    return sanitizeAppName(allocator, base);
+}
+
+fn sanitizeAppName(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var prev_dash = false;
+    for (raw) |c| {
+        if (out.items.len >= 64) break;
+        if (std.ascii.isAlphanumeric(c) or c == '_') {
+            try out.append(allocator, c);
+            prev_dash = false;
+        } else {
+            if (out.items.len > 0 and !prev_dash) {
+                try out.append(allocator, '-');
+                prev_dash = true;
+            }
+        }
+    }
+
+    while (out.items.len > 0 and out.items[out.items.len - 1] == '-') {
+        _ = out.pop();
+    }
+
+    if (out.items.len == 0) {
+        out.deinit(allocator);
+        return allocator.dupe(u8, "app");
+    }
+
+    return out.toOwnedSlice(allocator);
 }
 
 fn writeFileRel(
@@ -501,13 +606,28 @@ fn writeFileRel(
     filename: []const u8,
     content: []const u8,
 ) !void {
+    return writeFileInDir(io, allocator, std.Io.Dir.cwd(), dir_parts, filename, content);
+}
+
+fn writeFileInDir(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    base_dir: std.Io.Dir,
+    dir_parts: []const []const u8,
+    filename: []const u8,
+    content: []const u8,
+) !void {
     const dir_path = try std.fs.path.join(allocator, dir_parts);
     defer allocator.free(dir_path);
-    try std.Io.Dir.cwd().createDirPath(io, dir_path);
 
-    const file_path = try std.fs.path.join(allocator, &.{ dir_path, filename });
-    defer allocator.free(file_path);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file_path, .data = content });
+    if (dir_path.len > 0 and !std.mem.eql(u8, dir_path, ".")) {
+        try base_dir.createDirPath(io, dir_path);
+        const file_path = try std.fs.path.join(allocator, &.{ dir_path, filename });
+        defer allocator.free(file_path);
+        try base_dir.writeFile(io, .{ .sub_path = file_path, .data = content });
+    } else {
+        try base_dir.writeFile(io, .{ .sub_path = filename, .data = content });
+    }
 }
 
 fn printRoutes(prefix: []const u8, routes: []const router_mod.Route) void {
