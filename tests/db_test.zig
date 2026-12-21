@@ -1577,3 +1577,135 @@ test "model fields accept callable Zig functions in .default (Uuid.v4, zero-arg,
     try std.testing.expectEqualStrings("manual_tok", p3.token.value);
     try std.testing.expect(!p3.active.value);
 }
+
+test "models.ChoiceField and general model fields generate DDL, validate, and work with SQLite" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Product = struct {
+        pub const table_name = "products";
+
+        id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+        slug: m.SlugField(.{ .max_len = 80, .unique = true }),
+        status: m.ChoiceField(&.{ "draft", "published", "archived" }, .{ .default = "draft", .index = true }),
+        tier: m.ChoicesField(&.{ "free", "pro" }, .{ .default = "free" }),
+        price: m.DecimalField(.{ .precision = 10, .scale = 2, .default = "0.00" }),
+        rating: m.FloatField(.{ .min = 0.0, .max = 5.0, .default = 0.0 }),
+        website: ?m.UrlField(.{}) = null,
+        support_phone: ?m.PhoneField(.{}) = null,
+        release_date: ?m.DateField(.{}) = null,
+        metadata: m.JsonField(.{ .default = "{}" }),
+        views: m.BigIntField(.{ .default = 0 }),
+        priority: m.SmallIntField(.{ .default = 1 }),
+        stock: m.PositiveIntField(.{ .default = 0 }),
+    };
+
+    // 1. Verify generated CREATE TABLE DDL
+    const ddl = comptime m.createTableSql(Product);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "slug VARCHAR(80) NOT NULL UNIQUE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "status VARCHAR(9) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'archived'))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "tier VARCHAR(4) NOT NULL DEFAULT 'free' CHECK (tier IN ('free', 'pro'))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "price NUMERIC(10, 2) NOT NULL DEFAULT 0.00") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "rating DOUBLE PRECISION NOT NULL DEFAULT 0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "website VARCHAR(2048)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "support_phone VARCHAR(20)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "release_date DATE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "metadata JSONB NOT NULL DEFAULT '{}'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "views BIGINT NOT NULL DEFAULT 0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "priority SMALLINT NOT NULL DEFAULT 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ddl, "stock INTEGER NOT NULL DEFAULT 0") != null);
+
+    // 2. Verify runtime validation on all new fields
+    var valid_errs: std.ArrayList(korent.validation.FieldError) = .empty;
+    defer valid_errs.deinit(allocator);
+    const ok_product = Product{
+        .id = .{ .value = korent.Uuid.v4(io) },
+        .slug = .{ .value = "korent-pro-plan" },
+        .status = .{ .value = "published" },
+        .tier = .{ .value = "pro" },
+        .price = .{ .value = "19.99" },
+        .rating = .{ .value = 4.8 },
+        .website = .{ .value = "https://korent.dev" },
+        .support_phone = .{ .value = "+1-555-010-9999" },
+        .release_date = .{ .value = "2026-12-21" },
+        .metadata = .{ .value = "{\"featured\":true}" },
+        .views = .{ .value = 42 },
+        .priority = .{ .value = 2 },
+        .stock = .{ .value = 10 },
+    };
+    try korent.validation.validateStruct(allocator, ok_product, "", &valid_errs);
+    try std.testing.expectEqual(@as(usize, 0), valid_errs.items.len);
+
+    var bad_errs: std.ArrayList(korent.validation.FieldError) = .empty;
+    defer bad_errs.deinit(allocator);
+    const bad_product = Product{
+        .id = .{ .value = korent.Uuid.v4(io) },
+        .slug = .{ .value = "Invalid Slug!" },
+        .status = .{ .value = "deleted" },
+        .tier = .{ .value = "enterprise" },
+        .price = .{ .value = "19.999" },
+        .rating = .{ .value = 9.5 },
+        .website = .{ .value = "ftp://bad" },
+        .support_phone = .{ .value = "12" },
+        .release_date = .{ .value = "2026-02-30" },
+        .metadata = .{ .value = "{not-json}" },
+        .views = .{ .value = 0 },
+        .priority = .{ .value = 1 },
+        .stock = .{ .value = -5 },
+    };
+    try korent.validation.validateStruct(allocator, bad_product, "", &bad_errs);
+    try std.testing.expectEqual(@as(usize, 10), bad_errs.items.len);
+
+    // 3. Verify live SQLite Schema.sync + CRUD + SQL CHECK constraint enforcement
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+
+    var s = korent.Schema{ .db = db, .allocator = allocator };
+    try s.sync(Product);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const created = try korent.Model(Product).createWithAllocator(db, arena, .{
+        .slug = "starter-pack",
+        .status = "published",
+        .price = "49.25",
+        .rating = @as(f64, 4.5),
+        .website = "https://example.com",
+        .release_date = "2026-12-21",
+        .metadata = "{\"tag\":\"new\"}",
+    });
+    try std.testing.expectEqualStrings("published", created.status.value);
+    try std.testing.expectEqualStrings("free", created.tier.value);
+    try std.testing.expectEqualStrings("49.25", created.price.value);
+    try std.testing.expectEqual(@as(f64, 4.5), created.rating.value);
+    try std.testing.expectEqualStrings("2026-12-21", created.release_date.?.value);
+    try std.testing.expectEqualStrings("{\"tag\":\"new\"}", created.metadata.value);
+
+    // Invalid choice value is rejected by the SQLite CHECK constraint
+    try std.testing.expectError(
+        error.SqliteStepFailed,
+        korent.Model(Product).createWithAllocator(db, arena, .{
+            .slug = "bad-status",
+            .status = "invalid_status",
+        }),
+    );
+
+    // 4. Verify Blueprint imperative helpers
+    var bp = korent.Blueprint.init(arena, "orders");
+    _ = (try bp.uuid("id")).primary();
+    _ = (try bp.choice("status", &.{ "pending", "paid", "failed" })).default("'pending'");
+    _ = try bp.decimal("total", 12, 2);
+    _ = try bp.float("tax_rate");
+    _ = try bp.date("ordered_on");
+    _ = try bp.json("payload");
+    _ = try bp.smallInt("attempts");
+    const bp_sql = try bp.toCreateSql();
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "status VARCHAR(7) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'failed'))") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "total NUMERIC(12, 2) NOT NULL") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "tax_rate DOUBLE PRECISION NOT NULL") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "ordered_on DATE NOT NULL") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "payload JSONB NOT NULL") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bp_sql, "attempts SMALLINT NOT NULL") != null);
+}

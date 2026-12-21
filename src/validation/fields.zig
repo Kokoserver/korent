@@ -434,6 +434,9 @@ pub fn ChoiceField(comptime choices: []const []const u8) type {
     };
 }
 
+/// Alias for `ChoiceField`.
+pub const ChoicesField = ChoiceField;
+
 // ============================================================================
 // Boolean Validator
 // ============================================================================

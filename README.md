@@ -12,7 +12,7 @@
   <a href="https://kokoserver.github.io/korent/"><img src="https://img.shields.io/badge/docs-kokoserver.github.io-f59e0b?style=flat-square" alt="Documentation" /></a>
   <a href="https://ziglang.org/"><img src="https://img.shields.io/badge/Zig-0.17.0-f7a41d?style=flat-square&logo=zig&logoColor=white" alt="Zig 0.17.0" /></a>
   <a href="https://github.com/Kokoserver/korent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kokoserver/korent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.16.3-blue?style=flat-square" alt="Version v0.16.3" /></a>
+  <a href="https://github.com/Kokoserver/korent/releases"><img src="https://img.shields.io/badge/version-v0.16.4-blue?style=flat-square" alt="Version v0.16.4" /></a>
   <a href="https://github.com/Kokoserver/korent/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-52525b?style=flat-square" alt="Supported Platforms" />
 </p>
@@ -88,7 +88,7 @@ Requires a [compatible Zig version](#versions) (currently **Zig 0.17.0**). Add K
 
 ```bash
 # Zig 0.17.x (latest)
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.3"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.4"
 
 # Zig 0.16.0
 zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
@@ -110,7 +110,7 @@ exe.root_module.addImport("korent", korent_dep.module("korent"));
 | Zig | Korent | Branch | Status |
 | --- | --- | --- | --- |
 | `0.17.x` | | `main` | Development |
-| `0.17.x` | [`v0.16.3`](https://github.com/Kokoserver/korent/releases/tag/v0.16.3) | | **Latest** |
+| `0.17.x` | [`v0.16.4`](https://github.com/Kokoserver/korent/releases/tag/v0.16.4) | | **Latest** |
 | `0.16.0` | [`v0.10.0`](https://github.com/Kokoserver/korent/releases/tag/v0.10.0) | [`zig-0.16.0`](https://github.com/Kokoserver/korent/tree/zig-0.16.0) | Legacy |
 
 ---

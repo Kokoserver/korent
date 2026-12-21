@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.16.4 - 2026-12-21
+
+### Added
+- **Model `ChoiceField` (alias `ChoicesField`)**: Enumerated string choice model field (`VARCHAR(N)` + SQL `CHECK (col IN (...))`), comptime `.default` validation, runtime validation, and automatic OpenAPI `enum` / TypeScript union / Valibot `picklist` support.
+- **General ORM model fields**: Added `FloatField`, `DecimalField` (`NUMERIC(p, s)`), `SlugField`, `UrlField`, `PhoneField`, `DateField`, `JsonField` (`JSONB`), `BigIntField`, `SmallIntField`, and `PositiveIntField` to `korent.models`.
+- **Blueprint migration helpers**: Added `bp.choice`, `bp.decimal`, `bp.float`, `bp.date`, `bp.json`, `bp.smallInt`, and `col.check`.
+
+### Fixed
+- **SQLite `NUMERIC` decoding**: Allowed `decodeValue([]const u8, ...)` to format SQLite `int`/`float` values cleanly for `DecimalField`.
+
 ## v0.16.3 - 2026-12-21
 
 ### Fixed

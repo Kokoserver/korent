@@ -135,6 +135,8 @@ fn decodeValue(comptime T: type, val: Value, allocator: std.mem.Allocator) !T {
         return switch (val) {
             .text => |s| try allocator.dupe(u8, s),
             .blob => |b| try allocator.dupe(u8, b),
+            .int => |n| try std.fmt.allocPrint(allocator, "{d}", .{n}),
+            .float => |f| try std.fmt.allocPrint(allocator, "{d}", .{f}),
             else => error.TypeMismatch,
         };
     }
