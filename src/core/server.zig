@@ -245,8 +245,10 @@ pub fn serveReady(h: *Handler, _: *httpz.Request, res: *httpz.Response) !void {
 }
 
 var active_server: std.atomic.Value(?*httpz.Server(*Handler)) = .init(null);
+var stop_in_progress: std.atomic.Value(bool) = .init(false);
 
 fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
+    stop_in_progress.store(false, .release);
     active_server.store(srv, .release);
     if (builtin.os.tag == .windows) {
         const S = struct {
@@ -256,11 +258,13 @@ fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
             ) callconv(.winapi) std.os.windows.BOOL;
 
             fn handle(_: std.os.windows.DWORD) callconv(.winapi) std.os.windows.BOOL {
-                if (active_server.load(.acquire)) |s| {
+                if (active_server.swap(null, .acq_rel)) |s| {
+                    stop_in_progress.store(true, .release);
+                    defer stop_in_progress.store(false, .release);
                     s.stop();
                     return .TRUE;
                 }
-                return .FALSE;
+                return .TRUE;
             }
         };
         _ = S.SetConsoleCtrlHandler(S.handle, .TRUE);
@@ -268,7 +272,9 @@ fn installSignalHandlers(srv: *httpz.Server(*Handler)) void {
         const S = struct {
             // Keep signal handler async-signal-safe: avoid stdio/allocations here.
             fn handle(_: std.posix.SIG) callconv(.c) void {
-                if (active_server.load(.acquire)) |s| {
+                if (active_server.swap(null, .acq_rel)) |s| {
+                    stop_in_progress.store(true, .release);
+                    defer stop_in_progress.store(false, .release);
                     s.stop();
                 }
             }
@@ -375,7 +381,14 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
         &handler,
     );
     defer {
-        server.stop();
+        // Ensure `server.stop()` is called at most once (http.zig's `stop()` is not idempotent)
+        // and wait for any in-flight signal-handler `stop()` to finish before `server.deinit()`.
+        if (active_server.swap(null, .acq_rel)) |s| {
+            s.stop();
+        }
+        while (stop_in_progress.load(.acquire)) {
+            std.atomic.spinLoopHint();
+        }
         server.deinit();
     }
 
@@ -396,7 +409,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, cfg: config.Config) !void {
 
     // Step 5: Install SIGINT/SIGTERM (or Windows Ctrl+C) handlers and start serving requests.
     installSignalHandlers(&server);
-    defer active_server.store(null, .release);
 
     defer if (cfg.on_shutdown) |legacy_shutdown| {
         legacy_shutdown(io, allocator) catch |err| {
