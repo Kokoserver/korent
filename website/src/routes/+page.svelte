@@ -84,8 +84,8 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 			</p>
 
 			<div class="cta-row">
-				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class="btn-primary">Read the Docs</a>
-				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class="btn-secondary">Explore ORM</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'quickstart' })} class="btn-primary">Read the Docs</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'orm' })} class="btn-secondary">Explore ORM</a>
 			</div>
 
 			<div class="install-bar">
@@ -107,7 +107,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 
 		<div class="feature-grid">
 			{#each features as f}
-				<a href={resolve('/docs/[slug]', { slug: f.slug })} class="feature-card">
+				<a href={resolve('/docs/[...slug]', { slug: f.slug })} class="feature-card">
 					<h3>{f.title}</h3>
 					<p>{f.desc}</p>
 					<span class="card-link">Read guide <Icon name="arrow-right" size={14} /></span>

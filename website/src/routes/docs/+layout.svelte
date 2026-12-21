@@ -94,15 +94,30 @@
 
 					{#if isOpen}
 						<div class="group-items">
-							{#each items as item}
+							{#each items.filter((i) => !i.parentSlug) as item}
+								{@const subItems = items.filter((sub) => sub.parentSlug === item.slug)}
 								<a
-									href={resolve('/docs/[slug]', { slug: item.slug })}
+									href={resolve('/docs/[...slug]', { slug: item.slug })}
 									class="sidebar-link"
 									class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
 									onclick={() => (mobileOpen = false)}
 								>
 									{item.title}
 								</a>
+								{#if subItems.length > 0}
+									<div class="sub-items">
+										{#each subItems as sub}
+											<a
+												href={resolve('/docs/[...slug]', { slug: sub.slug })}
+												class="sidebar-link sub-link"
+												class:active={page.url.pathname.endsWith(`/docs/${sub.slug}`)}
+												onclick={() => (mobileOpen = false)}
+											>
+												{sub.title}
+											</a>
+										{/each}
+									</div>
+								{/if}
 							{/each}
 						</div>
 					{/if}
@@ -231,6 +246,17 @@
 		color: var(--accent-text);
 		background: var(--accent-soft);
 		font-weight: 600;
+	}
+
+	.sub-items {
+		margin: 0.1rem 0 0.35rem 0.75rem;
+		padding-left: 0.55rem;
+		border-left: 1px dashed var(--border);
+	}
+
+	.sidebar-link.sub-link {
+		font-size: 0.8rem;
+		padding: 0.28rem 0.55rem;
 	}
 
 	.docs-content {

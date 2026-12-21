@@ -11,7 +11,7 @@
 	let copiedMd = $state(false);
 	let mobileTocOpen = $state(false);
 
-	const markdownHref = $derived(`${resolve('/docs/[slug]', { slug: data.doc.slug })}.md`);
+	const markdownHref = $derived(`${resolve('/docs/[...slug]', { slug: data.doc.slug })}.md`);
 	const jsonLd = $derived(
 		JSON.stringify({
 			'@context': 'https://schema.org',
@@ -229,7 +229,7 @@
 
 		<footer class="pager">
 			{#if data.prev}
-				<a href={resolve('/docs/[slug]', { slug: data.prev.slug })} class="pager-card">
+				<a href={resolve('/docs/[...slug]', { slug: data.prev.slug })} class="pager-card">
 					<span class="pager-label">
 						<Icon name="arrow-left" size={13} />
 						<span>Previous</span>
@@ -242,7 +242,7 @@
 			{/if}
 
 			{#if data.next}
-				<a href={resolve('/docs/[slug]', { slug: data.next.slug })} class="pager-card right">
+				<a href={resolve('/docs/[...slug]', { slug: data.next.slug })} class="pager-card right">
 					<span class="pager-label">
 						<span>Next</span>
 						<Icon name="arrow-right" size={13} />

@@ -260,7 +260,7 @@
 
 			<div class="pane-foot editor-foot">
 				<span>{currentPreset.summary}</span>
-				<a class="foot-link" href={resolve('/docs/[slug]', { slug: 'quickstart' })}>
+				<a class="foot-link" href={resolve('/docs/[...slug]', { slug: 'quickstart' })}>
 					<span>Run natively with <code>korent new</code></span>
 					<Icon name="arrow-right" size={13} />
 				</a>
