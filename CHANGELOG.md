@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.6 - 2026-12-21
+
+### Added
+- **Zero-allocation `.unwrap()`**: Added `korent.Unwrapped(T)`, `korent.unwrap(value)`, and `.unwrap()` on `Body(T)`, `XmlBody(T)`, `Form(T)`, and `QueryParams(T)` so handlers can work with plain Zig types (`[]const u8`, `i64`, `?T`, etc.) without `.value` unwrapping.
+- **Fluent `Query(T).page`, `.update`, and `.delete`**: Offset pagination and bulk `UPDATE`/`DELETE` now reuse chained `.where*()` and `.whereJson*()` filters with no raw SQL required.
+
 ## v0.16.5 - 2026-12-21
 
 ### Added

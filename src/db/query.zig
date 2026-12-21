@@ -382,7 +382,11 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         }
 
         fn appendFilterClauses(self: *const Self, out: *std.ArrayList(u8), dialect: db_iface.Dialect) !void {
-            var param_idx: usize = 0;
+            return self.appendFilterClausesWithOffset(out, dialect, 0);
+        }
+
+        fn appendFilterClausesWithOffset(self: *const Self, out: *std.ArrayList(u8), dialect: db_iface.Dialect, param_offset: usize) !void {
+            var param_idx: usize = param_offset;
             for (0..self.filter_count) |i| {
                 if (i > 0) try out.appendSlice(self.allocator, " AND ");
                 if (self.filter_json_paths[i]) |jpath| {
@@ -648,6 +652,103 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
         fn isFieldWrapper(comptime T: type) bool {
             return @typeInfo(T) == .@"struct" and (@hasDecl(T, "is_db_field") or @hasDecl(T, "is_validated_field"));
+        }
+
+        /// Fetches a 1-indexed page of results using the chained `.where*()` / `.whereJson*()` filters
+        /// and `.orderBy()` — no raw SQL required.
+        pub fn page(self: Self, page_num: usize, per_page: usize) !Page(OutT) {
+            if (self.filter_overflow) return error.TooManyQueryFilters;
+            const safe_page = if (page_num == 0) 1 else page_num;
+            const safe_per_page = if (per_page == 0) 20 else per_page;
+
+            const total = try self.countFiltered();
+            const total_u: usize = if (total > 0) @intCast(total) else 0;
+            const total_pages = std.math.divCeil(usize, total_u, safe_per_page) catch unreachable;
+            if (total_u == 0) {
+                return .{
+                    .items = try self.allocator.alloc(OutT, 0),
+                    .total = total,
+                    .page = safe_page,
+                    .per_page = safe_per_page,
+                    .total_pages = 0,
+                };
+            }
+
+            const off = try std.math.mul(usize, safe_page - 1, safe_per_page);
+            const items = try self.limit(safe_per_page).offset(off).all();
+            return .{
+                .items = items,
+                .total = total,
+                .page = safe_page,
+                .per_page = safe_per_page,
+                .total_pages = total_pages,
+            };
+        }
+
+        /// Bulk `UPDATE <table> SET ... [WHERE ...]` using chained `.where*()` / `.whereJson*()` filters.
+        /// No raw SQL required; `patch` fields are comptime-checked against `BaseT`.
+        pub fn update(self: Self, patch: anytype) !usize {
+            if (self.filter_overflow) return error.TooManyQueryFilters;
+            const db = self.db orelse return error.DatabaseNotConfigured;
+            const PatchT = @TypeOf(patch);
+            const p_names = @typeInfo(PatchT).@"struct".field_names;
+            if (p_names.len == 0) @compileError("update() patch struct cannot be empty");
+
+            inline for (p_names) |pf_name| {
+                if (!@hasField(BaseT, pf_name)) {
+                    @compileError("Field '" ++ pf_name ++ "' does not exist on model " ++ @typeName(BaseT));
+                }
+            }
+
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(self.allocator);
+            try out.appendSlice(self.allocator, "UPDATE " ++ BaseT.table_name ++ " SET ");
+            inline for (p_names, 0..) |pf_name, i| {
+                if (i > 0) try out.appendSlice(self.allocator, ", ");
+                try out.appendSlice(self.allocator, pf_name);
+                if (db.dialect == .postgres) {
+                    var ph_buf: [20]u8 = undefined;
+                    const ph = encoding.formatUintBuf(&ph_buf, @intCast(i + 1));
+                    try out.appendSlice(self.allocator, " = $");
+                    try out.appendSlice(self.allocator, ph);
+                } else {
+                    try out.appendSlice(self.allocator, " = ?");
+                }
+            }
+            if (self.filter_count > 0) {
+                try out.appendSlice(self.allocator, " WHERE ");
+                try self.appendFilterClausesWithOffset(&out, db.dialect, p_names.len);
+            }
+
+            var filter_params_buf: [max_query_filters]db_iface.Value = undefined;
+            const filter_params = self.collectFilterParams(&filter_params_buf);
+            var all_params: [p_names.len + max_query_filters]db_iface.Value = undefined;
+            inline for (p_names, 0..) |pf_name, i| {
+                all_params[i] = db_iface.Value.from(@field(patch, pf_name));
+            }
+            for (filter_params, 0..) |fp, i| {
+                all_params[p_names.len + i] = fp;
+            }
+            return try db.exec(out.items, all_params[0 .. p_names.len + filter_params.len]);
+        }
+
+        /// Bulk `DELETE FROM <table> [WHERE ...]` using chained `.where*()` / `.whereJson*()` filters.
+        /// No raw SQL required; returns the number of deleted rows.
+        pub fn delete(self: Self) !usize {
+            if (self.filter_overflow) return error.TooManyQueryFilters;
+            const db = self.db orelse return error.DatabaseNotConfigured;
+
+            var out: std.ArrayList(u8) = .empty;
+            defer out.deinit(self.allocator);
+            try out.appendSlice(self.allocator, "DELETE FROM " ++ BaseT.table_name);
+            if (self.filter_count > 0) {
+                try out.appendSlice(self.allocator, " WHERE ");
+                try self.appendFilterClauses(&out, db.dialect);
+            }
+
+            var filter_params_buf: [max_query_filters]db_iface.Value = undefined;
+            const filter_params = self.collectFilterParams(&filter_params_buf);
+            return try db.exec(out.items, filter_params);
         }
 
         /// Fetches a 1-indexed page of results along with `total` and `total_pages`.

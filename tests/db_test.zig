@@ -1791,3 +1791,71 @@ test "Query.whereJson* filters nested JSON objects and arrays across Postgres, S
     try std.testing.expect(like_match != null);
     try std.testing.expectEqualStrings("London Summit", like_match.?.title.value);
 }
+
+test "Query.page, Query.update, and Query.delete use chained where* filters without raw SQL" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Task = struct {
+        pub const table_name = "fluent_tasks";
+
+        id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+        title: m.CharField(.{ .max_len = 80 }),
+        status: m.ChoiceField(&.{ "todo", "done" }, .{ .default = "todo" }),
+        priority: m.IntField(.{ .default = 1 }),
+    };
+
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+
+    var s = korent.Schema{ .db = db, .allocator = allocator };
+    try s.sync(Task);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    _ = try korent.Model(Task).createWithAllocator(db, arena, .{ .title = "T1", .status = "todo", .priority = @as(i32, 1) });
+    _ = try korent.Model(Task).createWithAllocator(db, arena, .{ .title = "T2", .status = "todo", .priority = @as(i32, 2) });
+    _ = try korent.Model(Task).createWithAllocator(db, arena, .{ .title = "T3", .status = "todo", .priority = @as(i32, 3) });
+    _ = try korent.Model(Task).createWithAllocator(db, arena, .{ .title = "T4", .status = "done", .priority = @as(i32, 4) });
+
+    // 1. Fluent pagination with chained .whereEq + .orderBy
+    const p1 = try korent.Query(Task).init(db, arena)
+        .whereEq(.status, "todo")
+        .orderBy(.priority, .asc)
+        .page(1, 2);
+    try std.testing.expectEqual(@as(i64, 3), p1.total);
+    try std.testing.expectEqual(@as(usize, 2), p1.total_pages);
+    try std.testing.expectEqual(@as(usize, 2), p1.items.len);
+    try std.testing.expectEqualStrings("T1", p1.items[0].title.value);
+    try std.testing.expectEqualStrings("T2", p1.items[1].title.value);
+
+    const p2 = try korent.Query(Task).init(db, arena)
+        .whereEq(.status, "todo")
+        .orderBy(.priority, .asc)
+        .page(2, 2);
+    try std.testing.expectEqual(@as(usize, 1), p2.items.len);
+    try std.testing.expectEqualStrings("T3", p2.items[0].title.value);
+
+    // 2. Fluent bulk update with chained .whereEq + .whereGte
+    const updated_count = try korent.Query(Task).init(db, arena)
+        .whereEq(.status, "todo")
+        .whereGte(.priority, @as(i32, 2))
+        .update(.{ .status = "done" });
+    try std.testing.expectEqual(@as(usize, 2), updated_count);
+
+    const remaining_todo = try korent.Query(Task).init(db, arena)
+        .whereEq(.status, "todo")
+        .countFiltered();
+    try std.testing.expectEqual(@as(i64, 1), remaining_todo);
+
+    // 3. Fluent bulk delete with chained .whereEq
+    const deleted_count = try korent.Query(Task).init(db, arena)
+        .whereEq(.status, "done")
+        .delete();
+    try std.testing.expectEqual(@as(usize, 3), deleted_count);
+
+    const remaining_total = try korent.Query(Task).init(db, arena).countFiltered();
+    try std.testing.expectEqual(@as(i64, 1), remaining_total);
+}

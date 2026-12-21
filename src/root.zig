@@ -142,6 +142,8 @@ pub const SecurityHeadersOpts = middleware.SecurityHeadersOpts;
 pub const Dict = @import("types/dict.zig").Dict;
 pub const Uuid = @import("types/uuid.zig").Uuid;
 pub const validation = @import("validation/fields.zig");
+pub const Unwrapped = validation.Unwrapped;
+pub const unwrap = validation.unwrap;
 
 /// Authentication (HS256 JWT and Argon2id password hashing) and OpenAPI docs.
 pub const jwt = @import("auth/jwt.zig");

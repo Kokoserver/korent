@@ -147,6 +147,12 @@ pub fn Body(comptime T: type) type {
         pub const is_body_extractor = true;
         pub const Inner = T;
         data: T,
+
+        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types
+        /// (`[]const u8`, `i64`, `bool`, `?T`, etc.) with zero heap allocation.
+        pub fn unwrap(self: @This()) validation.Unwrapped(T) {
+            return validation.unwrap(self.data);
+        }
     };
 }
 
@@ -158,6 +164,11 @@ pub fn XmlBody(comptime T: type) type {
         pub const is_xml_body_extractor = true;
         pub const Inner = T;
         data: T,
+
+        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        pub fn unwrap(self: @This()) validation.Unwrapped(T) {
+            return validation.unwrap(self.data);
+        }
     };
 }
 
@@ -169,6 +180,11 @@ pub fn Form(comptime T: type) type {
         pub const is_form_extractor = true;
         pub const Inner = T;
         data: T,
+
+        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        pub fn unwrap(self: @This()) validation.Unwrapped(T) {
+            return validation.unwrap(self.data);
+        }
     };
 }
 
@@ -200,6 +216,11 @@ pub fn QueryParams(comptime T: type) type {
         pub const is_query_extractor = true;
         pub const Inner = T;
         data: T,
+
+        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        pub fn unwrap(self: @This()) validation.Unwrapped(T) {
+            return validation.unwrap(self.data);
+        }
     };
 }
 
