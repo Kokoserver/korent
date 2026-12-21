@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.2 - 2026-12-21
+
+### Added
+- **`korent new .`**: Scaffold a new modular or `--simple` Korent project directly into the current working directory, automatically inferring and sanitizing the project name from the folder name.
+- **`korent update` (alias `upgrade`)**: Self-update the installed `korent` CLI binary to the latest release (or a specific version tag), with safe in-place executable replacement on Windows.
+- **`korent install`**: Automatically creates `build.zig.zon` if missing and runs `zig fetch --save` to install or update the `korent` dependency.
+- **Uninstall scripts**: Added `uninstall.sh` and `uninstall.ps1` plus clearer next-step instructions after `korent new`.
+
 ## v0.16.1 - 2026-12-18
 
 ### Fixed
