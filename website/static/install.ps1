@@ -13,11 +13,12 @@ if ($Version -eq "latest") {
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $Dest = Join-Path $InstallDir "korent.exe"
-$Tmp = "$Dest.tmp"
-$Old = "$Dest.old"
+$Tmp = "$Dest.tmp.$PID"
+$Old = "$Dest.old.$PID.$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
 
-if (Test-Path $Old) {
-    Remove-Item -Force -Path $Old -ErrorAction SilentlyContinue
+# Clean up any previously renamed binaries that are no longer running.
+Get-ChildItem -Path $InstallDir -Filter "korent.exe.old*" -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item -Force -Path $_.FullName -ErrorAction SilentlyContinue
 }
 
 Write-Host "Downloading korent ($Version) from $Url..."
