@@ -102,6 +102,11 @@ pub const Post = struct {
 				},
 				callouts: [
 					{
+						kind: 'tip',
+						title: 'Full Model Fields Reference',
+						body: 'See [Model Fields Reference](/docs/orm/fields) for complete documentation, options, SQL types, and validation rules for `ChoiceField`, `DecimalField`, `FloatField`, `SlugField`, `UrlField`, `PhoneField`, `DateField`, `JsonField`, `BigIntField`, `SmallIntField`, `PositiveIntField`, and `Blueprint` helpers.'
+					},
+					{
 						kind: 'info',
 						title: 'Automatic `hidden` column stripping',
 						body: 'Columns listed in `pub const hidden = &.{"password_hash"}` are excluded from the SQL `SELECT` and output struct by default in `Model(T)` and `Query(T)`, preventing accidental credential leaks.'
@@ -456,6 +461,249 @@ const updated = try db.exec(
 						['`db.acquire`', '() !Acquired', 'Pins a dedicated pooled connection (call `defer session.release()`).']
 					]
 				}
+			}
+		]
+	},
+	{
+		slug: 'orm/fields',
+		parentSlug: 'orm',
+		title: 'Model Fields Reference',
+		group: 'Data & Authentication',
+		description:
+			'Complete reference for every declarative `korent.models` field type—including `ChoiceField`, `DecimalField`, `FloatField`, `SlugField`, `UrlField`, `PhoneField`, `DateField`, `JsonField`, integer shorthands, `ForeignKey`, and imperative `Blueprint` columns.',
+		sections: [
+			{
+				id: 'overview',
+				heading: 'How Model Fields Work',
+				paragraphs: [
+					'Every field in `korent.models` (commonly aliased as `const m = korent.models;`) is a comptime-generated Zig struct wrapping `.value`. Defining your schema with `korent.models` gives you four things from a single declaration:',
+					'1. **Comptime DDL**: `Schema.sync(Model)` and `korent.autoMigration(...)` emit `CREATE TABLE` SQL with column types, `NOT NULL`, `PRIMARY KEY`, `UNIQUE`, `DEFAULT`, `CHECK`, `FOREIGN KEY`, and B-tree indexes.\n2. **Runtime validation**: Validated fields implement `validate()` and work automatically with `korent.validation.validateStruct`.\n3. **JSON & OpenAPI / TS / Valibot**: Every field implements `jsonParse` / `jsonStringify` and exposes OpenAPI types, formats, bounds, and `enum` choices.\n4. **Portable defaults**: Most fields accept `.default` as either a SQL value/expression OR a Zig generator function (such as `korent.Uuid.v4`), letting you omit defaulted fields in `Model(T).create(...)`.'
+				],
+				table: {
+					headers: ['Common Option', 'Effect in SQL & ORM'],
+					rows: [
+						['`.primary_key = true`', 'Emits `PRIMARY KEY` (supported on `UuidField`, `CharField`, `TextField`, `IntField`, `BigIntField`, `SmallIntField`, `SlugField`, `ChoiceField`)'],
+						['`.unique = true`', 'Emits `UNIQUE` constraint on the column'],
+						['`.index = true`', 'Creates `idx_<table>_<col>` automatically during `Schema.sync`'],
+						['`.default = ...`', 'Emits SQL `DEFAULT ...` or runs a Zig generator function at `create()` time; field becomes optional in `Model(T).create`'],
+						['`?m.<Field>(...) = null`', 'Makes the column nullable (omits `NOT NULL`) and optional in `Model(T).create`'],
+						['`pub const hidden = &.{...}`', 'Strips listed columns from default `SELECT` queries unless `.includeAll()` is called']
+					]
+				}
+			},
+			{
+				id: 'choice-fields',
+				heading: 'Choice & Enumerated Fields (`ChoiceField` / `ChoicesField`)',
+				paragraphs: [
+					'`m.ChoiceField(choices, opts)` (and its alias `m.ChoicesField`) restricts a column to a compile-time list of allowed string values. Korent automatically sizes `VARCHAR(N)` to fit the longest choice, verifies at compile time that any string `.default` is in `choices`, emits a SQL `CHECK (col IN (...))` constraint, and validates values at runtime.',
+					'Because `ChoiceField` exposes `allowed_choices`, OpenAPI emits `enum`, `gen:ts` emits a TypeScript string union (`"draft" | "published" | "archived"`), and `gen:valibot` emits `v.picklist([...])`.'
+				],
+				table: {
+					headers: ['Field', 'SQL Type & Constraint', 'Options'],
+					rows: [
+						[
+							'`m.ChoiceField(choices, opts)` / `m.ChoicesField`',
+							'`VARCHAR(N)` + `CHECK (col IN (...))`',
+							'`.max_len` (auto-sized to longest choice), `.default` (checked at comptime against `choices`, or Zig fn), `.primary_key`, `.unique`, `.index`'
+						]
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Define enumerated status and plan fields with SQL CHECK constraints',
+						code: `const korent = @import("korent");
+const m = korent.models;
+
+pub const Article = struct {
+    pub const table_name = "articles";
+
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+    status: m.ChoiceField(
+        &.{ "draft", "published", "archived" },
+        .{ .default = "draft", .index = true },
+    ),
+    visibility: m.ChoicesField(
+        &.{ "public", "unlisted", "private" },
+        .{ .default = "public" },
+    ),
+};
+// Generated DDL includes:
+//   status VARCHAR(9) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'archived'))
+//   visibility VARCHAR(8) NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'unlisted', 'private'))`
+					}
+				],
+				callouts: [
+					{
+						kind: 'check',
+						title: 'Compile-time safety on defaults',
+						body: 'Passing `.default = "publshed"` (a typo not in `choices`) fails at compile time with `@compileError`, catching mistakes before your code even runs.'
+					}
+				]
+			},
+			{
+				id: 'string-fields',
+				heading: 'String & Formatted Text Fields',
+				paragraphs: [
+					'Use `CharField` for bounded strings, `TextField` for unbounded long-form content, and specialized string fields (`EmailField`, `SlugField`, `UrlField`, `PhoneField`) when you want built-in format validation and OpenAPI metadata.'
+				],
+				table: {
+					headers: ['Field Type', 'SQL Type', 'Validation & Options'],
+					rows: [
+						['`m.CharField(opts)`', '`VARCHAR(max_len)` (default `255`)', '`.min_len`, `.max_len`, `.not_blank`, `.alphanumeric`, `.prefix`, `.suffix`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.TextField(opts)`', '`TEXT`', 'Unbounded text; `.primary_key`, `.index`, `.default`'],
+						['`m.EmailField(opts)`', '`VARCHAR(255)`', 'Validates `local@domain.tld` (max 254 bytes), OpenAPI `format: "email"`; `.unique`, `.index`'],
+						['`m.SlugField(opts)`', '`VARCHAR(max_len)` (default `100`)', 'Lowercase `a-z`, `0-9`, `-` (no leading/trailing hyphen); `.min_len`, `.max_len`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.UrlField(opts)`', '`VARCHAR(max_len)` (default `2048`)', 'Requires `http://` or `https://` + valid host, OpenAPI `format: "uri"`; `.max_len`, `.unique`, `.index`, `.default`'],
+						['`m.PhoneField(opts)`', '`VARCHAR(20)`', '7–15 digits with optional leading `+`, spaces, `-`, `()`; `.unique`, `.index`, `.default`']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Profile model using formatted string fields',
+						code: `pub const Organization = struct {
+    pub const table_name = "organizations";
+
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+    name: m.CharField(.{ .min_len = 2, .max_len = 120, .not_blank = true }),
+    slug: m.SlugField(.{ .max_len = 80, .unique = true }),
+    contact_email: m.EmailField(.{ .unique = true }),
+    website: ?m.UrlField(.{}) = null,
+    support_phone: ?m.PhoneField(.{}) = null,
+    description: ?m.TextField(.{}) = null,
+};`
+					}
+				]
+			},
+			{
+				id: 'numeric-fields',
+				heading: 'Numeric & Monetary Fields',
+				paragraphs: [
+					'Korent provides bounded integers (`IntField`, `BigIntField`, `SmallIntField`, `PositiveIntField`), floating-point numbers (`FloatField`), and fixed-precision `DecimalField` (`NUMERIC(precision, scale)`) for currency and financial amounts without floating-point rounding drift.'
+				],
+				table: {
+					headers: ['Field Type', 'Zig ValueType', 'SQL Type', 'Options'],
+					rows: [
+						['`m.IntField(opts)`', '`i32` (or `.type = u6`/`i16`/`i64`)', '`SMALLINT` / `INTEGER` / `BIGINT`', '`.type`, `.min`, `.max`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.BigIntField(opts)`', '`i64`', '`BIGINT`', '`.min`, `.max`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.SmallIntField(opts)`', '`i16`', '`SMALLINT`', '`.min`, `.max`, `.primary_key`, `.unique`, `.index`, `.default`'],
+						['`m.PositiveIntField(opts)`', '`i32` (or `.type`)', '`INTEGER` (with `min = 0`)', '`.type`, `.max`, `.unique`, `.index`, `.default`'],
+						['`m.FloatField(opts)`', '`f64` (or `.type = f32`)', '`DOUBLE PRECISION` / `REAL`', '`.type`, `.min`, `.max`, `.unique`, `.index`, `.default` (rejects `NaN`/`Inf`)'],
+						['`m.DecimalField(opts)`', '`[]const u8` (exact decimal string)', '`NUMERIC(precision, scale)`', '`.precision` (default `10`), `.scale` (default `2`), `.unique`, `.index`, `.default` (e.g. `"0.00"`)']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'E-commerce Product model with DecimalField, FloatField, and integer shorthands',
+						code: `pub const Product = struct {
+    pub const table_name = "products";
+
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+    price: m.DecimalField(.{ .precision = 10, .scale = 2, .default = "0.00" }),
+    rating: m.FloatField(.{ .min = 0.0, .max = 5.0, .default = 0.0 }),
+    stock: m.PositiveIntField(.{ .default = 0 }),
+    views: m.BigIntField(.{ .default = 0 }),
+    sort_order: m.SmallIntField(.{ .default = 0 }),
+};`
+					}
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'Why `DecimalField` uses `[]const u8`',
+						body: 'Storing exact decimal strings (like `"19.99"`) avoids binary floating-point rounding bugs (`0.1 + 0.2 = 0.30000000000000004`) in JSON APIs and databases. `DecimalField.validate()` verifies sign, digits, `.scale`, and total `.precision` automatically.'
+					}
+				]
+			},
+			{
+				id: 'booleans-dates-json',
+				heading: 'Booleans, Dates, Timestamps & JSON',
+				paragraphs: [
+					'Store flags with `BoolField`, calendar dates with `DateField`, UTC timestamps with `TimestampField`, and arbitrary structured JSON documents with `JsonField`.'
+				],
+				table: {
+					headers: ['Field Type', 'Zig ValueType', 'SQL Type', 'Options & Notes'],
+					rows: [
+						['`m.BoolField(opts)`', '`bool`', '`BOOLEAN`', '`.default` (`bool` or Zig fn), `.index`'],
+						['`m.DateField(opts)`', '`[]const u8` (`YYYY-MM-DD`)', '`DATE`', 'Gregorian calendar & leap-year checks, OpenAPI `format: "date"`; `.unique`, `.index`, `.default` (`"CURRENT_DATE"`, date string, or Zig fn)'],
+						['`m.TimestampField(opts)`', '`i64` (Unix epoch)', '`TIMESTAMPTZ`', '`.auto_now_add = true` emits `DEFAULT NOW()`, `.index`'],
+						['`m.JsonField(opts)`', '`[]const u8` (raw JSON)', '`JSONB`', 'Validates JSON syntax via `std.json.Scanner`; `.default` (e.g. `"{}"`), `.index`']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Event model with BoolField, DateField, TimestampField, and JsonField',
+						code: `pub const Event = struct {
+    pub const table_name = "events";
+
+    id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+    is_public: m.BoolField(.{ .default = true, .index = true }),
+    event_date: m.DateField(.{ .index = true }),
+    metadata: m.JsonField(.{ .default = "{}" }),
+    created_at: m.TimestampField(.{ .auto_now_add = true }),
+};`
+					}
+				]
+			},
+			{
+				id: 'identifiers-and-relations',
+				heading: 'UUIDs & Foreign Keys',
+				paragraphs: [
+					'Use `UuidField` for RFC 4122 UUID primary keys and `ForeignKey(ParentModel, opts)` to declare typed foreign-key constraints that also power `ModelRegistry` N+1-free batch loading.'
+				],
+				table: {
+					headers: ['Field Type', 'Zig ValueType', 'SQL Type', 'Options'],
+					rows: [
+						['`m.UuidField(opts)`', '`korent.Uuid`', '`UUID`', '`.primary_key`, `.unique`, `.index`, `.default` (`korent.Uuid.v4` or SQL expr like `"gen_random_uuid()"`)'],
+						['`m.ForeignKey(Parent, opts)`', '`korent.Uuid`', '`UUID` + `FOREIGN KEY (...) REFERENCES ...`', '`.ref_column` (default `"id"`), `.on_delete` (`.cascade`, `.set_null`, `.restrict`, or `null`), `.index`']
+					]
+				}
+			},
+			{
+				id: 'blueprint-columns',
+				heading: 'Imperative `Blueprint` Column Methods',
+				paragraphs: [
+					'When writing manual migrations with `s.create("table", ...)` or `s.alter("table", ...)`, `korent.Blueprint` provides matching column builders and chainable modifiers (`.primary()`, `.unique()`, `.nullable()`, `.default(expr)`, `.check(expr)`).'
+				],
+				table: {
+					headers: ['Blueprint Method', 'SQL Type / Constraint'],
+					rows: [
+						['`bp.uuid(name)`', '`UUID`'],
+						['`bp.string(name, max_len)`', '`VARCHAR(max_len)`'],
+						['`bp.text(name)`', '`TEXT`'],
+						['`bp.choice(name, &.{ ... })`', '`VARCHAR(N) CHECK (name IN (...))`'],
+						['`bp.integer(name)` / `bp.bigInt(name)` / `bp.smallInt(name)`', '`INTEGER` / `BIGINT` / `SMALLINT`'],
+						['`bp.float(name)`', '`DOUBLE PRECISION`'],
+						['`bp.decimal(name, precision, scale)`', '`NUMERIC(precision, scale)`'],
+						['`bp.boolean(name)`', '`BOOLEAN`'],
+						['`bp.date(name)` / `bp.timestamp(name)` / `bp.timestamps()`', '`DATE` / `TIMESTAMPTZ` / `created_at` + `updated_at`'],
+						['`bp.json(name)`', '`JSONB`'],
+						['`bp.foreign(col).references("id").on("users").onDelete(.cascade)`', '`FOREIGN KEY (col) REFERENCES users(id) ON DELETE CASCADE`']
+					]
+				},
+				code: [
+					{
+						lang: 'zig',
+						title: 'Create an orders table with Blueprint choice, decimal, date, and json columns',
+						code: `fn up(s: *korent.Schema) !void {
+    try s.create("orders", struct {
+        fn build(bp: *korent.Blueprint) !void {
+            _ = (try bp.uuid("id")).primary();
+            _ = (try bp.choice("status", &.{ "pending", "paid", "failed" })).default("'pending'");
+            _ = (try bp.decimal("total", 12, 2)).default("0.00");
+            _ = try bp.float("tax_rate");
+            _ = try bp.date("ordered_on");
+            _ = (try bp.json("payload")).default("'{}'");
+            _ = (try bp.smallInt("attempts")).default("0");
+            try bp.timestamps();
+        }
+    }.build);
+}`
+					}
+				]
 			}
 		]
 	},

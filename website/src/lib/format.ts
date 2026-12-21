@@ -32,7 +32,7 @@ export function formatInline(text: string): string {
 		if (href.startsWith('/docs/')) {
 			const [pathPart, hashPart] = href.split('#');
 			const slug = pathPart.slice('/docs/'.length);
-			const resolved = resolve('/docs/[slug]', { slug });
+			const resolved = resolve('/docs/[...slug]', { slug });
 			const finalHref = hashPart ? `${resolved}#${hashPart}` : resolved;
 			return `<a class="inline-link" href="${finalHref}">${label}</a>`;
 		}

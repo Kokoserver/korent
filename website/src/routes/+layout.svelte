@@ -85,7 +85,7 @@
 	function jumpTo(slug: string, hash: string) {
 		searchOpen = false;
 		query = '';
-		goto(`${resolve('/docs/[slug]', { slug })}${hash}`);
+		goto(`${resolve('/docs/[...slug]', { slug })}${hash}`);
 	}
 </script>
 
@@ -100,10 +100,10 @@
 				<span class="version-pill">v{korentVersion}</span>
 			</a>
 			<nav class="nav-links">
-				<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')}>Docs</a>
-				<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')}>Routing</a>
-				<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')}>ORM</a>
-				<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')}>Docs</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')}>Routing</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'orm' })} class:active={page.url.pathname.includes('/docs/orm')}>ORM</a>
+				<a href={resolve('/docs/[...slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')}>Deploy</a>
 				<a href={resolve('/playground')} class:active={page.url.pathname.startsWith('/playground')}>Playground</a>
 				<a href={resolve('/releases')} class:active={page.url.pathname.startsWith('/releases')}>Releases</a>
 				<a href={resolve('/contributing')} class:active={page.url.pathname.startsWith('/contributing')}>Contribute</a>
@@ -152,10 +152,10 @@
 
 	{#if navMenuOpen}
 		<nav class="mobile-nav-drawer" aria-label="Mobile navigation">
-			<a href={resolve('/docs/[slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')} onclick={() => (navMenuOpen = false)}>Docs</a>
-			<a href={resolve('/docs/[slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')} onclick={() => (navMenuOpen = false)}>Routing</a>
-			<a href={resolve('/docs/[slug]', { slug: 'orm' })} class:active={page.url.pathname.endsWith('/docs/orm')} onclick={() => (navMenuOpen = false)}>ORM</a>
-			<a href={resolve('/docs/[slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')} onclick={() => (navMenuOpen = false)}>Deploy</a>
+			<a href={resolve('/docs/[...slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')} onclick={() => (navMenuOpen = false)}>Docs</a>
+			<a href={resolve('/docs/[...slug]', { slug: 'routing' })} class:active={page.url.pathname.endsWith('/docs/routing')} onclick={() => (navMenuOpen = false)}>Routing</a>
+			<a href={resolve('/docs/[...slug]', { slug: 'orm' })} class:active={page.url.pathname.includes('/docs/orm')} onclick={() => (navMenuOpen = false)}>ORM</a>
+			<a href={resolve('/docs/[...slug]', { slug: 'deployment' })} class:active={page.url.pathname.endsWith('/docs/deployment')} onclick={() => (navMenuOpen = false)}>Deploy</a>
 			<a href={resolve('/playground')} class:active={page.url.pathname.startsWith('/playground')} onclick={() => (navMenuOpen = false)}>Playground</a>
 			<a href={resolve('/releases')} class:active={page.url.pathname.startsWith('/releases')} onclick={() => (navMenuOpen = false)}>Releases</a>
 			<a href={resolve('/contributing')} class:active={page.url.pathname.startsWith('/contributing')} onclick={() => (navMenuOpen = false)}>Contribute</a>

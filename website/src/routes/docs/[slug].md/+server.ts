@@ -6,7 +6,7 @@ import type { EntryGenerator, RequestHandler } from './$types';
 export const prerender = true;
 
 export const entries: EntryGenerator = () => {
-	return docs.map((d) => ({ slug: d.slug }));
+	return docs.filter((d) => !d.slug.includes('/')).map((d) => ({ slug: d.slug }));
 };
 
 export const GET: RequestHandler = ({ params }) => {

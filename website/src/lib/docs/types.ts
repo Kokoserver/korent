@@ -62,6 +62,8 @@ export interface DocPage {
 	slug: string;
 	title: string;
 	group: NavGroup;
+	/** Optional parent doc slug for nested subdirectory pages (e.g. `'orm'` for `'orm/fields'`). */
+	parentSlug?: string;
 	description: string;
 	sections: DocSection[];
 }
