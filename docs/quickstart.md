@@ -30,14 +30,14 @@ irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
 | Zig | Korent | Branch | Status |
 | --- | --- | --- | --- |
 | `0.17.x` | | `main` | Development |
-| `0.17.x` | [`v0.16.4`](https://github.com/Kokoserver/korent/releases/tag/v0.16.4) | | **Latest** |
+| `0.17.x` | [`v0.16.5`](https://github.com/Kokoserver/korent/releases/tag/v0.16.5) | | **Latest** |
 | `0.16.0` | [`v0.10.0`](https://github.com/Kokoserver/korent/releases/tag/v0.10.0) | [`zig-0.16.0`](https://github.com/Kokoserver/korent/tree/zig-0.16.0) | Legacy |
 
 ```bash
 mkdir my-api && cd my-api
 zig init
 # Zig 0.17.x (latest)
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.4"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.5"
 # Or for Zig 0.16.0:
 # zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"
 ```

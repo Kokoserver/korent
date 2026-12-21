@@ -1709,3 +1709,85 @@ test "models.ChoiceField and general model fields generate DDL, validate, and wo
     try std.testing.expect(std.mem.indexOf(u8, bp_sql, "payload JSONB NOT NULL") != null);
     try std.testing.expect(std.mem.indexOf(u8, bp_sql, "attempts SMALLINT NOT NULL") != null);
 }
+
+test "Query.whereJson* filters nested JSON objects and arrays across Postgres, SQLite, and MySQL" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const Event = struct {
+        pub const table_name = "json_events";
+
+        id: m.UuidField(.{ .primary_key = true, .default = korent.Uuid.v4 }),
+        title: m.CharField(.{ .max_len = 80 }),
+        metadata: m.JsonField(.{ .default = "{}" }),
+    };
+
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+
+    var s = korent.Schema{ .db = db, .allocator = allocator };
+    try s.sync(Event);
+
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 1. Verify SQL generation across PostgreSQL, SQLite, and MySQL
+    const base_q = korent.Query(Event).init(db, arena)
+        .whereJsonEq(.metadata, "address.city", "Lagos")
+        .whereJsonGte(.metadata, "score", 80)
+        .whereJsonEq(.metadata, "tags.0", "zig")
+        .whereJsonExists(.metadata, "verified");
+
+    const pg_sql = try base_q.buildFilteredSqlForDialect(.postgres);
+    try std.testing.expectEqualStrings(
+        "SELECT id, title, metadata FROM json_events WHERE metadata#>>'{address,city}' = $1 AND CAST(metadata->>'score' AS BIGINT) >= $2 AND metadata#>>'{tags,0}' = $3 AND metadata->>'verified' IS NOT NULL",
+        pg_sql,
+    );
+
+    const sqlite_sql = try base_q.buildFilteredSqlForDialect(.sqlite);
+    try std.testing.expectEqualStrings(
+        "SELECT id, title, metadata FROM json_events WHERE json_extract(metadata, '$.address.city') = ? AND json_extract(metadata, '$.score') >= ? AND json_extract(metadata, '$.tags[0]') = ? AND json_extract(metadata, '$.verified') IS NOT NULL",
+        sqlite_sql,
+    );
+
+    const mysql_sql = try base_q.buildFilteredSqlForDialect(.mysql);
+    try std.testing.expectEqualStrings(
+        "SELECT id, title, metadata FROM json_events WHERE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.address.city')) = ? AND JSON_EXTRACT(metadata, '$.score') >= ? AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.tags[0]')) = ? AND JSON_EXTRACT(metadata, '$.verified') IS NOT NULL",
+        mysql_sql,
+    );
+
+    // Unsafe JSON paths are rejected with InvalidJsonPath
+    const bad_q = korent.Query(Event).init(db, arena).whereJsonEq(.metadata, "a'; DROP TABLE users;--", "x");
+    try std.testing.expectError(error.InvalidJsonPath, bad_q.buildFilteredSqlForDialect(.postgres));
+    try std.testing.expectError(error.InvalidJsonPath, bad_q.buildFilteredSqlForDialect(.sqlite));
+
+    // 2. Verify live SQLite execution on nested JSON objects, arrays, numbers, booleans, LIKE, and exists
+    _ = try korent.Model(Event).createWithAllocator(db, arena, .{
+        .title = "Zig Conf",
+        .metadata = "{\"address\":{\"city\":\"Lagos\"},\"score\":95,\"featured\":true,\"tags\":[\"zig\",\"web\"],\"verified\":1}",
+    });
+    _ = try korent.Model(Event).createWithAllocator(db, arena, .{
+        .title = "Rust Meet",
+        .metadata = "{\"address\":{\"city\":\"Lagos\"},\"score\":60,\"featured\":false,\"tags\":[\"rust\"]}",
+    });
+    _ = try korent.Model(Event).createWithAllocator(db, arena, .{
+        .title = "London Summit",
+        .metadata = "{\"address\":{\"city\":\"London\"},\"score\":92,\"featured\":true,\"tags\":[\"zig\"]}",
+    });
+
+    const matched = try base_q.all();
+    try std.testing.expectEqual(@as(usize, 1), matched.len);
+    try std.testing.expectEqualStrings("Zig Conf", matched[0].title.value);
+
+    const featured_count = try korent.Query(Event).init(db, arena)
+        .whereJsonEq(.metadata, "featured", true)
+        .countFiltered();
+    try std.testing.expectEqual(@as(i64, 2), featured_count);
+
+    const like_match = try korent.Query(Event).init(db, arena)
+        .whereJsonLike(.metadata, "address.city", "Lon%")
+        .first();
+    try std.testing.expect(like_match != null);
+    try std.testing.expectEqualStrings("London Summit", like_match.?.title.value);
+}

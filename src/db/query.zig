@@ -48,6 +48,7 @@ pub const FilterOp = enum {
     lt,
     lte,
     like,
+    is_not_null,
 
     pub fn sql(self: FilterOp) []const u8 {
         return switch (self) {
@@ -58,9 +59,110 @@ pub const FilterOp = enum {
             .lt => "<",
             .lte => "<=",
             .like => "LIKE",
+            .is_not_null => "IS NOT NULL",
         };
     }
 };
+
+fn validateJsonPath(path: []const u8) !void {
+    if (path.len == 0) return error.InvalidJsonPath;
+    var it = std.mem.splitScalar(u8, path, '.');
+    while (it.next()) |seg| {
+        if (seg.len == 0) return error.InvalidJsonPath;
+        for (seg) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') {
+                return error.InvalidJsonPath;
+            }
+        }
+    }
+}
+
+fn isAllDigits(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| {
+        if (!std.ascii.isDigit(c)) return false;
+    }
+    return true;
+}
+
+fn appendJsonPathDollar(out: *std.ArrayList(u8), allocator: std.mem.Allocator, path: []const u8) !void {
+    try out.append(allocator, '$');
+    var it = std.mem.splitScalar(u8, path, '.');
+    while (it.next()) |seg| {
+        if (isAllDigits(seg)) {
+            try out.append(allocator, '[');
+            try out.appendSlice(allocator, seg);
+            try out.append(allocator, ']');
+        } else {
+            try out.append(allocator, '.');
+            try out.appendSlice(allocator, seg);
+        }
+    }
+}
+
+fn appendJsonExtractExpr(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    dialect: db_iface.Dialect,
+    col: []const u8,
+    path: []const u8,
+    op: FilterOp,
+    val: db_iface.Value,
+) !void {
+    try validateJsonPath(path);
+    switch (dialect) {
+        .postgres => {
+            const cast_type: ?[]const u8 = if (op == .is_not_null) null else switch (val) {
+                .int => "BIGINT",
+                .float => "DOUBLE PRECISION",
+                .bool => "BOOLEAN",
+                else => null,
+            };
+            if (cast_type != null) try out.appendSlice(allocator, "CAST(");
+            try out.appendSlice(allocator, col);
+            if (std.mem.indexOfScalar(u8, path, '.') == null) {
+                try out.appendSlice(allocator, "->>'");
+                try out.appendSlice(allocator, path);
+                try out.append(allocator, '\'');
+            } else {
+                try out.appendSlice(allocator, "#>>'{");
+                var it = std.mem.splitScalar(u8, path, '.');
+                var first = true;
+                while (it.next()) |seg| {
+                    if (!first) try out.append(allocator, ',');
+                    first = false;
+                    try out.appendSlice(allocator, seg);
+                }
+                try out.appendSlice(allocator, "}'");
+            }
+            if (cast_type) |ct| {
+                try out.appendSlice(allocator, " AS ");
+                try out.appendSlice(allocator, ct);
+                try out.append(allocator, ')');
+            }
+        },
+        .sqlite => {
+            try out.appendSlice(allocator, "json_extract(");
+            try out.appendSlice(allocator, col);
+            try out.appendSlice(allocator, ", '");
+            try appendJsonPathDollar(out, allocator, path);
+            try out.appendSlice(allocator, "')");
+        },
+        .mysql => {
+            const unquote = op != .is_not_null and switch (val) {
+                .int, .float, .bool => false,
+                else => true,
+            };
+            if (unquote) try out.appendSlice(allocator, "JSON_UNQUOTE(");
+            try out.appendSlice(allocator, "JSON_EXTRACT(");
+            try out.appendSlice(allocator, col);
+            try out.appendSlice(allocator, ", '");
+            try appendJsonPathDollar(out, allocator, path);
+            try out.appendSlice(allocator, "')");
+            if (unquote) try out.append(allocator, ')');
+        },
+    }
+}
 
 pub const max_query_filters: usize = 16;
 
@@ -105,6 +207,7 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
         limit_val: ?usize = null,
         offset_val: ?usize = null,
         filter_cols: [max_query_filters][]const u8 = undefined,
+        filter_json_paths: [max_query_filters]?[]const u8 = undefined,
         filter_ops: [max_query_filters]FilterOp = undefined,
         filter_values: [max_query_filters]db_iface.Value = undefined,
         filter_count: usize = 0,
@@ -178,6 +281,21 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             var next = self;
             if (next.filter_count < max_query_filters) {
                 next.filter_cols[next.filter_count] = @tagName(col);
+                next.filter_json_paths[next.filter_count] = null;
+                next.filter_ops[next.filter_count] = op;
+                next.filter_values[next.filter_count] = db_iface.Value.from(val);
+                next.filter_count += 1;
+            } else {
+                next.filter_overflow = true;
+            }
+            return next;
+        }
+
+        fn addJsonFilter(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, op: FilterOp, val: anytype) Self {
+            var next = self;
+            if (next.filter_count < max_query_filters) {
+                next.filter_cols[next.filter_count] = @tagName(col);
+                next.filter_json_paths[next.filter_count] = path;
                 next.filter_ops[next.filter_count] = op;
                 next.filter_values[next.filter_count] = db_iface.Value.from(val);
                 next.filter_count += 1;
@@ -222,6 +340,85 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             return self.addFilter(col, .like, pattern);
         }
 
+        /// Filters a JSON/JSONB column by dot-separated key/index path (`"tier"`, `"address.city"`, `"items.0.id"`).
+        /// Adapts SQL automatically across PostgreSQL, SQLite, and MySQL.
+        pub fn whereJsonEq(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .eq, val);
+        }
+
+        /// Filters a JSON/JSONB column where the value at `path` does not equal `val`.
+        pub fn whereJsonNe(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .ne, val);
+        }
+
+        /// Filters a JSON/JSONB column where the value at `path` is greater than `val`.
+        pub fn whereJsonGt(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .gt, val);
+        }
+
+        /// Filters a JSON/JSONB column where the value at `path` is greater than or equal to `val`.
+        pub fn whereJsonGte(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .gte, val);
+        }
+
+        /// Filters a JSON/JSONB column where the value at `path` is less than `val`.
+        pub fn whereJsonLt(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .lt, val);
+        }
+
+        /// Filters a JSON/JSONB column where the value at `path` is less than or equal to `val`.
+        pub fn whereJsonLte(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, val: anytype) Self {
+            return self.addJsonFilter(col, path, .lte, val);
+        }
+
+        /// Filters a JSON/JSONB column where the string value at `path` matches SQL `LIKE` `pattern`.
+        pub fn whereJsonLike(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8, pattern: []const u8) Self {
+            return self.addJsonFilter(col, path, .like, pattern);
+        }
+
+        /// Filters rows where the JSON/JSONB column has a non-null value at `path`.
+        pub fn whereJsonExists(self: Self, comptime col: std.meta.FieldEnum(BaseT), path: []const u8) Self {
+            return self.addJsonFilter(col, path, .is_not_null, null);
+        }
+
+        fn appendFilterClauses(self: *const Self, out: *std.ArrayList(u8), dialect: db_iface.Dialect) !void {
+            var param_idx: usize = 0;
+            for (0..self.filter_count) |i| {
+                if (i > 0) try out.appendSlice(self.allocator, " AND ");
+                if (self.filter_json_paths[i]) |jpath| {
+                    try appendJsonExtractExpr(out, self.allocator, dialect, self.filter_cols[i], jpath, self.filter_ops[i], self.filter_values[i]);
+                } else {
+                    try out.appendSlice(self.allocator, self.filter_cols[i]);
+                }
+                if (self.filter_ops[i] == .is_not_null) {
+                    try out.appendSlice(self.allocator, " IS NOT NULL");
+                } else {
+                    try out.append(self.allocator, ' ');
+                    try out.appendSlice(self.allocator, self.filter_ops[i].sql());
+                    param_idx += 1;
+                    if (dialect == .postgres) {
+                        var ph_buf: [20]u8 = undefined;
+                        const ph = encoding.formatUintBuf(&ph_buf, @intCast(param_idx));
+                        try out.appendSlice(self.allocator, " $");
+                        try out.appendSlice(self.allocator, ph);
+                    } else {
+                        try out.appendSlice(self.allocator, " ?");
+                    }
+                }
+            }
+        }
+
+        fn collectFilterParams(self: *const Self, buf: *[max_query_filters]db_iface.Value) []const db_iface.Value {
+            var n: usize = 0;
+            for (0..self.filter_count) |i| {
+                if (self.filter_ops[i] != .is_not_null) {
+                    buf[n] = self.filter_values[i];
+                    n += 1;
+                }
+            }
+            return buf[0..n];
+        }
+
         fn buildFilteredSelectForDialect(self: *const Self, dialect: db_iface.Dialect) ![]u8 {
             if (self.filter_overflow) return error.TooManyQueryFilters;
             if (self.filter_count == 0) return self.buildSql(null);
@@ -235,23 +432,10 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
 
             var out: std.ArrayList(u8) = .empty;
             errdefer out.deinit(self.allocator);
-            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 24 + 64);
+            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 40 + 64);
 
             out.appendSliceAssumeCapacity(base);
-            for (0..self.filter_count) |i| {
-                if (i > 0) try out.appendSlice(self.allocator, " AND ");
-                try out.appendSlice(self.allocator, self.filter_cols[i]);
-                try out.append(self.allocator, ' ');
-                try out.appendSlice(self.allocator, self.filter_ops[i].sql());
-                if (dialect == .postgres) {
-                    var ph_buf: [20]u8 = undefined;
-                    const ph = encoding.formatUintBuf(&ph_buf, @intCast(i + 1));
-                    try out.appendSlice(self.allocator, " $");
-                    try out.appendSlice(self.allocator, ph);
-                } else {
-                    try out.appendSlice(self.allocator, " ?");
-                }
-            }
+            try self.appendFilterClauses(&out, dialect);
             if (self.order_col) |col| {
                 try out.appendSlice(self.allocator, " ORDER BY ");
                 try out.appendSlice(self.allocator, col);
@@ -275,24 +459,16 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             const base = "SELECT COUNT(*) FROM " ++ BaseT.table_name ++ " WHERE ";
             var out: std.ArrayList(u8) = .empty;
             errdefer out.deinit(self.allocator);
-            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 24);
+            try out.ensureTotalCapacity(self.allocator, base.len + self.filter_count * 40);
 
             out.appendSliceAssumeCapacity(base);
-            for (0..self.filter_count) |i| {
-                if (i > 0) try out.appendSlice(self.allocator, " AND ");
-                try out.appendSlice(self.allocator, self.filter_cols[i]);
-                try out.append(self.allocator, ' ');
-                try out.appendSlice(self.allocator, self.filter_ops[i].sql());
-                if (dialect == .postgres) {
-                    var ph_buf: [20]u8 = undefined;
-                    const ph = encoding.formatUintBuf(&ph_buf, @intCast(i + 1));
-                    try out.appendSlice(self.allocator, " $");
-                    try out.appendSlice(self.allocator, ph);
-                } else {
-                    try out.appendSlice(self.allocator, " ?");
-                }
-            }
+            try self.appendFilterClauses(&out, dialect);
             return out.toOwnedSlice(self.allocator);
+        }
+
+        /// Builds the full SQL for chained `.where*()` filters for the given SQL dialect.
+        pub fn buildFilteredSqlForDialect(self: Self, dialect: db_iface.Dialect) ![]u8 {
+            return self.buildFilteredSelectForDialect(dialect);
         }
 
         /// Builds the full PostgreSQL-style `SELECT` SQL for chained `.where*()` filters.
@@ -310,7 +486,9 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             const sql = try self.buildFilteredSelectForDialect(db.dialect);
             defer self.allocator.free(sql);
 
-            return db.queryAll(self.allocator, sql, self.filter_values[0..self.filter_count]);
+            var params_buf: [max_query_filters]db_iface.Value = undefined;
+            const params = self.collectFilterParams(&params_buf);
+            return db.queryAll(self.allocator, sql, params);
         }
 
         fn hydrateRows(self: Self, rows: []const db_iface.Row) ![]OutT {
@@ -329,7 +507,9 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             const sql = try limited.buildFilteredSelectForDialect(db.dialect);
             defer self.allocator.free(sql);
 
-            const row = (try db.queryOne(self.allocator, sql, limited.filter_values[0..limited.filter_count])) orelse return null;
+            var params_buf: [max_query_filters]db_iface.Value = undefined;
+            const params = limited.collectFilterParams(&params_buf);
+            const row = (try db.queryOne(self.allocator, sql, params)) orelse return null;
             return try model_mod.hydrateStruct(OutT, row, self.allocator);
         }
 
@@ -339,7 +519,9 @@ pub fn ProjectedQuery(comptime BaseT: type, comptime OutT: type) type {
             const sql = try self.buildFilteredCountForDialect(db.dialect);
             defer self.allocator.free(sql);
 
-            const row = try db.queryOne(self.allocator, sql, self.filter_values[0..self.filter_count]);
+            var params_buf: [max_query_filters]db_iface.Value = undefined;
+            const params = self.collectFilterParams(&params_buf);
+            const row = try db.queryOne(self.allocator, sql, params);
             return if (row) |r| try r.get(i64, 0, self.allocator) else 0;
         }
 

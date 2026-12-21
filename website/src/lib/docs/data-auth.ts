@@ -645,6 +645,26 @@ pub const Article = struct {
     metadata: m.JsonField(.{ .default = "{}" }),
     created_at: m.TimestampField(.{ .auto_now_add = true }),
 };`
+					},
+					{
+						lang: 'zig',
+						title: 'Filter nested JSON object keys and array elements across Postgres, SQLite, and MySQL',
+						code: `const q = try korent.Query(Event).fromDatabase(ctx.db);
+const events = try q
+    .whereJsonEq(.metadata, "address.city", "Lagos")
+    .whereJsonGte(.metadata, "score", 80)
+    .whereJsonEq(.metadata, "tags.0", "zig")
+    .whereJsonEq(.metadata, "featured", true)
+    .whereJsonLike(.metadata, "category", "%conf%")
+    .whereJsonExists(.metadata, "verified")
+    .all();`
+					}
+				],
+				callouts: [
+					{
+						kind: 'tip',
+						title: 'Cross-database JSON path filtering',
+						body: '`whereJsonEq`, `whereJsonNe`, `whereJsonGt`, `whereJsonGte`, `whereJsonLt`, `whereJsonLte`, `whereJsonLike`, and `whereJsonExists` validate dot-separated paths (`[A-Za-z0-9_-]`) to prevent SQL injection and automatically emit PostgreSQL `->>` / `#>>` (with `CAST` for numbers/booleans), SQLite `json_extract`, or MySQL `JSON_EXTRACT` / `JSON_UNQUOTE`.'
 					}
 				]
 			},

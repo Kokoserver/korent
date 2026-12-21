@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.5 - 2026-12-21
+
+### Added
+- **Cross-database JSON path filtering (`Query(T).whereJson*`)**: Added `whereJsonEq`, `whereJsonNe`, `whereJsonGt`, `whereJsonGte`, `whereJsonLt`, `whereJsonLte`, `whereJsonLike`, and `whereJsonExists` with automatic SQL generation for PostgreSQL (`->>`/`#>>` + `CAST`), SQLite (`json_extract`), and MySQL (`JSON_EXTRACT`/`JSON_UNQUOTE`), plus strict path validation (`error.InvalidJsonPath`).
+- **Model Fields Reference docs (`/docs/orm/fields`)**: Added a dedicated subdirectory reference page documenting all `korent.models` fields, `JsonField` path filtering, and `Blueprint` column helpers.
+
 ## v0.16.4 - 2026-12-21
 
 ### Added
