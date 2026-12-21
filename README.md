@@ -65,6 +65,7 @@ Then scaffold a new project:
 
 ```bash
 korent new my-api          # Full modular layout (models/, routes/, services/)
+korent new .               # Scaffold directly into the current directory
 korent new my-api --simple # Minimal single-file starter
 ```
 
@@ -259,6 +260,7 @@ zig build run -- gen:valibot src/lib/v.ts    # Generate Valibot v1 schemas
 korent dev --ts api.ts --valibot v.ts        # Auto-reload and sync frontend types
 korent test                                  # Run project unit & integration tests
 korent new my-api                            # Scaffold a full scalable codebase
+korent new .                                 # Scaffold directly into the current directory
 korent new my-api --simple                   # Scaffold a minimal single-file starter
 korent make:app billing                      # Generate a new domain module in src/apps/
 korent deploy fly --app my-api               # Generate Dockerfile + Fly.io / Railway / VPS config
