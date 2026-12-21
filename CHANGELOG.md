@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.8 - 2026-12-21
+
+### Added
+- **Incremental compilation in `korent dev`**: `korent dev` now passes Zig 0.17's `-fincremental` flag to `zig build run` by default for faster edit-rebuild cycles (pass `--no-incremental` to disable).
+
 ## v0.16.7 - 2026-12-21
 
 ### Fixed
