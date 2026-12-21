@@ -714,6 +714,82 @@ pub fn ObjectField(comptime opts: ObjectOpts) type {
 pub const JsonObjectField = ObjectField(.{});
 
 // ============================================================================
+// Zero-Allocation Field Unwrapping (`Unwrapped(T)` & `unwrap(value)`)
+// ============================================================================
+
+/// Computes the plain Zig type corresponding to `T` with all Korent validated/model field
+/// wrappers stripped (e.g. `StringField(...)` -> `[]const u8`, `?EmailField` -> `?[]const u8`,
+/// `IntField(.{ .type = u8 })` -> `u8`, `ArrayField(E, ...)` -> `[]const E`, `ObjectField(...)` -> `std.json.ObjectMap`).
+/// Recursively unwraps nested structs; structs containing no wrapped fields are returned as-is.
+pub fn Unwrapped(comptime T: type) type {
+    @setEvalBranchQuota(500_000);
+    return switch (@typeInfo(T)) {
+        .optional => |opt| ?Unwrapped(opt.child),
+        .@"struct" => |s| blk: {
+            if (@hasDecl(T, "is_validated_field") or @hasDecl(T, "is_db_field")) {
+                if (@hasDecl(T, "is_array_field") and @hasDecl(T, "Elem")) {
+                    break :blk []const T.Elem;
+                }
+                if (@hasDecl(T, "ValueType")) {
+                    break :blk T.ValueType;
+                }
+                break :blk T;
+            }
+            if (s.field_names.len == 0) break :blk T;
+
+            var any_changed = false;
+            var types: [s.field_names.len]type = undefined;
+            var attrs: [s.field_names.len]std.lang.Type.Struct.FieldAttributes = undefined;
+            for (s.field_types, 0..) |FT, i| {
+                const UT = Unwrapped(FT);
+                types[i] = UT;
+                attrs[i] = .{
+                    .@"comptime" = false,
+                    .@"align" = @alignOf(UT),
+                    .default_value_ptr = null,
+                };
+                if (UT != FT) any_changed = true;
+            }
+            if (!any_changed) break :blk T;
+            break :blk @Struct(.auto, null, s.field_names, &types, &attrs);
+        },
+        else => T,
+    };
+}
+
+/// Unwraps a Korent validated/model field or struct containing wrapped fields into plain Zig values
+/// with zero heap allocations.
+pub fn unwrap(value: anytype) Unwrapped(@TypeOf(value)) {
+    const T = @TypeOf(value);
+    const OutT = Unwrapped(T);
+    if (OutT == T) return value;
+
+    return switch (@typeInfo(T)) {
+        .optional => if (value) |inner| unwrap(inner) else null,
+        .@"struct" => blk: {
+            if (@hasDecl(T, "is_validated_field") or @hasDecl(T, "is_db_field")) {
+                if (@hasDecl(T, "is_array_field") and @hasField(T, "items")) {
+                    break :blk value.items;
+                }
+                if (@hasField(T, "value")) {
+                    break :blk value.value;
+                }
+                if (@hasField(T, "map")) {
+                    break :blk value.map;
+                }
+                break :blk value;
+            }
+            var out: OutT = undefined;
+            inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+                @field(out, field_name) = unwrap(@field(value, field_name));
+            }
+            break :blk out;
+        },
+        else => value,
+    };
+}
+
+// ============================================================================
 // Recursive Struct Validator (Zero-Allocation Fast Path on Valid Inputs)
 // ============================================================================
 

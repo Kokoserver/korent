@@ -223,18 +223,17 @@ const posts_with_authors = try Registry.Model(Post).loadMany(User, ctx.db, posts
 						['`.whereLike(.col, "%pat%")`', '`WHERE col LIKE $N`'],
 						['`.orderBy(.col, .asc | .desc)`', '`ORDER BY col ASC|DESC`'],
 						['`.limit(n)` / `.offset(n)`', '`LIMIT n` / `OFFSET n`'],
-						['`.all()` / `.first()` / `.countFiltered()`', 'Executes chained `.where*()` filters'],
-						['`.fetch(where_sql, args)` / `.count(where_sql, args)`', 'Executes custom parameterized `WHERE` clause'],
-						['`.paginate(where_sql, args, page, per_page)`', 'Returns `korent.Page(OutT)` (`items`, `total`, `page`, `per_page`, `total_pages`)'],
-						['`.paginateAfter(column, direction, cursor, per_page)`', 'Available on `main`. Returns `items` and `next_cursor` in one query. Use a unique, indexed, non-null column included in the result and pass `null` on the first page.'],
-						['`.updateWhere(patch, where_sql, args)`', 'Bulk `UPDATE ... SET ... WHERE ...` with automatic `$N` placeholder shifting'],
-						['`.deleteWhere(where_sql, args)`', 'Bulk `DELETE FROM ... WHERE ...` returning affected row count']
+						['`.all()` / `.first()` / `.countFiltered()`', 'Executes chained `.where*()` / `.whereJson*()` filters'],
+						['`.page(page, per_page)`', 'Fluent 1-indexed pagination using chained `.where*()` filters — returns `korent.Page(OutT)` (`items`, `total`, `page`, `per_page`, `total_pages`) with no raw SQL'],
+						['`.paginateAfter(column, direction, cursor, per_page)`', 'Keyset cursor pagination using chained `.where*()` filters in a single query (`items`, `next_cursor`)'],
+						['`.update(patch)` / `.delete()`', 'Fluent bulk `UPDATE` / `DELETE` using chained `.where*()` filters (no raw SQL)'],
+						['`.fetch(where_sql, args)` / `.paginate(where_sql, ...)` / `.updateWhere(...)` / `.deleteWhere(...)`', 'Raw parameterized `WHERE` escape hatches for complex `OR` / subquery predicates']
 					]
 				},
 				code: [
 					{
 						lang: 'zig',
-						title: 'Typed filters, pagination, and bulk updateWhere / deleteWhere',
+						title: 'Typed filters, fluent pagination, and fluent bulk update / delete (no raw SQL)',
 						code: `// 1. Chained comptime-checked filters
 const q = try korent.Query(Post).fromDatabase(ctx.db);
 const top_posts = try q
@@ -248,19 +247,22 @@ const top_posts = try q
 const first_draft = try q.whereEq(.published, false).first();
 const published_count = try q.whereEq(.published, true).countFiltered();
 
-// 2. Paginated query (1-indexed page)
+// 2. Fluent 1-indexed pagination (no raw SQL!)
 const page = try q
+    .whereEq(.published, true)
     .orderBy(.created_at, .desc)
-    .paginate("published = $1", .{true}, 1, 20);
+    .page(1, 20);
 // page.items, page.total, page.page, page.per_page, page.total_pages
 
-// 3. Bulk updateWhere (placeholders in WHERE shift automatically) and deleteWhere
-const published_rows = try q.updateWhere(
-    .{ .published = true },
-    "author_id = $1 AND published = $2",
-    .{ user.id, false },
-);
-const removed_rows = try q.deleteWhere("published = $1", .{false});`
+// 3. Fluent bulk update and delete (no raw SQL!)
+const published_rows = try q
+    .whereEq(.author_id, user.id)
+    .whereEq(.published, false)
+    .update(.{ .published = true });
+
+const removed_rows = try q
+    .whereEq(.published, false)
+    .delete();`
 					}
 				]
 			},

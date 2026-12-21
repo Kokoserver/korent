@@ -226,3 +226,61 @@ test "validateStruct performs zero heap allocations on valid structs and formats
     try std.testing.expectEqualStrings("profile.email", errs.items[0].field);
     try std.testing.expectEqualStrings("tags[1].slug", errs.items[1].field);
 }
+
+test "validation.unwrap and Body/Form/QueryParams .unwrap() strip field wrappers cleanly" {
+    const Address = struct {
+        city: v.StringField(.{ .min_len = 1 }),
+    };
+    const CreateUser = struct {
+        username: v.StringField(.{ .min_len = 3 }),
+        email: v.EmailField,
+        age: v.IntField(.{ .min = 18, .type = u8 }),
+        bio: ?v.StringField(.{ .max_len = 100 }) = null,
+        role: v.ChoiceField(&.{ "admin", "member" }),
+        address: Address,
+        id: korent.Uuid,
+    };
+
+    const uid = korent.Uuid.v4(std.testing.io);
+    const body = korent.Body(CreateUser){
+        .data = .{
+            .username = .{ .value = "ada" },
+            .email = .{ .value = "ada@example.com" },
+            .age = .{ .value = 30 },
+            .bio = .{ .value = "Zig dev" },
+            .role = .{ .value = "admin" },
+            .address = .{ .city = .{ .value = "Lagos" } },
+            .id = uid,
+        },
+    };
+
+    const data = body.unwrap();
+    // Plain Zig types — no `.value` needed!
+    const username: []const u8 = data.username;
+    const email: []const u8 = data.email;
+    const age: u8 = data.age;
+    const bio: ?[]const u8 = data.bio;
+    const role: []const u8 = data.role;
+    const city: []const u8 = data.address.city;
+
+    try std.testing.expectEqualStrings("ada", username);
+    try std.testing.expectEqualStrings("ada@example.com", email);
+    try std.testing.expectEqual(@as(u8, 30), age);
+    try std.testing.expectEqualStrings("Zig dev", bio.?);
+    try std.testing.expectEqualStrings("admin", role);
+    try std.testing.expectEqualStrings("Lagos", city);
+    try std.testing.expectEqualSlices(u8, &uid.bytes, &data.id.bytes);
+
+    // Works on Form, QueryParams, XmlBody, and standalone korent.unwrap() too
+    const SearchQuery = struct {
+        q: ?v.StringField(.{}) = null,
+        limit: v.IntField(.{ .min = 1, .max = 100, .type = u16 }),
+    };
+    const qp = korent.QueryParams(SearchQuery){
+        .data = .{ .q = null, .limit = .{ .value = 25 } },
+    };
+    const unwrapped_q = qp.unwrap();
+    try std.testing.expect(unwrapped_q.q == null);
+    try std.testing.expectEqual(@as(u16, 25), unwrapped_q.limit);
+    try std.testing.expectEqualStrings("ada", korent.unwrap(body.data.username));
+}
