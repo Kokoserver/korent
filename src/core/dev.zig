@@ -9,6 +9,8 @@ pub const DevOptions = struct {
     ts_out: ?[]const u8 = null,
     valibot_out: ?[]const u8 = null,
     poll_ms: i64 = 500,
+    /// Pass `-fincremental` to `zig build` for faster edit-rebuild cycles (default `true`).
+    incremental: bool = true,
 };
 
 /// Computes an order-independent, deterministic fingerprint over all `.zig` files
@@ -58,7 +60,11 @@ fn hashFileStat(path: []const u8, size: u64, mtime_ns: i96) u64 {
 
 /// Runs the blocking `korent dev` watch-and-restart loop.
 pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
-    std.debug.print("[korent dev] Watching ./{s}/ for .zig changes (Ctrl+C to stop)\n", .{opts.watch_dir});
+    if (opts.incremental) {
+        std.debug.print("[korent dev] Watching ./{s}/ for .zig changes with -fincremental (Ctrl+C to stop)\n", .{opts.watch_dir});
+    } else {
+        std.debug.print("[korent dev] Watching ./{s}/ for .zig changes (Ctrl+C to stop)\n", .{opts.watch_dir});
+    }
     if (opts.ts_out) |ts_path| {
         std.debug.print("[korent dev] Auto-generating TypeScript client -> {s}\n", .{ts_path});
     }
@@ -67,7 +73,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
     }
 
     var last_fp = try fingerprintWorkspace(io, allocator, opts.watch_dir);
-    var child: ?std.process.Child = try startApp(io, opts.ts_out, opts.valibot_out);
+    var child: ?std.process.Child = try startApp(io, opts.ts_out, opts.valibot_out, opts.incremental);
     defer if (child) |*c| c.kill(io);
 
     while (true) {
@@ -82,27 +88,33 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
             c.kill(io);
             child = null;
         }
-        child = startApp(io, opts.ts_out, opts.valibot_out) catch |err| blk: {
+        child = startApp(io, opts.ts_out, opts.valibot_out, opts.incremental) catch |err| blk: {
             std.debug.print("[korent dev] Failed to restart: {}\n", .{err});
             break :blk null;
         };
     }
 }
 
-fn startApp(io: std.Io, ts_out: ?[]const u8, valibot_out: ?[]const u8) !std.process.Child {
+fn startApp(io: std.Io, ts_out: ?[]const u8, valibot_out: ?[]const u8, incremental: bool) !std.process.Child {
     if (ts_out) |ts_path| {
-        var gen = try std.process.spawn(io, .{
-            .argv = &.{ "zig", "build", "run", "--", "gen:ts", ts_path },
-        });
+        const argv: []const []const u8 = if (incremental)
+            &.{ "zig", "build", "run", "-fincremental", "--", "gen:ts", ts_path }
+        else
+            &.{ "zig", "build", "run", "--", "gen:ts", ts_path };
+        var gen = try std.process.spawn(io, .{ .argv = argv });
         _ = gen.wait(io) catch {};
     }
     if (valibot_out) |vb_path| {
-        var gen_vb = try std.process.spawn(io, .{
-            .argv = &.{ "zig", "build", "run", "--", "gen:valibot", vb_path },
-        });
+        const argv: []const []const u8 = if (incremental)
+            &.{ "zig", "build", "run", "-fincremental", "--", "gen:valibot", vb_path }
+        else
+            &.{ "zig", "build", "run", "--", "gen:valibot", vb_path };
+        var gen_vb = try std.process.spawn(io, .{ .argv = argv });
         _ = gen_vb.wait(io) catch {};
     }
-    return try std.process.spawn(io, .{
-        .argv = &.{ "zig", "build", "run" },
-    });
+    const run_argv: []const []const u8 = if (incremental)
+        &.{ "zig", "build", "run", "-fincremental" }
+    else
+        &.{ "zig", "build", "run" };
+    return try std.process.spawn(io, .{ .argv = run_argv });
 }
