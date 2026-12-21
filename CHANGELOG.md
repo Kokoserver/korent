@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.10 - 2026-12-21
+
+### Added
+- **Instant `korent dev` startup & clean reloads**: `korent dev` now caches the workspace build fingerprint in `.zig-cache/korent-dev.fp` and launches the compiled binary in `zig-out/bin/` directly—skipping `zig build` completely on unchanged restarts (~20ms startup) and cleanly terminating the server process on reload without Windows `AccessDenied` locks. `.env` edits also restart immediately without recompiling.
+
 ## v0.16.9 - 2026-12-21
 
 ### Fixed
