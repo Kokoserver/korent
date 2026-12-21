@@ -93,6 +93,20 @@ fn isStringLiteralOrSlice(comptime T: type) bool {
     };
 }
 
+fn comptimeEscapeSqlLiteral(comptime raw: []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "'";
+        for (raw) |c| {
+            if (c == '\'') {
+                out = out ++ "''";
+            } else {
+                out = out ++ &[_]u8{c};
+            }
+        }
+        return out ++ "'";
+    }
+}
+
 fn checkAllowedOpts(comptime field_label: []const u8, comptime OptsT: type, comptime allowed: []const []const u8) void {
     inline for (@typeInfo(OptsT).@"struct".field_names) |fname| {
         var ok = false;
@@ -600,6 +614,595 @@ pub fn ForeignKey(comptime ParentModel: type, comptime opts: ForeignKeyOpts) typ
     };
 }
 
+/// Enumerated string choice model field (`VARCHAR(N)` + SQL `CHECK (col IN (...))` + validation + OpenAPI `enum`).
+///
+/// Automatically sizes `VARCHAR(N)` to fit the longest choice (or explicit `.max_len`), validates `.default`
+/// against `choices` at compile time, emits a SQL `CHECK` constraint, and generates OpenAPI `enum`,
+/// TypeScript string union, and Valibot `picklist` types.
+///
+/// Example:
+/// ```zig
+/// const Post = struct {
+///     pub const table_name = "posts";
+///     status: m.ChoiceField(&.{ "draft", "published", "archived" }, .{ .default = "draft", .index = true }),
+/// };
+/// ```
+pub fn ChoiceField(comptime choices: []const []const u8, comptime opts: anytype) type {
+    if (choices.len == 0) @compileError("models.ChoiceField requires at least one choice");
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("ChoiceField", OptsT, &.{
+        "max_len", "primary_key", "unique", "index", "default",
+    });
+
+    const min_required_len: u16 = comptime blk: {
+        var longest: usize = 1;
+        for (choices) |c| {
+            if (c.len > longest) longest = c.len;
+        }
+        if (longest > std.math.maxInt(u16)) @compileError("models.ChoiceField choice exceeds max VARCHAR length");
+        break :blk @intCast(longest);
+    };
+    const max_len_val: u16 = if (@hasField(OptsT, "max_len")) blk: {
+        const m: u16 = opts.max_len;
+        if (m < min_required_len) @compileError("models.ChoiceField .max_len is shorter than the longest choice");
+        break :blk m;
+    } else min_required_len;
+
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        const def_str: ?[]const u8 = if (@typeInfo(DefT) == .optional)
+            opts.default
+        else if (isStringLiteralOrSlice(DefT))
+            opts.default
+        else
+            @compileError("ChoiceField .default must be a choice string literal or a Zig generator function");
+        if (def_str) |d| {
+            var found = false;
+            for (choices) |c| {
+                if (std.mem.eql(u8, d, c)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) @compileError("models.ChoiceField .default '" ++ d ++ "' is not one of the allowed choices");
+            break :blk comptimeEscapeSqlLiteral(d);
+        }
+        break :blk null;
+    } else null;
+
+    const check_in_sql: []const u8 = comptime blk: {
+        var list: []const u8 = "IN (";
+        for (choices, 0..) |c, i| {
+            if (i > 0) list = list ++ ", ";
+            list = list ++ comptimeEscapeSqlLiteral(c);
+        }
+        break :blk list ++ ")";
+    };
+
+    const Validator = validation.ChoiceField(choices);
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const allowed_choices: []const []const u8 = choices;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{max_len_val});
+        pub const check_sql: ?[]const u8 = check_in_sql;
+        pub const is_primary: bool = primary_key_val;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const max_len: usize = max_len_val;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (Validator{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// Alias for `ChoiceField`.
+pub const ChoicesField = ChoiceField;
+
+/// Typed floating-point model field (`DOUBLE PRECISION` for `f64`, `REAL` for `f32`) with optional min/max bounds.
+///
+/// Example:
+/// ```zig
+/// score: m.FloatField(.{ .min = 0.0, .max = 100.0, .default = 0.0 }),
+/// ```
+pub fn FloatField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("FloatField", OptsT, &.{
+        "min", "max", "unique", "index", "default", "type",
+    });
+    const T: type = if (@hasField(OptsT, "type")) opts.type else f64;
+    if (@typeInfo(T) != .float) @compileError("models.FloatField .type must be a float type (f32 or f64)");
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (isStringLiteralOrSlice(DefT)) break :blk opts.default;
+        const d: T = opts.default;
+        break :blk std.fmt.comptimePrint("{d}", .{d});
+    } else null;
+
+    const Validator = blk: {
+        const has_min = @hasField(OptsT, "min");
+        const has_max = @hasField(OptsT, "max");
+        if (has_min and has_max) {
+            break :blk validation.FloatField(.{ .min = opts.min, .max = opts.max, .type = T });
+        } else if (has_min) {
+            break :blk validation.FloatField(.{ .min = opts.min, .type = T });
+        } else if (has_max) {
+            break :blk validation.FloatField(.{ .max = opts.max, .type = T });
+        } else {
+            break :blk validation.FloatField(.{ .type = T });
+        }
+    };
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = T;
+        pub const sql_type: []const u8 = if (T == f32) "REAL" else "DOUBLE PRECISION";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const openapi_type: []const u8 = "number";
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: T,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (Validator{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            return .{ .value = try validation.parseJsonValue(T, allocator, source, options) };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// Fixed-precision decimal model field (`NUMERIC(precision, scale)` in SQL, exact `[]const u8` in Zig & JSON).
+/// Ideal for money, prices, and tax rates without floating-point rounding errors.
+///
+/// Example:
+/// ```zig
+/// price: m.DecimalField(.{ .precision = 10, .scale = 2, .default = "0.00" }),
+/// ```
+pub fn DecimalField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("DecimalField", OptsT, &.{
+        "precision", "scale", "unique", "index", "default",
+    });
+    const precision_val: u16 = if (@hasField(OptsT, "precision")) opts.precision else 10;
+    const scale_val: u16 = if (@hasField(OptsT, "scale")) opts.scale else 2;
+    if (precision_val == 0) @compileError("models.DecimalField .precision must be >= 1");
+    if (scale_val > precision_val) @compileError("models.DecimalField .scale cannot exceed .precision");
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk opts.default;
+        if (isStringLiteralOrSlice(DefT)) break :blk opts.default;
+        @compileError("DecimalField .default must be a numeric string (e.g. \"0.00\") or a Zig generator function");
+    } else null;
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const precision: u16 = precision_val;
+        pub const scale: u16 = scale_val;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("NUMERIC({d}, {d})", .{ precision_val, scale_val });
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = "decimal";
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            if (self.value.len == 0) return "Decimal value cannot be empty";
+            var idx: usize = 0;
+            if (self.value[0] == '-' or self.value[0] == '+') idx = 1;
+            if (idx >= self.value.len) return "Invalid decimal number";
+
+            var int_digits: usize = 0;
+            var frac_digits: usize = 0;
+            var seen_dot = false;
+            for (self.value[idx..]) |c| {
+                if (c == '.') {
+                    if (seen_dot) return "Invalid decimal number";
+                    seen_dot = true;
+                } else if (std.ascii.isDigit(c)) {
+                    if (seen_dot) frac_digits += 1 else int_digits += 1;
+                } else {
+                    return "Invalid decimal number";
+                }
+            }
+            if (int_digits == 0 and frac_digits == 0) return "Invalid decimal number";
+            if (frac_digits > scale_val) return "Too many decimal places";
+            if (int_digits + frac_digits > precision_val) return "Decimal exceeds maximum precision";
+            return null;
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// URL-safe slug model field (`VARCHAR(max_len)` in SQL) with lowercase `a-z`, `0-9`, `-` validation.
+///
+/// Example:
+/// ```zig
+/// slug: m.SlugField(.{ .max_len = 80, .unique = true }),
+/// ```
+pub fn SlugField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("SlugField", OptsT, &.{
+        "min_len", "max_len", "primary_key", "unique", "index", "default",
+    });
+    const min_len_val: usize = if (@hasField(OptsT, "min_len")) opts.min_len else 1;
+    const max_len_val: u16 = if (@hasField(OptsT, "max_len")) opts.max_len else 100;
+    const primary_key_val: bool = if (@hasField(OptsT, "primary_key")) opts.primary_key else false;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| comptimeEscapeSqlLiteral(d) else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk comptimeEscapeSqlLiteral(opts.default);
+        @compileError("SlugField .default must be a string literal or a Zig generator function");
+    } else null;
+
+    const Validator = validation.SlugField(.{ .min_len = min_len_val, .max_len = max_len_val });
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{max_len_val});
+        pub const is_primary: bool = primary_key_val;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const min_len: usize = min_len_val;
+        pub const max_len: usize = max_len_val;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (Validator{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// HTTP/HTTPS URL model field (`VARCHAR(max_len)` in SQL, default `2048`) with URI validation and OpenAPI `format: "uri"`.
+///
+/// Example:
+/// ```zig
+/// website: ?m.UrlField(.{}) = null,
+/// ```
+pub fn UrlField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("UrlField", OptsT, &.{
+        "max_len", "unique", "index", "default",
+    });
+    const max_len_val: u16 = if (@hasField(OptsT, "max_len")) opts.max_len else 2048;
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| comptimeEscapeSqlLiteral(d) else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk comptimeEscapeSqlLiteral(opts.default);
+        @compileError("UrlField .default must be a string literal or a Zig generator function");
+    } else null;
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = std.fmt.comptimePrint("VARCHAR({d})", .{max_len_val});
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const max_len: usize = max_len_val;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = "uri";
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            if (self.value.len > max_len_val) return "URL is too long";
+            return (validation.UrlField{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// Phone number model field (`VARCHAR(20)` in SQL) with E.164/formatted phone validation.
+///
+/// Example:
+/// ```zig
+/// phone: ?m.PhoneField(.{ .unique = true }) = null,
+/// ```
+pub fn PhoneField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("PhoneField", OptsT, &.{
+        "unique", "index", "default",
+    });
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| comptimeEscapeSqlLiteral(d) else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk comptimeEscapeSqlLiteral(opts.default);
+        @compileError("PhoneField .default must be a string literal or a Zig generator function");
+    } else null;
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = "VARCHAR(20)";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const max_len: usize = 20;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (validation.PhoneField{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// ISO-8601 calendar date model field (`DATE` in SQL, `YYYY-MM-DD` `[]const u8` in Zig & JSON).
+///
+/// Example:
+/// ```zig
+/// birth_date: ?m.DateField(.{ .index = true }) = null,
+/// ```
+pub fn DateField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("DateField", OptsT, &.{
+        "unique", "index", "default",
+    });
+    const unique_val: bool = if (@hasField(OptsT, "unique")) opts.unique else false;
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        const def_str: ?[]const u8 = if (@typeInfo(DefT) == .optional)
+            opts.default
+        else if (isStringLiteralOrSlice(DefT))
+            opts.default
+        else
+            @compileError("DateField .default must be a SQL expression / YYYY-MM-DD string or a Zig generator function");
+        if (def_str) |d| {
+            if (std.ascii.eqlIgnoreCase(d, "CURRENT_DATE")) break :blk "CURRENT_DATE";
+            break :blk comptimeEscapeSqlLiteral(d);
+        }
+        break :blk null;
+    } else null;
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = "DATE";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = unique_val;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const max_len: usize = 10;
+        pub const openapi_type: []const u8 = "string";
+        pub const openapi_format: ?[]const u8 = "date";
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            return (validation.DateField{ .value = self.value }).validate();
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// JSON document model field (`JSONB` in SQL, raw JSON `[]const u8` in Zig) with JSON syntax validation.
+///
+/// Example:
+/// ```zig
+/// metadata: m.JsonField(.{ .default = "{}" }),
+/// ```
+pub fn JsonField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("JsonField", OptsT, &.{
+        "default", "index",
+    });
+    const index_val: bool = if (@hasField(OptsT, "index")) opts.index else false;
+    const has_fn = comptime @hasField(OptsT, "default") and isCallableDefault(@TypeOf(opts.default));
+    const default_sql_val: ?[]const u8 = if (@hasField(OptsT, "default") and !has_fn) blk: {
+        const DefT = @TypeOf(opts.default);
+        if (DefT == @TypeOf(null)) break :blk null;
+        if (@typeInfo(DefT) == .optional) break :blk if (opts.default) |d| comptimeEscapeSqlLiteral(d) else null;
+        if (isStringLiteralOrSlice(DefT)) break :blk comptimeEscapeSqlLiteral(opts.default);
+        @compileError("JsonField .default must be a JSON string literal (e.g. \"{}\") or a Zig generator function");
+    } else null;
+
+    return struct {
+        pub const is_db_field = true;
+        pub const is_validated_field = true;
+        pub const ValueType = []const u8;
+        pub const sql_type: []const u8 = "JSONB";
+        pub const is_primary: bool = false;
+        pub const is_unique: bool = false;
+        pub const is_indexed: bool = index_val;
+        pub const default_sql: ?[]const u8 = default_sql_val;
+        pub const default_fn = if (has_fn) opts.default else null;
+        pub const openapi_type: []const u8 = "object";
+        pub const openapi_format: ?[]const u8 = null;
+
+        value: []const u8,
+
+        pub fn validate(self: @This()) ?[]const u8 {
+            if (self.value.len == 0) return "JSON value cannot be empty";
+            var scanner = std.json.Scanner.initCompleteInput(std.heap.page_allocator, self.value);
+            defer scanner.deinit();
+            scanner.skipValue() catch return "Invalid JSON value";
+            const next = scanner.next() catch return "Invalid JSON value";
+            if (next != .end_of_document) return "Invalid JSON value";
+            return null;
+        }
+
+        pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !@This() {
+            const raw = try validation.parseJsonValue([]const u8, allocator, source, options);
+            return .{ .value = raw };
+        }
+
+        pub fn jsonStringify(self: @This(), jw: anytype) !void {
+            try validation.stringifyJsonValue(self.value, jw);
+        }
+    };
+}
+
+/// Shorthand 64-bit integer model field (`BIGINT` in SQL, `i64` in Zig).
+pub fn BigIntField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("BigIntField", OptsT, &.{
+        "min", "max", "primary_key", "unique", "index", "default",
+    });
+    return IntField(.{
+        .type = i64,
+        .min = if (@hasField(OptsT, "min")) opts.min else std.math.minInt(i64),
+        .max = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(i64),
+        .primary_key = if (@hasField(OptsT, "primary_key")) opts.primary_key else false,
+        .unique = if (@hasField(OptsT, "unique")) opts.unique else false,
+        .index = if (@hasField(OptsT, "index")) opts.index else false,
+        .default = if (@hasField(OptsT, "default")) opts.default else null,
+    });
+}
+
+/// Shorthand 16-bit integer model field (`SMALLINT` in SQL, `i16` in Zig).
+pub fn SmallIntField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("SmallIntField", OptsT, &.{
+        "min", "max", "primary_key", "unique", "index", "default",
+    });
+    return IntField(.{
+        .type = i16,
+        .min = if (@hasField(OptsT, "min")) opts.min else std.math.minInt(i16),
+        .max = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(i16),
+        .primary_key = if (@hasField(OptsT, "primary_key")) opts.primary_key else false,
+        .unique = if (@hasField(OptsT, "unique")) opts.unique else false,
+        .index = if (@hasField(OptsT, "index")) opts.index else false,
+        .default = if (@hasField(OptsT, "default")) opts.default else null,
+    });
+}
+
+/// Shorthand non-negative integer model field (`INTEGER` in SQL, `i32` with `min >= 0`).
+pub fn PositiveIntField(comptime opts: anytype) type {
+    const OptsT = @TypeOf(opts);
+    comptime checkAllowedOpts("PositiveIntField", OptsT, &.{
+        "max", "unique", "index", "default", "type",
+    });
+    const T: type = if (@hasField(OptsT, "type")) opts.type else i32;
+    return IntField(.{
+        .type = T,
+        .min = 0,
+        .max = if (@hasField(OptsT, "max")) opts.max else std.math.maxInt(T),
+        .unique = if (@hasField(OptsT, "unique")) opts.unique else false,
+        .index = if (@hasField(OptsT, "index")) opts.index else false,
+        .default = if (@hasField(OptsT, "default")) opts.default else null,
+    });
+}
+
 // ============================================================================
 // Comptime Auto-DDL Generator (Django-style: Struct -> CREATE TABLE SQL)
 // ============================================================================
@@ -649,6 +1252,12 @@ pub fn createTableSql(comptime T: type) []const u8 {
 
             sql = sql ++ "    " ++ field_name ++ " " ++ col_sql_type;
             sql = sql ++ columnConstraintSuffix(is_primary, is_nullable, is_unique, default_expr);
+
+            if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "check_sql")) {
+                if (BaseT.check_sql) |chk| {
+                    sql = sql ++ " CHECK (" ++ field_name ++ " " ++ chk ++ ")";
+                }
+            }
 
             if (@typeInfo(BaseT) == .@"struct" and @hasDecl(BaseT, "is_foreign_key")) {
                 fk_clauses = fk_clauses ++ ",\n    FOREIGN KEY (" ++ field_name ++ ") REFERENCES " ++ BaseT.fk_table ++ "(" ++ BaseT.fk_column ++ ")";
@@ -710,6 +1319,7 @@ pub const Column = struct {
     is_unique: bool = false,
     is_nullable: bool = false,
     default_expr: ?[]const u8 = null,
+    check_expr: ?[]const u8 = null,
 
     pub fn primary(self: *Column) *Column {
         self.is_primary = true;
@@ -727,6 +1337,10 @@ pub const Column = struct {
         self.default_expr = expr;
         return self;
     }
+    pub fn check(self: *Column, expr: []const u8) *Column {
+        self.check_expr = expr;
+        return self;
+    }
 };
 
 fn appendColumnConstraints(
@@ -741,6 +1355,11 @@ fn appendColumnConstraints(
     if (col.default_expr) |def| {
         try buf.appendSlice(allocator, " DEFAULT ");
         try buf.appendSlice(allocator, def);
+    }
+    if (col.check_expr) |chk| {
+        try buf.appendSlice(allocator, " CHECK (");
+        try buf.appendSlice(allocator, chk);
+        try buf.append(allocator, ')');
     }
 }
 
@@ -794,8 +1413,44 @@ pub const Blueprint = struct {
     pub fn bigInt(self: *Blueprint, name: []const u8) !*Column {
         return self.addCol(name, "BIGINT");
     }
+    pub fn smallInt(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "SMALLINT");
+    }
+    pub fn float(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "DOUBLE PRECISION");
+    }
+    pub fn decimal(self: *Blueprint, name: []const u8, precision: u16, scale: u16) !*Column {
+        return self.addCol(name, try std.fmt.allocPrint(self.allocator, "NUMERIC({d}, {d})", .{ precision, scale }));
+    }
     pub fn boolean(self: *Blueprint, name: []const u8) !*Column {
         return self.addCol(name, "BOOLEAN");
+    }
+    pub fn date(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "DATE");
+    }
+    pub fn json(self: *Blueprint, name: []const u8) !*Column {
+        return self.addCol(name, "JSONB");
+    }
+    pub fn choice(self: *Blueprint, name: []const u8, choices: []const []const u8) !*Column {
+        try validateIdentifier(name);
+        var max_len: usize = 1;
+        var chk: std.ArrayList(u8) = .empty;
+        errdefer chk.deinit(self.allocator);
+        try chk.appendSlice(self.allocator, name);
+        try chk.appendSlice(self.allocator, " IN (");
+        for (choices, 0..) |c, i| {
+            if (c.len > max_len) max_len = c.len;
+            if (i > 0) try chk.appendSlice(self.allocator, ", ");
+            try chk.append(self.allocator, '\'');
+            for (c) |ch| {
+                if (ch == '\'') try chk.appendSlice(self.allocator, "''") else try chk.append(self.allocator, ch);
+            }
+            try chk.append(self.allocator, '\'');
+        }
+        try chk.append(self.allocator, ')');
+        const col = try self.addCol(name, try std.fmt.allocPrint(self.allocator, "VARCHAR({d})", .{max_len}));
+        col.check_expr = try chk.toOwnedSlice(self.allocator);
+        return col;
     }
     pub fn timestamp(self: *Blueprint, name: []const u8) !*Column {
         return self.addCol(name, "TIMESTAMPTZ");
