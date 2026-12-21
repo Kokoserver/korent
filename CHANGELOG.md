@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.7 - 2026-12-21
+
+### Fixed
+- **Graceful Ctrl+C shutdown segfault**: Guarded `server.stop()` with an atomic swap (`active_server.swap(null, .acq_rel)`) and `stop_in_progress` fence so `http.zig`'s non-idempotent `stop()` is never called twice or raced against `server.deinit()` on Windows/POSIX Ctrl+C.
+- **Windows CLI updater collision**: `install.ps1` now uses unique `.old.<pid>.<timestamp>` backup filenames so `korent update` never fails when an older `korent.exe` process is still running.
+
 ## v0.16.6 - 2026-12-21
 
 ### Added
