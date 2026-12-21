@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.3 - 2026-12-21
+
+### Fixed
+- **Starter `build.zig.zon` fingerprint**: Both `korent new` and `korent install` now generate a `build.zig.zon` with a valid Zig `.fingerprint` (CRC-32 of `.name` + random ID).
+- **Modular scaffold compilation**: Added `Env.getOptional` and exposed `pub const config` / `DatabaseConfig` on the root `korent` module so freshly scaffolded modular apps compile out of the box with `korent dev` / `zig build run`.
+
 ## v0.16.2 - 2026-12-21
 
 ### Added

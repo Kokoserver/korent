@@ -446,7 +446,13 @@ pub fn scaffoldAppWithTemplateInDir(
     const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ project_name, project_name });
     defer allocator.free(build_zig);
 
+    const zon_pkg_name = try toZonPackageName(allocator, project_name);
+    defer allocator.free(zon_pkg_name);
+    const build_zig_zon = try renderStarterBuildZigZon(io, allocator, zon_pkg_name);
+    defer allocator.free(build_zig_zon);
+
     try writeFileInDir(io, allocator, base_dir, &.{target_dir}, "build.zig", build_zig);
+    try writeFileInDir(io, allocator, base_dir, &.{target_dir}, "build.zig.zon", build_zig_zon);
     try writeFileInDir(io, allocator, base_dir, &.{target_dir}, ".gitignore", templates.gitignore);
 
     // Step 3: Write either the minimal single-file starter or the full scalable layout.
@@ -554,6 +560,68 @@ pub fn scaffoldAppWithTemplateInDir(
             }
         },
     }
+}
+
+/// Generates a valid Zig `build.zig.zon` package fingerprint for `pkg_name`:
+/// upper 32 bits = IEEE CRC-32 of `pkg_name`, lower 32 bits = random non-zero, non-max ID.
+pub fn generateZonFingerprint(io: std.Io, pkg_name: []const u8) u64 {
+    var id: u32 = 0;
+    while (id == 0 or id == std.math.maxInt(u32)) {
+        var bytes: [4]u8 = undefined;
+        io.random(&bytes);
+        id = std.mem.readInt(u32, &bytes, .little);
+    }
+    const checksum: u32 = std.hash.Crc32.hash(pkg_name);
+    return (@as(u64, checksum) << 32) | @as(u64, id);
+}
+
+/// Renders a starter `build.zig.zon` with a valid `.name` and `.fingerprint`.
+pub fn renderStarterBuildZigZon(io: std.Io, allocator: std.mem.Allocator, pkg_name: []const u8) ![]u8 {
+    const fingerprint = generateZonFingerprint(io, pkg_name);
+    return std.fmt.allocPrint(allocator,
+        \\.{{
+        \\    .name = .{s},
+        \\    .version = "0.1.0",
+        \\    .fingerprint = 0x{x:0>16},
+        \\    .minimum_zig_version = "0.17.0",
+        \\    .dependencies = .{{}},
+        \\    .paths = .{{
+        \\        "build.zig",
+        \\        "build.zig.zon",
+        \\        "src",
+        \\    }},
+        \\}}
+        \\
+    , .{ pkg_name, fingerprint });
+}
+
+fn toZonPackageName(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    for (raw) |c| {
+        if (out.items.len >= 32) break;
+        if (std.ascii.isAlphanumeric(c)) {
+            try out.append(allocator, std.ascii.toLower(c));
+        } else if (c == '-' or c == '_') {
+            if (out.items.len > 0 and out.items[out.items.len - 1] != '_') {
+                try out.append(allocator, '_');
+            }
+        }
+    }
+    while (out.items.len > 0 and out.items[out.items.len - 1] == '_') {
+        _ = out.pop();
+    }
+    if (out.items.len == 0) {
+        out.deinit(allocator);
+        return allocator.dupe(u8, "app");
+    }
+    if (std.ascii.isDigit(out.items[0])) {
+        const prefixed = try std.fmt.allocPrint(allocator, "app_{s}", .{out.items});
+        out.deinit(allocator);
+        return prefixed;
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 fn isCurrentDirTarget(app_name: []const u8) bool {
@@ -1217,20 +1285,12 @@ pub fn runInstallArgs(io: std.Io, allocator: std.mem.Allocator, args: anytype) !
         break :blk true;
     };
     if (!zon_exists) {
-        const starter_zon =
-            \\.{
-            \\    .name = .app,
-            \\    .version = "0.1.0",
-            \\    .minimum_zig_version = "0.17.0",
-            \\    .dependencies = .{},
-            \\    .paths = .{
-            \\        "build.zig",
-            \\        "build.zig.zon",
-            \\        "src",
-            \\    },
-            \\}
-            \\
-        ;
+        const dir_name = try deriveAppNameFromDir(io, allocator, std.Io.Dir.cwd());
+        defer allocator.free(dir_name);
+        const zon_pkg_name = try toZonPackageName(allocator, dir_name);
+        defer allocator.free(zon_pkg_name);
+        const starter_zon = try renderStarterBuildZigZon(io, allocator, zon_pkg_name);
+        defer allocator.free(starter_zon);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "build.zig.zon", .data = starter_zon });
         std.debug.print("Created build.zig.zon\n", .{});
     }
