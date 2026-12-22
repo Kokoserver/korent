@@ -21,8 +21,12 @@ Declare extractors as handler parameters. Korent derives route metadata at compi
 - `*korent.Context`: request/response helpers (`ok`, `created`, `noContent`, `err`, `notFound`, `cookie`, `setCookie`, `sendSse`).
 - Path parameters (`u64`, `i64`, `bool`, `[]const u8`, `korent.Uuid`) matched positionally against `:param` segments (`400` on invalid format).
 - `korent.Body(T)`: JSON request body parsed + validated (`400` on bad JSON, `422` on validation errors with dotted/indexed paths).
+- `korent.Form(T)` parses validated URL-encoded form data from an HTML form or an API client.
+- `korent.XmlBody(T)` parses and validates an XML request body.
 - `korent.QueryParams(T)`: typed URL query string with defaults and `?T` optionals.
 - `korent.AuthUser`, `korent.RequireRole("admin")` & `korent.RequirePermission("posts:write")`: JWT authentication and role/permission checks (`401`/`403`) with optional Redis revocation checks.
+
+Call `.unwrap()` on a body, form, XML body, or query extractor to access plain Zig values such as `input.email`. See [Unwrap validated input](validation.md#unwrap-validated-input).
 
 ## Middleware
 
