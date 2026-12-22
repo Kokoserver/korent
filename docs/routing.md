@@ -14,9 +14,9 @@
 
 For example, export `pub const routes = korent.Routes(.{ korent.Get("", listPosts) });` from `routes/posts.zig`, then mount it with `korent.Include("/posts", @import("routes/posts.zig").routes)`.
 
-## Comptime Extractors
+## Request extractors
 
-Declare extractors directly as handler parameters. Korent parses, validates, and documents them in OpenAPI automatically:
+Declare extractors as handler parameters. Korent derives route metadata at compile time, then parses and validates incoming values when a request arrives.
 
 - `*korent.Context`: request/response helpers (`ok`, `created`, `noContent`, `err`, `notFound`, `cookie`, `setCookie`, `sendSse`).
 - Path parameters (`u64`, `i64`, `bool`, `[]const u8`, `korent.Uuid`) matched positionally against `:param` segments (`400` on invalid format).
@@ -29,6 +29,6 @@ Declare extractors directly as handler parameters. Korent parses, validates, and
 - **Global**: `.middleware = &.{ myMiddleware }` in `Korent(.{ ... })`.
 - **Per-route**: `korent.Guard(myMiddleware, korent.Get("/secret", handler))`.
 - Return `true` to continue, or `false` after writing a response.
-- When using cookie-based authentication on state-changing routes, add `korent.csrfProtect(&.{ ... })` to the middleware list.
+- For cookie-authenticated requests that change application state, configure CSRF protection for the application or attach the appropriate middleware to the routes.
 - JWT secrets must contain at least 32 bytes; generate a random secret and set `JWT_SECRET` rather than using a source-code fallback.
 - Configured Redis rate limiting fails closed with `503` if Redis is unavailable. It keys by the socket peer IP (not `X-Forwarded-For`); behind a proxy, requests share the proxy's bucket.

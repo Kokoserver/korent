@@ -15,17 +15,17 @@ Korent provides a unified `korent.Cache` interface backed by either an in-proces
 .cache = korent.RedisCacheWith(.{ .url = "redis://127.0.0.1:6379/1" }),
 ```
 
-## Usage (`get`, `set`, `delete`, `getOrSet`)
+## Read, write, and evict cache entries
 
 ```zig
 const cache = ctx.cache orelse return error.CacheNotConfigured;
 
-try cache.set("homepage:stats", "{\"users\":42}", 60); // 60s TTL
-if (try cache.get(ctx.arena, "homepage:stats")) |cached| {
-    return ctx.ok(cached);
-}
-try cache.delete("homepage:stats");
+try cache.set(ctx.arena, "homepage:status", "online", 60);
+const cached = try cache.get(ctx.arena, "homepage:status");
+try cache.del(ctx.arena, "homepage:status");
 
 // Typed read-through helper:
 const stats = try cache.getOrSet(Stats, ctx.arena, "stats:v1", 120, ctx, fetchStats);
 ```
+
+`get` returns `null` on a cache miss. For structured data, use `setJson` and `getJson`, or pass a loader to `getOrSet`. The loader runs only on a cache miss.

@@ -36,4 +36,4 @@ fn createPost(ctx: *korent.Context, access: korent.RequirePermission("posts:writ
 - Add `user: korent.AuthUser` for any authenticated user (`401` on missing/invalid/expired/revoked token).
 - Add `admin: korent.RequireRole("admin")` to enforce role membership (`403` on mismatch).
 - Add `access: korent.RequirePermission("posts:write")` to enforce a specific JWT permission (`403` if absent).
-- On logout, call `try ctx.revokeToken(user.jti.?, 3600)` when Redis is configured; subsequent requests with that token are automatically rejected with `401`.
+- When Redis is configured, use `ctx.revokeToken(jti, ttl_seconds)` to revoke an access token that has a `jti` claim. Check the optional claim before calling, and keep the revocation entry for at least the token's remaining lifetime. For browser logout, clear the auth cookies with `ctx.clearAuthCookies()`.

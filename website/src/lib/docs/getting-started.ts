@@ -3,60 +3,79 @@ import type { DocPage } from './types';
 export const gettingStartedDocs: DocPage[] = [
 	{
 		slug: 'quickstart',
-		title: 'First Steps',
+		title: 'Quickstart',
 		group: 'Getting Started',
 		description:
-			'Install Korent in a Zig 0.17.0 project, run your first API, inspect automatic OpenAPI docs at `/docs`, and understand every line step by step.',
+			'Create a project with Zig 0.17.0, run a local JSON API, and open its generated OpenAPI documentation.',
 		sections: [
 			{
 				id: 'requirements',
-				heading: 'Installation',
+				heading: 'Install the Korent CLI',
 				paragraphs: [
-					'Korent targets **Zig 0.17.x** on `main` (with **Zig 0.16.0** preserved on the `zig-0.16.0` branch / `v0.10.0`). You add it to any Zig project using `zig fetch`. There is no CMake, no external C runtime, and no separate code generation step required to compile your server.'
+					'Install **Zig 0.17.0** and confirm it with `zig version`. Prebuilt Korent CLI binaries are available for x86-64 Linux, x86-64 Windows, and Apple silicon macOS. [Download a release](https://github.com/Kokoserver/korent/releases).'
 				],
 				table: {
-					headers: ['Zig', 'Korent', 'Branch', 'Status'],
+					headers: ['Zig', 'Korent'],
 					rows: [
-						['`0.17.x`', 'Unpublished', '`main`', 'Development'],
-						['`0.17.x`', `\`v${__KORENT_VERSION__}\``, 'Release tag', '**Latest**'],
-						['`0.16.0`', '`v0.10.0`', '`zig-0.16.0`', 'Legacy']
+						['`0.17.0`', 'Current release line'],
+						['`0.16.0`', '`v0.10.0` (legacy)']
 					]
 				},
 				code: [
 					{
 						lang: 'bash',
-						title: 'Install the korent CLI (optional)',
-						code: `# macOS / Linux
-curl -fsSL https://kokoserver.github.io/korent/install.sh | sh
-
-# Windows (PowerShell)
-irm https://kokoserver.github.io/korent/install.ps1 | iex
-
-# Scaffold a new project
-korent new my-api`
+						title: 'Linux and macOS',
+						code: `curl -fsSL https://kokoserver.github.io/korent/install.sh | sh
+korent version`
+					},
+					{
+						lang: 'powershell',
+						title: 'Windows PowerShell',
+						code: `irm https://kokoserver.github.io/korent/install.ps1 | iex
+korent version`
 					},
 					{
 						lang: 'bash',
-						title: 'Update or uninstall the korent CLI',
-						code: `# Update to the latest CLI release (or a specific tag)
-korent update
-korent update v${__KORENT_VERSION__}
-
-# Uninstall on macOS / Linux
-curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
-
-# Uninstall on Windows (PowerShell)
-irm https://kokoserver.github.io/korent/uninstall.ps1 | iex`
-					},
+						title: 'Build from source',
+						code: `git clone https://github.com/Kokoserver/korent.git
+cd korent
+zig build cli`
+					}
+				]
+			},
+			{
+				id: 'scaffold',
+				heading: 'Create and run a project',
+				paragraphs: [
+					'The simple starter runs without a database or Redis. Run `korent install` inside the generated project to add the framework dependency, then start the server.'
+				],
+				code: [
 					{
 						lang: 'bash',
-						title: 'Or add Korent to an existing Zig project',
-						code: `mkdir my-api && cd my-api
-zig init
-# Zig 0.17.x (latest)
-zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"
-# Zig 0.16.0
-# zig fetch --save "git+https://github.com/Kokoserver/korent#v0.10.0"`
+						title: 'Scaffold and start the API',
+						code: `korent new my-api --simple
+cd my-api
+korent install
+zig build run -- serve`
+					}
+				],
+				bullets: [
+					'Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) for the JSON response.',
+					'Open [the API reference](http://127.0.0.1:8080/docs) or [the OpenAPI document](http://127.0.0.1:8080/openapi.json).',
+					'Use `korent dev` for automatic rebuilds and restarts during development.'
+				]
+			},
+			{
+				id: 'existing-project',
+				heading: 'Add Korent to an existing Zig project',
+				paragraphs: [
+					'Run `zig fetch` from a project with a `build.zig.zon`. Choose a published Korent tag compatible with your Zig version. Add the module after creating your executable, using the same `target` and `optimize` options.'
+				],
+				code: [
+					{
+						lang: 'bash',
+						title: 'Fetch the dependency',
+						code: `zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"`
 					},
 					{
 						lang: 'zig',
@@ -67,13 +86,6 @@ zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__
 });
 
 exe.root_module.addImport("korent", korent_dep.module("korent"));`
-					}
-				],
-				callouts: [
-					{
-						kind: 'tip',
-						title: 'Scaffold a ready-to-run project',
-						body: 'If you have the `korent` CLI installed, run `korent new my-service` for a modular domain layout (`src/configs/`, `src/urls.zig`, `src/apps/<domain>/`) or `korent new my-service --simple` for a single-file starter.'
 					}
 				]
 			},
@@ -94,14 +106,13 @@ const Greeting = struct {
     message: []const u8,
 };
 
-fn hello(_: *korent.Context) !Greeting {
+fn hello() !Greeting {
     return .{ .message = "Hello from Korent!" };
 }
 
 pub fn main(init: std.process.Init) !void {
     var app = korent.Korent(.{
         .port = 8080,
-        .debug = true,
         .docs = korent.Docs(.{
             .title = "My API",
             .version = "0.1.0",
@@ -121,7 +132,7 @@ pub fn main(init: std.process.Init) !void {
 				id: 'run-it',
 				heading: 'Run the Server',
 				paragraphs: [
-					'Start the server with `zig build run`. By default, `app.run(init)` dispatches the `serve` subcommand and binds to `127.0.0.1:8080`.'
+					'If your build defines a `run` step, start the server with `zig build run`. Otherwise, run `zig build` and start the executable in `zig-out/bin/`. This example listens on `127.0.0.1:8080`.'
 				],
 				code: [
 					{
@@ -176,14 +187,14 @@ curl http://127.0.0.1:8080/`
 							'Returning `!Greeting` tells Korent both how to serialize the HTTP 200 JSON body at runtime and what JSON schema to emit in OpenAPI and `gen:ts`.'
 					},
 					{
-						title: 'Write a handler receiving `*korent.Context`',
+						title: 'Declare the inputs your handler needs',
 						detail:
-							'Every handler takes `*korent.Context` as its first parameter. It owns a per-request memory arena (`ctx.arena`) that is freed automatically when the response finishes.'
+							'This handler takes no inputs. Add `*korent.Context` when you need request or response helpers, or declare typed extractors such as `korent.Body(T)` for validated request data.'
 					},
 					{
 						title: 'Configure the app with `korent.Korent(.{ ... })`',
 						detail:
-							'Every subsystem (`db`, `redis`, `auth`, `storage`, `cache`, `cors`, `csrf`, `docs`, `templates`) is opt-in. Unconfigured subsystems add zero runtime overhead.'
+							'Configure the subsystems your app uses. This example enables OpenAPI documentation and registers one route.'
 					},
 					{
 						title: 'Dispatch via `app.run(init)`',
@@ -194,8 +205,8 @@ curl http://127.0.0.1:8080/`
 				callouts: [
 					{
 						kind: 'check',
-						title: 'Recap',
-						body: 'You installed Korent, created a typed JSON endpoint, started the server, and got live interactive OpenAPI 3.1 docs at `/docs`. Next, read [Core Concepts](/docs/core-concepts) for a 5-minute mental model, or jump into [Configuration, Env & Lifecycle](/docs/configuration).'
+						title: 'Next steps',
+						body: 'Read [Core Concepts](/docs/core-concepts) for request handling and memory ownership, or [Configuration and Lifecycle](/docs/configuration) to configure application services.'
 					}
 				]
 			}
@@ -206,13 +217,20 @@ curl http://127.0.0.1:8080/`
 		title: 'Core Concepts',
 		group: 'Getting Started',
 		description:
-			'A plain-English 5-minute overview of how Korent handles per-request memory (`ctx.arena`), shared resources (`AppState`), the request lifecycle, and end-to-end testing.',
+			'How Korent handles requests, owns memory, shares resources, and tests routes.',
 		sections: [
+			{
+				id: 'design-influences',
+				heading: 'Design influences',
+				paragraphs: [
+					'Korent draws significant inspiration from Ravyn, a Python web framework. That influence is especially visible in declarative routing, composable route groups, and modular application structure. [Ravyn documentation](https://www.ravyn.dev/)'
+				]
+			},
 			{
 				id: 'request-lifecycle',
 				heading: 'How a Request Flows Through Korent',
 				paragraphs: [
-					'Every incoming HTTP request moves through a predictable pipeline before and after your handler runs. You only pay for the features you turn on in `korent.Korent(.{ ... })`.'
+					'Korent runs middleware and validates handler inputs before calling a matched route. It then serializes the result or sends the response the handler wrote.'
 				],
 				steps: [
 					{
@@ -256,13 +274,13 @@ curl http://127.0.0.1:8080/`
 				id: 'shared-resources',
 				heading: 'Shared Resources (`AppState` & `Context`)',
 				paragraphs: [
-					'Connections that should stay open across requests (PostgreSQL, SQLite, MySQL, Redis, S3 storage, caches, and templates) are opened once at startup and attached to `Context` for every handler.'
+					'Korent initializes configured services at startup and exposes the relevant handles through `Context`. Application-defined state is available through `ctx.appState(T)`.'
 				],
 				table: {
 					headers: ['Field on `ctx`', 'What It Gives You'],
 					rows: [
 						['`ctx.arena`', 'Per-request arena allocator (automatically freed after response).'],
-						['`ctx.db`', 'Unified `korent.Db` handle for PostgreSQL, SQLite3, or MySQL.'],
+						['`ctx.db`', 'Optional request-scoped database handle for PostgreSQL, SQLite, or MySQL.'],
 						['`ctx.cache`', 'Configured in-memory or Redis TTL cache (`get`, `set`, `getOrSet`).'],
 						['`ctx.jobs`', 'Background job queue (`enqueue`, `enqueueIn`, `replayDeadLetters`).'],
 						['`ctx.storage`', 'Local disk or S3-compatible object storage (`put`, `get`, `presign`).'],
@@ -272,14 +290,14 @@ curl http://127.0.0.1:8080/`
 			},
 			{
 				id: 'end-to-end-example',
-				heading: 'Putting It All Together (Model + Route + Test)',
+				heading: 'Test a route with in-memory SQLite',
 				paragraphs: [
-					'Here is a complete vertical slice: one model, one validated `POST` route, and an in-memory test that runs in milliseconds without starting a TCP server or Docker container.'
+					'This example creates a SQLite schema, sends a validated `POST` request through `TestClient`, and verifies the created response.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Complete vertical slice with SQLite and TestClient',
+						title: 'Model, handler, and test',
 						code: `const std = @import("std");
 const korent = @import("korent");
 const m = korent.models;
@@ -298,30 +316,32 @@ const CreateTask = struct {
 };
 
 fn createTask(ctx: *korent.Context, body: korent.Body(CreateTask)) !void {
-    const task = try korent.Model(Task).create(ctx.db.?, ctx.arena, .{
+    const task = try korent.Model(Task).create(ctx.db, .{
         .title = body.data.title.value,
     });
     try ctx.created(task);
 }
 
 test "POST /tasks validates input and saves to in-memory SQLite" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const db = try korent.db.connect(io, allocator, korent.Sqlite(":memory:"));
+    defer db.deinit();
+    try korent.migrate.runUp(db, allocator, korent.Migrations(.{
+        korent.autoMigration(1, "init_tasks", .{Task}),
+    }));
+
     const routes = korent.Routes(.{
         korent.Post("/tasks", createTask),
     });
-
-    var client = korent.TestClient.init(std.testing.allocator, .{
-        .io = std.testing.io,
-        .db = korent.Sqlite(":memory:"),
-        .migrations = korent.Migrations(.{
-            korent.autoMigration(1, "init_tasks", .{Task}),
-        }),
-    });
-    defer client.deinit();
-
+    var client = korent.TestClient.init(allocator, .{ .io = io, .db = db });
+    const payload = try std.json.Stringify.valueAlloc(allocator, .{ .title = "Write release notes" }, .{});
+    defer allocator.free(payload);
     const res = try client.request(routes, .POST, "/tasks", .{
-        .json_body = .{ .title = "Ship v1.0" },
+        .body = payload,
+        .headers = &.{.{ "content-type", "application/json" }},
     });
-    defer res.deinit(std.testing.allocator);
+    defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u16, 201), res.status);
 }`
@@ -478,7 +498,7 @@ _ = app.beforeStartup(&.{connectInfra})
 				id: 'cli-commands',
 				heading: 'Built-in CLI Commands',
 				paragraphs: [
-					'Every compiled Korent binary is a single multi-purpose executable. Pass subcommands after `--` with `zig build run -- <cmd>` or directly to your release binary.'
+					'Applications that call `app.run(init)` accept subcommands. Pass a subcommand to your application executable or after `--` with `zig build run -- <cmd>`.'
 				],
 				table: {
 					headers: ['Command', 'Description'],
@@ -489,11 +509,23 @@ _ = app.beforeStartup(&.{connectInfra})
 						['`migrate:rollback`', 'Rolls back the most recently applied migration.'],
 						['`worker`', 'Starts the Redis background job worker loop.'],
 						['`gen:ts [out.ts]`', 'Generates a typed TypeScript API client from your Zig routes.'],
-						['`gen:valibot [out.ts]`', 'Generates Valibot v1 runtime schemas from your Zig validation structs.'],
-						['`korent dev --ts api.ts --valibot v.ts`', 'Watches Zig files, restarts server, and re-syncs frontend types.'],
-						['`korent new <name> [--simple]`', 'Scaffolds a new Korent project.']
+						['`gen:valibot [out.ts]`', 'Generates Valibot v1 runtime schemas from your Zig validation structs.']
 					]
 				}
+			},
+			{
+				id: 'project-cli',
+				heading: 'Standalone project CLI',
+				paragraphs: [
+					'Use `korent new` to scaffold a project and `korent install` to fetch its dependency. Use `korent dev` from the app directory to rebuild when Zig sources or root build files change. A change confined to `.env` restarts the app using the existing executable.'
+				],
+				code: [
+					{
+						lang: 'bash',
+						title: 'Watch and regenerate frontend code',
+						code: `korent dev --ts frontend/src/lib/api.ts --valibot frontend/src/lib/schemas.ts`
+					}
+				]
 			}
 		]
 	}

@@ -24,4 +24,4 @@ try ctx.render("posts/show.html", .{ .post = post });
 - Variables & includes: `@set count = items | length`, `@include("partials/nav.html")`
 - Components with slots: `components/Card.kora` using `<slot>` and `<template slot="header">`
 - Named route URLs: `{url_for("posts.show", id=post.id)}`
-- 20 built-in filters: `upper`, `lower`, `capitalize`, `trim`, `length`, `default`, `truncate`, `slugify`, `json`, `urlencode`, `escape`, `join`, `first`, `last`, `reverse`, `sort`, `abs`, `round`, `replace`, `split`.
+- Built-in filters include `safe`, `escape`, `title`, `capitalize`, `lower`, `upper`, `trim`, `urlencode`, `default`, `length`, `join`, `replace`, `truncate`, `first`, `last`, `reverse`, `abs`, `int`, `string`, and `json`.

@@ -15,7 +15,7 @@ Use this skill when writing or modifying applications built with **Korent** (`ht
 - **Observables (reactive events)**: Register listeners in `Config.listeners = korent.Listeners(.{ korent.Listen("user_registered", fn), korent.ListenSync("user.*", fn) })`. Attach `.emit("event")` / `.send("event")` / `.emitMany(&.{ ... })` to routes for auto-emit on `status < 400`, or emit manually via `ctx.emit` / `ctx.emitJson` / `app.emitJson`.
 - **Database & ORM**: Supports PostgreSQL (`korent.Database(.{ .url = ... })`), built-in SQLite3 (`korent.Sqlite("./dev.db")`), and pure-Zig MySQL (`korent.Mysql(.{ ... })`). `UuidField`, `IntField`, `CharField`, `TextField`, and `BoolField` accept `.default` as either a SQL expression/literal (`"gen_random_uuid()"`, `"member"`) **or a Zig generator function** (e.g. `korent.Uuid.v4`, `fn () T`, `fn (std.Io) T`, `fn (std.mem.Allocator) !T`).
 - **Migrations & Seeders**: `Config.models = korent.Models(.{ User, Post })` enables `make:migration <name> --diff`. `Config.seeders = korent.Seeders(.{ korent.Seed("name", fn) })` enables `seed [name]` and `db:reset [--seed]`.
-- **Jobs, Sessions, Compression, Streaming**: `Worker.withRetry(...)`, `Config.schedules = korent.Schedules(...)`, `try ctx.session()`, `Config.compression = korent.Compression(.{})`, `ctx.multipartStream(...)`, and `ctx.sendFileStream(...)`.
+- **Jobs, sessions, compression, and files**: `Worker.withRetry(...)`, `Config.schedules = korent.Schedules(...)`, `try ctx.session()`, `Config.compression = korent.Compression(.{})`, `ctx.saveMultipartTo(dir, opts)`, and `ctx.streamFile(path)`.
 - **Deployment CLI**: `korent deploy <fly|railway|vps> [--app] [--bin] [--region] [--domain]` generates `Dockerfile` + platform config.
 
 ## Per-Page Markdown Documentation

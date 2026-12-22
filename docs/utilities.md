@@ -23,4 +23,4 @@ Enable lock-free Prometheus exposition at `/metrics`:
 .metrics_path = "/metrics",
 ```
 
-Tracks total requests, in-flight requests, status-code buckets (`2xx`/`3xx`/`4xx`/`5xx`), and latency histograms.
+Tracks total requests, in-flight requests, response counts by status class, and cumulative request duration in milliseconds.

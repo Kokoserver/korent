@@ -1,17 +1,29 @@
-# Configuration, Env & Lifecycle (`src/core/config.zig`, `env.zig`, `lifecycle.zig`)
+# Configuration and lifecycle
 
 ## Loading Environment Variables (`korent.Env`)
 
 Load `.env` files (with OS environment variables taking precedence):
 
 ```zig
+const std = @import("std");
+const korent = @import("korent");
+
 pub fn main(init: std.process.Init) !void {
     var env = try korent.Env.load(init, ".env");
     defer env.deinit();
 
     const port = env.getInt(u16, "PORT", 8080);
     const debug = env.getBool("DEBUG", false);
-    const db_url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }) orelse "sqlite://./dev.db";
+    const db_url = env.getAny(&.{ "DATABASE_URL", "POSTGRES_URL" }, "sqlite://./dev.db");
+
+    var app = korent.Korent(.{
+        .port = port,
+        .debug = debug,
+        .db = korent.Database(.{ .url = db_url }),
+        .routes = korent.Routes(.{}),
+    });
+    defer app.deinit();
+    try app.run(init);
 }
 ```
 

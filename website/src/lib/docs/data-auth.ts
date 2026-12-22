@@ -834,7 +834,7 @@ _ = try ctx.setAuthCookies(sub, user.role);`
 						lang: 'zig',
 						title: 'Role guards, CurrentUser(User), and Redis logout revocation',
 						code: `fn getProfile(_: *korent.Context, current: korent.CurrentUser(User)) !User {
-    return current.user;
+    return current.data;
 }
 
 fn adminStats(ctx: *korent.Context, _: korent.RequireRole("admin")) !void {
@@ -905,7 +905,7 @@ fn googleCallback(ctx: *korent.Context, q: korent.QueryParams(CallbackQuery)) !v
 				id: 'server-sessions',
 				heading: 'Server-Side Sessions (`ctx.session()`) & CSRF Tokens',
 				paragraphs: [
-					'For classic server-rendered HTML apps that want opaque `HttpOnly` session cookies with instant server-side revocation, use `ctx.session()` (backed automatically by `MemoryCache` or `RedisCache`).',
+					'Configure `Config.cache` before using `ctx.session()`. Use `MemoryCache` for sessions local to one process or a shared Redis cache for sessions across application instances.',
 					'Every session automatically generates a cryptographically random `csrf_token` and injects it into Kora templates so `{! csrf_field() !}` and `{csrf_token()}` work out of the box.'
 				],
 				code: [

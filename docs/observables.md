@@ -11,6 +11,7 @@ const std = @import("std");
 const korent = @import("korent");
 
 const RegisterRes = struct { registered: bool, email: []const u8 };
+const RegisterInput = struct { email: korent.validation.EmailField };
 
 fn register(ctx: *korent.Context, body: korent.Body(RegisterInput)) !void {
     try ctx.created(RegisterRes{ .registered = true, .email = body.data.email.value });
@@ -35,6 +36,7 @@ pub fn main(init: std.process.Init) !void {
             korent.ListenSync("user.*", auditUserEvent),        // inline sync + wildcard
         }),
     });
+    defer app.deinit();
     try app.run(init);
 }
 ```

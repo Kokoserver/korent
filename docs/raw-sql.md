@@ -77,11 +77,9 @@ const bio = try row.get(?[]const u8, 3, ctx.arena); // nullable column
 
 ## Portable Placeholders Across Postgres, SQLite & MySQL
 
-PostgreSQL uses `$1, $2, ...`, while SQLite and MySQL use `?`. Use `sqlForDialect` (zero-allocation comptime conversion) or `formatSql` (runtime conversion) when writing cross-dialect raw SQL:
+PostgreSQL uses `$1, $2, ...`. Use `?` placeholders for SQLite and MySQL. Choose the SQL using `db.dialect` and bind parameters separately.
 
 ```zig
-const db_iface = korent.db; // or @import("korent").Db
-// PostgreSQL keeps $1/$2; SQLite & MySQL receive ?/?
 const sql = switch (db.dialect) {
     .postgres => "UPDATE posts SET views = views + $1 WHERE id = $2",
     .sqlite, .mysql => "UPDATE posts SET views = views + ? WHERE id = ?",
@@ -94,23 +92,18 @@ _ = try db.exec(sql, &.{ korent.DbValue.from(@as(i64, 1)), korent.DbValue.from(p
 Use `korent.transaction(db, state, callback)` for automatic `BEGIN` / `COMMIT` / `ROLLBACK`, or manage `db.begin()` / `tx.commit()` / `tx.rollback()` / `tx.release()` manually:
 
 ```zig
-const Transfer = struct { from_id: korent.Uuid, to_id: korent.Uuid, amount: i64 };
-
-try korent.transaction(req_db.database, Transfer{
-    .from_id = from_id,
-    .to_id = to_id,
-    .amount = 500,
-}, struct {
-    fn run(tx: korent.Db, args: Transfer) !void {
-        const debited = try tx.exec(
-            "UPDATE wallets SET balance = balance - $1 WHERE id = $2 AND balance >= $1",
-            &.{ korent.DbValue.from(args.amount), korent.DbValue.from(args.from_id) },
+// PostgreSQL example.
+try korent.transaction(req_db.database, post_id, struct {
+    fn run(tx: korent.Db, id: korent.Uuid) !void {
+        const updated = try tx.exec(
+            "UPDATE posts SET published = TRUE WHERE id = $1 AND published = FALSE",
+            &.{korent.DbValue.from(id)},
         );
-        if (debited == 0) return error.InsufficientFunds;
+        if (updated == 0) return error.NoUnpublishedPost;
 
         _ = try tx.exec(
-            "UPDATE wallets SET balance = balance + $1 WHERE id = $2",
-            &.{ korent.DbValue.from(args.amount), korent.DbValue.from(args.to_id) },
+            "INSERT INTO post_events (post_id, event_type) VALUES ($1, $2)",
+            &.{ korent.DbValue.from(id), korent.DbValue.from("published") },
         );
     }
 }.run);
