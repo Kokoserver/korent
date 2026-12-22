@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.16.12 - 2026-12-22
 
 ### Fixed
 
@@ -8,7 +8,12 @@
 
 ### Documentation
 
-- Clarified the first-run setup, CLI commands, and deployment guide. Credited Ravyn as a major design influence.
+- Clarified the first-run setup and the CLI and deployment guides. Corrected framework examples and credited Ravyn as a major design influence.
+
+### Known issues
+
+- The repository's sample Docker image binds to container loopback, so the published port cannot reach the minimal app.
+- The Blog API Compose example references `minio/minio:latest`, which is unavailable to anonymous pulls. Live S3 checks passed against SeaweedFS.
 
 ## v0.16.11 - 2026-12-21
 
