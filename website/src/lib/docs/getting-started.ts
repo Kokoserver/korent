@@ -316,8 +316,9 @@ const CreateTask = struct {
 };
 
 fn createTask(ctx: *korent.Context, body: korent.Body(CreateTask)) !void {
+    const input = body.unwrap();
     const task = try korent.Model(Task).create(ctx.db, .{
-        .title = body.data.title.value,
+        .title = input.title,
     });
     try ctx.created(task);
 }

@@ -122,7 +122,8 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 				id: 'query-params-struct',
 				heading: 'Declare Typed Query Parameters',
 				paragraphs: [
-					'Wrap a Zig struct in `korent.QueryParams(T)` in your handler signature. Any field with a Zig default value is optional in the URL; any `?T` field defaults to `null` when omitted; any non-optional field without a default is **required**.'
+					'Wrap a Zig struct in `korent.QueryParams(T)` in your handler signature. Fields with Zig defaults are optional in the URL. An omitted `?T` field defaults to `null`. A non-optional field without a default is required.',
+					'Call `query.unwrap()` to read validator-backed fields as plain Zig values. Fields that already use plain types retain those types.'
 				],
 				code: [
 					{
@@ -136,7 +137,7 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 };
 
 fn listItems(ctx: *korent.Context, query: korent.QueryParams(ListItemsQuery)) !void {
-    const params = query.data;
+    const params = query.unwrap();
     try ctx.ok(.{
         .skip = params.skip,
         .limit = params.limit,
@@ -226,7 +227,7 @@ fn searchProjectItems(
 				id: 'body-extractor',
 				heading: 'Declare a JSON Request Body',
 				paragraphs: [
-					'When a client sends JSON in a `POST`, `PUT`, or `PATCH` request, declare a Zig struct and wrap it in `korent.Body(T)`. Korent parses the JSON into your per-request arena, runs every field validator and custom `validate()` hook, and stops with `422` if anything fails.'
+					'When a client sends JSON in a `POST`, `PUT`, or `PATCH` request, declare a Zig struct and wrap it in `korent.Body(T)`. Korent parses and validates the payload before calling your handler. Call `body.unwrap()` to read the validated fields as plain Zig values.'
 				],
 				code: [
 					{
@@ -242,16 +243,25 @@ const CreateUserInput = struct {
 };
 
 fn createUser(ctx: *korent.Context, body: korent.Body(CreateUserInput)) !void {
-    const input = body.data;
+    const input = body.unwrap();
     try ctx.created(.{
-        .username = input.username.value,
-        .email = input.email.value,
-        .age = input.age.value,
+        .username = input.username,
+        .email = input.email,
+        .age = input.age,
     });
 }
 
 korent.Post("/users", createUser)`
 					}
+				]
+			},
+			{
+				id: 'unwrap-validated-input',
+				heading: 'Unwrap validated input',
+				paragraphs: [
+					'Unwrapping preserves field names and converts field wrappers in nested structs and optionals. In the example above, `input.email` is a `[]const u8`, `input.age` is an `i64`, and `input.website` is a `?[]const u8`.',
+					'`Body(T)`, `Form(T)`, `QueryParams(T)`, and `XmlBody(T)` all expose `.unwrap()`. The conversion allocates no heap memory. Request-backed slices remain valid for the current request.',
+					'Use `korent.unwrap(value)` with a single field or a struct. When naming the converted type in a signature, use `korent.Unwrapped(T)`.'
 				]
 			},
 			{
@@ -350,7 +360,7 @@ const RegisterInput = struct {
 				id: 'form-extractor',
 				heading: 'URL-Encoded Form Data (`korent.Form(T)`)',
 				paragraphs: [
-					'For classic HTML `<form method="POST">` submissions (`application/x-www-form-urlencoded`), use `korent.Form(T)` instead of `korent.Body(T)`. It decodes form fields into your typed struct and runs the exact same `korent.validation` checks.'
+					'Use `korent.Form(T)` for `application/x-www-form-urlencoded` requests from an HTML form or an API client. Korent decodes and validates the fields before calling your handler. Call `form.unwrap()` to access the values directly.'
 				],
 				code: [
 					{
@@ -364,11 +374,38 @@ const LoginForm = struct {
 };
 
 fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
-    try authenticate(ctx, form.data.email.value, form.data.password.value);
+    const input = form.unwrap();
+    try authenticate(ctx, input.email, input.password);
     try ctx.flash("success", "Welcome back!");
     ctx.redirectSeeOther("/dashboard");
 }`
+					},
+					{
+						lang: 'zig',
+						title: 'Read a form in an API handler and return JSON',
+						code: `const ContactForm = struct {
+    email: korent.validation.EmailField,
+};
+
+fn contact(ctx: *korent.Context, form: korent.Form(ContactForm)) !void {
+    const input = form.unwrap();
+    try ctx.ok(.{ .email = input.email });
+}`
+					},
+					{
+						lang: 'js',
+						title: 'Submit the API form with fetch',
+						code: `const response = await fetch('/api/contact', {
+  method: 'POST',
+  body: new URLSearchParams({ email: 'ada@example.com' }),
+});
+
+const result = await response.json();`
 					}
+				],
+				bullets: [
+					'Register the API handler with `korent.Post("/api/contact", contact)`.',
+					'For the request extractor types and the standalone helper, see [Unwrap validated input](/docs/request-body#unwrap-validated-input).'
 				]
 			},
 			{

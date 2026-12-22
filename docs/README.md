@@ -13,7 +13,7 @@ Start with the [quickstart](quickstart.md) to run a local API, then use the guid
 
 - [Routing and extractors](routing.md) explains route groups and typed handler parameters.
 - [Context and responses](context-and-responses.md) covers response helpers, cookies, errors, and flash messages.
-- [Validation](validation.md) describes the built-in field types and validation rules.
+- [Validation](validation.md) describes field types, validation rules, and how to unwrap validated input.
 - [Middleware and security](middleware-and-security.md) covers request middleware, CORS, CSRF, rate limiting, and compression.
 - [Authentication](auth.md) covers password hashing, tokens, roles, and permissions.
 - [Sessions](sessions.md) explains cache-backed sessions and form CSRF tokens.
