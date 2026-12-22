@@ -61,10 +61,10 @@ Use `korent dev` for automatic rebuilds and restarts during development. See the
 
 ## Add Korent to an existing Zig project
 
-From a project with a `build.zig.zon`, fetch a compatible release tag. This example pins Korent v0.16.12 for Zig 0.17.0.
+From a project with a `build.zig.zon`, fetch a compatible release tag. This example pins Korent v0.16.13 for Zig 0.17.0.
 
 ```sh
-zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.12"
+zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.13"
 ```
 
 In `build.zig`, add the Korent module to your executable. Use the same `target` and `optimize` options that you passed to its root module.

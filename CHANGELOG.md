@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.13 - 2026-12-22
+
+### Documentation
+
+- Documented `.unwrap()` for validated JSON, URL-encoded forms, query parameters, and XML.
+- Updated request examples to read plain Zig values after validation and added a form submission example using `fetch`.
+- Corrected the `SlugField` constructor in the validation guide.
+
 ## v0.16.12 - 2026-12-22
 
 ### Fixed
