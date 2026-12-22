@@ -12,7 +12,7 @@ export const tutorialDocs: DocPage[] = [
 				id: 'typed-path-params',
 				heading: 'Path Parameters with Types',
 				paragraphs: [
-					'Declare path segments using `:name` in your route pattern (for example `"/items/:item_id"`). Add a parameter to your handler function after `ctx: *korent.Context` and Korent parses the URL segment into that Zig type at compile time.'
+					'Declare path segments with `:name` in the route pattern, for example `"/items/:item_id"`. Add a typed parameter to your handler signature. Korent uses that type to parse the path segment when a request arrives.'
 				],
 				code: [
 					{
@@ -344,7 +344,7 @@ const RegisterInput = struct {
 		title: 'Form Data, File Uploads & Flash',
 		group: 'User Guide',
 		description:
-			'Accept URL-encoded HTML forms with `korent.Form(T)`, stream `multipart/form-data` file uploads with `ctx.multipart()`, and implement Post-Redirect-Get flash messages and error bags.',
+			'Accept URL-encoded forms with `korent.Form(T)`, parse multipart uploads, and send one-time messages across redirects.',
 		sections: [
 			{
 				id: 'form-extractor',
@@ -364,8 +364,7 @@ const LoginForm = struct {
 };
 
 fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
-    const email = form.data.email.value;
-    // Authenticate user...
+    try authenticate(ctx, form.data.email.value, form.data.password.value);
     try ctx.flash("success", "Welcome back!");
     ctx.redirectSeeOther("/dashboard");
 }`
@@ -426,7 +425,7 @@ fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
 				id: 'flash-and-prg',
 				heading: 'Flash Messages & Post-Redirect-Get (PRG)',
 				paragraphs: [
-					'Korent includes Laravel-style one-request flash messages (`korent.FlashBag`) stored in an HMAC-SHA256 signed `HttpOnly` cookie (`korent_flash`). No database or Redis session store is required.',
+					'Korent stores flash messages in an `HttpOnly` cookie (`korent_flash`). When authentication is configured, Korent signs the cookie with the application secret.',
 					'When the next `ctx.render(...)` call runs, Korent automatically decodes and clears the cookie, exposing `flash`, `errors`, and `old` to your Kora template.'
 				],
 				code: [
@@ -451,7 +450,7 @@ fn handleFormFailure(ctx: *korent.Context, errs: []const korent.validation.Field
 					headers: ['Flash / Multipart API', 'Purpose'],
 					rows: [
 						['`ctx.multipart()` / `ctx.multipartWithLimit(max_bytes)`', 'Parses `multipart/form-data` into `MultipartForm` (`form.field(name)`, `form.file(name)`).'],
-						['`ctx.flash(key, msg)` / `ctx.flashError(msg)`', 'Stores a one-request signed `korent_flash` cookie message.'],
+						['`ctx.flash(key, msg)` / `ctx.flashError(msg)`', 'Stores a one-request flash message.'],
 						['`ctx.setFlashBag(bag)` / `ctx.takeFlash()`', 'Sets or consumes a `korent.FlashBag` (`isEmpty`, `getMessage`, `getError`, `getOld`).'],
 						['`ctx.redirectBack(fallback)` / `ctx.redirectBackWithErrors(...)`', 'Redirects to `Referer` (with open-redirect safety) or `fallback`, preserving validation errors and old inputs.']
 					]

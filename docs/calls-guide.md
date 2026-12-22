@@ -5,26 +5,30 @@ Build 1:1 and group audio/video calls, screen sharing, incoming-call ringing, an
 ## 1. Configure LiveKit in `Korent(.{ ... })`
 
 ```zig
-const app = korent.Korent(.{
-    .auth = korent.Auth(.{ .jwt_secret = env.require("JWT_SECRET") catch unreachable }),
+var app = korent.Korent(.{
+    .auth = korent.Auth(.{ .jwt_secret = try env.require("JWT_SECRET") }),
     .livekit = korent.LiveKit(.{
         .url = env.get("LIVEKIT_URL", "ws://127.0.0.1:7880"),
-        .api_key = env.require("LIVEKIT_API_KEY") catch unreachable,
-        .api_secret = env.require("LIVEKIT_API_SECRET") catch unreachable,
+        .api_key = try env.require("LIVEKIT_API_KEY"),
+        .api_secret = try env.require("LIVEKIT_API_SECRET"),
     }),
-    .routes = &.{
+    .routes = korent.Routes(.{
         korent.Post("/api/calls/:room/token", joinCall),
         korent.Post("/api/calls/:room/record/start", startRecording),
         korent.Post("/api/calls/record/:egress_id/stop", stopRecording),
         korent.Post("/api/webhooks/livekit", livekitWebhook),
-    },
+    }),
 });
+defer app.deinit();
 ```
 
 ## 2. Issue Short-Lived Room Tokens (1:1, Group, Screen Share)
 
+The routes in this guide are application examples. Supply your own room membership and recording authorization checks before issuing tokens or changing recording state.
+
 ```zig
 fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(User)) !void {
+    if (!try canJoinRoom(ctx, user.sub, room)) return ctx.forbidden("Room access denied");
     const token = try ctx.livekitToken(.{
         .identity = user.sub,
         .name = user.data.username.value,
@@ -40,12 +44,13 @@ fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(Use
 
 ## 3. Ringing / Call Invites via `WsHub`
 
-Connect each logged-in user to a personal WebSocket room (`user:<id>`) using `korent.Ws`. When User A calls User B, broadcast an incoming-call event to `user:<B>` via `ctx.hub.?.broadcast(...)`; when User B accepts, both call `POST /api/calls/:room/token` and join the LiveKit room.
+After authenticating a WebSocket connection, assign it to a personal room based on the authenticated user ID. When a caller invites another user, broadcast an incoming-call event to the recipient's room with `hub.broadcast(recipient_room, message, null)`. Both participants can request their own room token after the recipient accepts.
 
 ## 4. Recording (Egress) & Webhook Verification
 
 ```zig
-fn startRecording(ctx: *korent.Context, room: []const u8, _: korent.AuthUser) !void {
+fn startRecording(ctx: *korent.Context, room: []const u8, user: korent.AuthUser) !void {
+    if (!try canRecordRoom(ctx, user.sub, room)) return ctx.forbidden("Recording access denied");
     const lk = ctx.livekit orelse return ctx.serverError("LiveKit not configured");
     const info = try korent.livekit.startRoomRecording(ctx.arena, ctx.io, lk, .{
         .room_name = room,
@@ -57,9 +62,7 @@ fn startRecording(ctx: *korent.Context, room: []const u8, _: korent.AuthUser) !v
 
 fn livekitWebhook(ctx: *korent.Context) !void {
     const ev = ctx.verifyLivekitWebhook() catch return ctx.unauthorized("Invalid LiveKit webhook");
-    if (std.mem.eql(u8, ev.event, "egress_ended")) {
-        // Persist ev.egressInfo.?.fileResults to your database
-    }
+    // Process recording metadata from ev.egressInfo when present.
     try ctx.ok(.{ .received = ev.event });
 }
 ```

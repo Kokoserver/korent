@@ -1,23 +1,54 @@
-# CLI & Hot Reload (`src/core/cli.zig`, `src/core/dev.zig`)
+# Command-line reference
 
-Every Korent app binary exposes built-in subcommands via `zig build run -- <cmd>` (or via the standalone `korent` CLI):
+The standalone `korent` executable creates and manages projects. A compiled Korent application accepts subcommands through `app.run(init)`. The application examples use the scaffold's `run` build step.
 
-| Command | Description |
+## Project commands
+
+| Command | Purpose |
 | --- | --- |
-| `serve` | Starts the HTTP server (default when no subcommand is passed) |
-| `dev [--ts <api.ts>] [--valibot <schemas.ts>]` | Watches `src/`, rebuilds & restarts on save, and regenerates TS/Valibot clients |
-| `test [args...]` | Runs the project test suite (`zig build test`, forwarding any extra flags like `--summary all`) |
-| `worker` | Starts the Redis background job worker & cron scheduler |
-| `migrate` | Applies pending database migrations (`Config.migrations`) |
-| `migrate:rollback` | Rolls back the most recently applied migration |
-| `make:app <name>` / `--app <name>` | Generates a new domain module inside `src/apps/<name>/` (`mod.zig`, `models.zig`, `schemas.zig`, `service.zig`, `listeners.zig`, `v1/handlers.zig`, `v1/urls.zig`) |
-| `make:migration <name> [--diff]` | Scaffolds a new migration file; `--diff` inspects live DB vs `Config.models` |
-| `seed [name]` | Runs all `Config.seeders` (or a single named seeder) |
-| `db:reset [--seed]` | Drops & re-runs all migrations, optionally running seeders |
-| `routes` | Prints the full mounted route table (method, path, name, auth) |
-| `gen:ts [out.ts]` | Emits a fully typed TypeScript API client from comptime route metadata |
-| `gen:valibot [out.ts]` | Emits Valibot validation schemas matching Zig request structs |
-| `deploy <fly\|railway\|vps>` | Generates a Zig 0.17.0 multi-stage `Dockerfile` + platform config (`--app`, `--bin`, `--region`, `--domain`, `--dir`) |
-| `install [version-or-ref]` | Fetches `korent` into `build.zig.zon` via `zig fetch --save` (creating `build.zig.zon` if missing) |
-| `update [version]` / `upgrade` | Self-updates the installed `korent` CLI binary to the latest release (or a specific tag) |
-| `new <name> [--simple]` | Scaffolds a new Korent project |
+| `korent new <name> [--simple]` | Scaffold a modular project or a single-file starter. Use `.` for the current directory. |
+| `korent install [version-or-ref]` | Fetch Korent into `build.zig.zon`. The default ref is the release tag matching the CLI version. |
+| `korent update [version]` | Update the CLI to the latest release or a specified tag. |
+| `korent dev [--ts <file>] [--valibot <file>]` | Run the development watcher and optionally generate frontend code. |
+| `korent test [zig-build-args...]` | Run `zig build test` and forward arguments such as `--summary all`. |
+| `korent make:app <name> [--version <version>]` | Generate a domain module under `src/apps/<name>/`. |
+| `korent make:migration <name>` | Generate a migration file. Use `--create <table>` or `--table <table>` for an explicit target. |
+| `korent deploy <fly\|railway\|vps>` | Generate a Dockerfile and platform configuration. See [Deployment](deployment.md). |
+| `korent version` | Print the CLI version. |
+
+To remove an installed CLI, run the uninstaller for your platform.
+
+```sh
+curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
+```
+
+```powershell
+irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
+```
+
+## Application commands
+
+| Command | Purpose |
+| --- | --- |
+| `zig build run -- serve` | Start the HTTP server. This is the default. |
+| `zig build run -- routes` | Print the mounted application routes. |
+| `zig build run -- migrate` | Apply pending migrations using the application's database configuration. |
+| `zig build run -- migrate:rollback` | Roll back the latest applied migration. |
+| `zig build run -- make:migration <name> --diff` | Compare configured models with the live database and generate a migration. |
+| `zig build run -- seed [name]` | Run all registered seeders or a named seeder. |
+| `zig build run -- db:reset [--seed]` | Roll back and reapply migrations. This can delete data. |
+| `zig build run -- worker` | Run configured background workers and scheduled jobs. |
+| `zig build run -- gen:ts [out.ts]` | Generate a TypeScript client from route metadata. |
+| `zig build run -- gen:valibot [out.ts]` | Generate Valibot schemas from request metadata. |
+
+## Development watcher
+
+Run `korent dev` from the application directory. It watches Zig files in `src/` as well as `build.zig`, `build.zig.zon`, and `.env`. Changes to build inputs trigger a Zig build and start the updated application after a successful build. Changes confined to `.env` restart the process using the existing binary.
+
+Use the optional output flags to regenerate frontend code on startup and reload. Create the output directories before running the command.
+
+```sh
+korent dev --ts frontend/src/lib/api.ts --valibot frontend/src/lib/schemas.ts
+```
+
+The watcher checks build input contents before rebuilding. A save that only updates a timestamp leaves the application running.

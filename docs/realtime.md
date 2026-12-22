@@ -6,17 +6,19 @@
 korent.Ws("/ws/chat", onChatMessage)
 ```
 
-Use `ctx.hub` (`*korent.WsHub`) to join/leave named rooms (`hub.join(room, conn)`, `hub.leave(room, conn)`) and broadcast payloads (`hub.broadcast(room, msg)`).
+When available, `ctx.hub` provides a `*korent.WsHub`. Use `try hub.join(room, conn)` and `hub.leave(room, conn)` to manage membership. Call `hub.broadcast(room, msg, null)` to send to everyone, or pass the sender's connection as the third argument to exclude it.
 
 ## Server-Sent Events (`korent.sse`)
 
-Stream real-time unidirectional updates over standard HTTP:
+Build an SSE response with one or more event frames.
 
 ```zig
-var stream = try korent.sse.Stream.init(ctx.res);
-try stream.sendEvent("notification", "{\"msg\":\"hello\"}");
-try stream.sendComment("keepalive");
+var stream = ctx.sseStream();
+try stream.send(.{ .event = "notification", .data = "hello" });
+ctx.sendSse(&stream);
 ```
+
+This helper buffers event frames in the request arena and sends them as a `text/event-stream` response.
 
 ## LiveKit WebRTC Calls (`korent.livekit`)
 

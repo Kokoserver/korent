@@ -2,14 +2,15 @@
 
 ## Built-in Request Pipeline
 
-Every request passes through:
+The request pipeline runs these stages. CORS, CSRF, rate limiting, and compression run when configured.
+
 1. Request ID (`X-Request-ID`) & baseline OWASP headers.
 2. CORS preflight & header reflection (`Config.cors = korent.Cors(.{ ... })`).
 3. Origin/Referer CSRF enforcement (`Config.csrf = korent.Csrf(.{ ... })`).
 4. Fixed-window rate limiting (`Config.rate_limit = korent.RateLimit(.{ ... })`, using Redis when configured or `MemoryRateLimiter` fallback).
 5. User global middleware (`Config.middleware`), returning `true` to continue or `false` to short-circuit.
 6. Route handler (plus any `korent.Guard(mw, ...)` group middleware).
-7. Optional gzip response compression (`Config.compression = korent.Compression(.{ ... })`).
+7. Response compression (`Config.compression = korent.Compression(.{ ... })`).
 
 ## Security Headers & CSRF
 

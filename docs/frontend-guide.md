@@ -1,10 +1,10 @@
 # Frontend Integration Guide (SvelteKit, Next.js, Vite SPAs)
 
-Korent is designed to pair cleanly with modern TypeScript frontends with zero extra tooling.
+Generate a TypeScript client and Valibot schemas from your Zig routes. This guide shows how to connect the generated code to a separate frontend.
 
-## 1. Live Dev Loop (`korent dev --ts`)
+## Generate the API client during development
 
-Watch `src/` for `.zig` changes, auto-regenerate your TypeScript API client, and restart the backend on save:
+Run the watcher from the backend project directory. Create `frontend/src/lib/` first, or adjust the output path to match your project.
 
 ```bash
 korent dev --ts frontend/src/lib/api.ts
@@ -16,13 +16,15 @@ Or generate the TypeScript client once:
 zig build run -- gen:ts frontend/src/lib/api.ts
 ```
 
-## 2. Same-Origin Dev Proxy (Zero CORS Headaches)
+## Use a same-origin development proxy
 
-Proxy `/api` to Korent in local dev so `HttpOnly` cookies stay same-origin:
+Proxy `/api` to Korent so the browser can make API requests through the frontend origin.
 
 ### Vite / SvelteKit (`vite.config.ts`)
 
 ```ts
+import { defineConfig } from 'vite';
+
 export default defineConfig({
   server: {
     proxy: {
@@ -43,7 +45,7 @@ const nextConfig = {
 export default nextConfig;
 ```
 
-## 3. Cookie Auth + CSRF + Multi-Origin CORS (Cross-Origin Production)
+## Configure cross-origin requests with cookies
 
 ```zig
 const app = korent.Korent(.{
@@ -68,16 +70,16 @@ const app = korent.Korent(.{
 });
 ```
 
-## 5. Auth Lifecycle: Login, Silent Refresh, Logout
+## Handle login, refresh, and logout
 
-Backend (`/api/auth/*`):
+If your application mounts its auth routes under `/api/auth`, configure the generated client using the same paths. The handlers below assume `verifyCredentials` is your application's credential check and `LoginReq` is your validated login payload.
 
 ```zig
 fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
     const user = try verifyCredentials(ctx, body.data);
     _ = try ctx.setAuthCookie(user.id_str, user.role);    // korent_session (1h)
     _ = try ctx.setRefreshCookie(user.id_str, user.role); // korent_refresh (7d)
-    try ctx.ok(user);
+    try ctx.ok(.{ .id = user.id_str, .role = user.role });
 }
 
 fn refresh(ctx: *korent.Context) !void {
@@ -97,8 +99,8 @@ Frontend (opt-in silent refresh with single-flight deduplication):
 
 ```ts
 const api = createApiClient({
-  baseUrl: '/api',
-  refreshPath: '/auth/refresh',
+  baseUrl: window.location.origin,
+  refreshPath: '/api/auth/refresh',
   onAuthFailure: () => { window.location.href = '/login'; },
 });
 ```
@@ -123,7 +125,7 @@ const api = createApiClient({
 
 Call `/login`, `/refresh`, and `/logout` from the browser so `Set-Cookie` lands directly in the user's cookie jar.
 
-## 6. Using the Generated TypeScript Client & SvelteKit Remote Functions (Valibot)
+## Use generated schemas with SvelteKit remote functions
 
 Generate Valibot v1 schemas directly from your Zig validation fields (or keep both in sync automatically with `korent dev`):
 
@@ -150,12 +152,12 @@ Or call the generated client directly in any SPA / SSR loader:
 ```ts
 import { createApiClient, toFieldErrors } from '$lib/api';
 
-// Works in SvelteKit SSR `load({ fetch })`, Next.js, React, Vue, and Svelte
-const api = createApiClient({ baseUrl: '/api', fetch });
+// Use the fetch supplied by the current SvelteKit load function.
+const api = createApiClient({ baseUrl: '', fetch });
 
 try {
   const user = await api.getMe();
 } catch (err) {
-  const fieldErrors = toFieldErrors(err); // maps 422 errors -> { email: "..." }
+  const fieldErrors = toFieldErrors(err); // maps validation errors to field messages
 }
 ```

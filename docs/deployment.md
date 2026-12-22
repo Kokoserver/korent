@@ -1,8 +1,8 @@
 # Deployment
 
-## One-Command Deploy Config Generator (`korent deploy`)
+## Generate deployment configuration
 
-Generate a tailored multi-stage `Dockerfile` and platform config for **Fly.io**, **Railway**, or a **VPS (Docker Compose + Caddy auto-HTTPS)**:
+From your application directory, generate a multi-stage Dockerfile and configuration for Fly.io, Railway, or a VPS running Docker Compose with Caddy. Use `--bin` to match your executable name.
 
 ```bash
 # Fly.io (generates Dockerfile + fly.toml with /korent migrate release_command & /health checks)
@@ -15,7 +15,7 @@ korent deploy railway --bin my-api
 korent deploy vps --domain api.example.com --bin my-api
 ```
 
-You can also run the same command from any compiled Korent app binary (`zig build run -- deploy <fly|railway|vps> ...`).
+Applications using `app.run(init)` can also run the generator through `zig build run -- deploy`.
 
 ### Deploying to Fly.io
 
@@ -46,15 +46,17 @@ docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml exec api /korent migrate
 ```
 
-## Static Linux Binary
+## Build a static Linux executable
 
 ```bash
 zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
 ```
 
+The build installs the executable in `zig-out/bin/`. Deploy any runtime assets your application reads from disk, such as templates and public files, and configure the backing services it uses.
+
 ## Docker (`FROM scratch`)
 
-Build with the included multi-stage `Dockerfile`:
+Run the following from an application directory containing its generated `Dockerfile`. Configure your application to listen on all container interfaces with `.bind_all = true`.
 
 ```bash
 docker build -t my-korent-app .
@@ -79,13 +81,13 @@ On POSIX (`SIGINT`/`SIGTERM`) and Windows (`Ctrl+C`), Korent stops accepting new
 ## Health & Readiness Probes
 
 - `GET /health`: liveness (`200 {"status":"ok"}`).
-- `GET /ready`: verifies configured Postgres (`SELECT 1`) and Redis (`PING`) connectivity (`200` when healthy, `503` when degraded).
+- `GET /ready` checks the configured database and Redis. It returns `200` when the configured services are healthy and `503` when a check fails.
 
 ---
 
 ## HTTP/2 & TLS Reverse-Proxy Guides
 
-Korent serves fast HTTP/1.1 with keep-alive, WebSockets, and Server-Sent Events (`SSE`). In production, terminate TLS 1.3 and HTTP/2 (or HTTP/3) at a reverse proxy in front of Korent (`127.0.0.1:8080`).
+Korent serves HTTP/1.1 with keep-alive, WebSockets, and server-sent events. To serve HTTPS over HTTP/2 or HTTP/3, configure a reverse proxy in front of Korent. The examples use `127.0.0.1:8080` as the upstream.
 
 ### Caddy (Recommended: Automatic HTTPS, HTTP/2 & HTTP/3)
 

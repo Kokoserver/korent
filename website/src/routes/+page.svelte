@@ -16,29 +16,32 @@
 
 	const heroSnippet = `const std = @import("std");
 const korent = @import("korent");
-const m = korent.models;
 
-const User = struct {
-    pub const table_name = "users";
-    pub const hidden = &.{"password_hash"};
-
-    id: m.UuidField(.{ .primary_key = true }),
-    username: m.CharField(.{ .min_len = 3, .max_len = 30, .unique = true }),
-    email: m.EmailField(.{ .unique = true }),
-    password_hash: m.TextField(.{}),
+const Greeting = struct {
+    message: []const u8,
 };
 
-fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
-    const user = (try korent.Model(User).includeAll().findById(ctx.db, user_id)) orelse {
-        return .notFound("User not found");
-    };
-    return .ok(user);
+fn hello() !Greeting {
+    return .{ .message = "Hello from Korent!" };
+}
+
+pub fn main(init: std.process.Init) !void {
+    var app = korent.Korent(.{
+        .port = 8080,
+        .docs = korent.Docs(.{ .title = "My API" }),
+        .routes = korent.Routes(.{
+            korent.Get("/", hello),
+        }),
+    });
+    defer app.deinit();
+
+    try app.run(init);
 }`;
 
 	const features = [
 		{
-			title: 'Comptime Routing & Extractors',
-			desc: 'Declare path params, Body(T), QueryParams(T), and auth guards right in your handler arguments. Parsed and validated at compile time.',
+			title: 'Typed Routing & Extractors',
+			desc: 'Declare path parameters, request bodies, query parameters, and auth checks in your handler signature. Korent uses those types to validate incoming requests.',
 			slug: 'routing'
 		},
 		{
@@ -48,7 +51,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 		},
 		{
 			title: 'Auto OpenAPI 3.1 & /docs',
-			desc: 'Every route, group tag, query param, validation schema, and auth lock icon shows up automatically in interactive Scalar docs.',
+			desc: 'Generate OpenAPI from route metadata and browse the API in Scalar.',
 			slug: 'quickstart'
 		},
 		{
@@ -77,10 +80,10 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 <main class="landing">
 	<section class="hero">
 		<div class="hero-copy">
-			<h1>A complete web framework for Zig.</h1>
+			<h1>A web framework for Zig.</h1>
 			<p class="lead">
-				Routing, validation, ORM (Postgres, SQLite &amp; MySQL), auth, Kora templates, realtime, and
-				background jobs, compiled into one fast static binary.
+				Build typed HTTP APIs and server-rendered applications with routing, validation, data access,
+				authentication, and generated API documentation.
 			</p>
 
 			<div class="cta-row">
@@ -101,8 +104,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 
 	<section class="features">
 		<div class="section-head">
-			<h2>Everything you need to ship a backend</h2>
-			<p>Opt into only the subsystems your service uses inside a single declarative config.</p>
+			<h2>Framework features</h2>
 		</div>
 
 		<div class="feature-grid">
@@ -226,12 +228,7 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !korent.Result(User) {
 	.section-head h2 {
 		font-size: 1.65rem;
 		letter-spacing: -0.025em;
-		margin: 0 0 0.4rem;
-	}
-
-	.section-head p {
 		margin: 0;
-		color: var(--text-muted);
 	}
 
 	.feature-grid {

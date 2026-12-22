@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `korent dev` skips rebuilds when a save leaves the watched build inputs unchanged.
+
+### Documentation
+
+- Clarified the first-run setup, CLI commands, and deployment guide. Credited Ravyn as a major design influence.
+
 ## v0.16.11 - 2026-12-21
 
 ### Changed
@@ -104,7 +114,7 @@
 - **Callable model `.default`**: Pass Zig generators like `korent.Uuid.v4` directly to model fields across Postgres, SQLite, and MySQL.
 - **Schema-diff migrations**: `make:migration --diff` inspects live tables against `Config.models`.
 - **MySQL driver (`Dialect.mysql`)**: Native pure-Zig MySQL/MariaDB wire protocol support.
-- **Streaming uploads & downloads**: Added `ctx.multipartStream` and `ctx.sendFileStream`.
+- **File transfers**: Added `ctx.saveMultipartTo` for multipart file writes and `ctx.streamFile` for chunked downloads.
 - **`korent deploy`**: Generates `Dockerfile` + configs for Fly.io, Railway, and VPS (Docker Compose + Caddy).
 - **Agent-first docs**: Added per-page `.md`, `/docs-index.json`, `/SKILL.md`, and `sitemap.xml`.
 

@@ -1,13 +1,13 @@
 # ORM, Query Builder & Migrations
 
-Korent's ORM (`Model(T)`, `Query(T)`, `Schema`, and `autoMigration`) is **database-agnostic** and works through the unified `korent.Db` interface:
+Korent provides a common database interface for models, queries, schema changes, and migrations. The built-in drivers support the following databases.
 
 - **PostgreSQL** (`korent.Database(.{ ... })` or `postgres://...`)
 - **SQLite3** (built-in amalgamation: `korent.Sqlite("./dev.db")`, `korent.Sqlite(":memory:")`, or `sqlite://...`)
 - **MySQL / MariaDB** (`korent.Mysql(.{ ... })` or `mysql://...`)
 - **Other databases**: any custom driver implementing the `korent.Db` vtable can be passed directly to `Model(T)` and `Query(T)`.
 
-## Declarative Models (Django-style Auto-DDL)
+## Declare models
 
 ```zig
 const m = korent.models;
@@ -47,7 +47,8 @@ Run with `zig build run -- migrate` or revert the latest version with `zig build
 ```zig
 // Model and Query reads omit `hidden` fields by default. `includeAll()` explicitly
 // opts into reading every column; `excludeFields(...)` supports custom projections.
-const user = try korent.Model(User).findById(ctx.db, user_id);
+const user = (try korent.Model(User).findById(ctx.db, user_id)) orelse
+    return ctx.notFound("User not found");
 const user_with_hash = try korent.Model(User).includeAll().findById(ctx.db, user_id);
 
 // Explicit relationship loading

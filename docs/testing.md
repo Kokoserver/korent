@@ -1,41 +1,41 @@
-# Testing (`src/testing/client.zig`)
+# Testing
 
-Test routes, middleware, validation, JWT auth, SQLite models, and Observables in-memory with zero network sockets using `korent.TestClient`.
+Use `korent.TestClient` to exercise HTTP routes in memory. Call `request` to match through a route tree or `call` to invoke a single route directly.
 
-## Testing Routes & Middleware
+## Test a route group
 
 ```zig
 const std = @import("std");
 const korent = @import("korent");
 
-test "POST /register emits observable and returns 201" {
-    const alloc = std.testing.allocator;
-    const io = std.testing.io;
+fn getItem(ctx: *korent.Context, id: u64) !void {
+    try ctx.ok(.{ .id = id });
+}
 
-    var bus = korent.EventBus.init(io, alloc, listeners);
-    defer bus.deinit();
-
-    var client = korent.TestClient.init(alloc, .{
-        .io = io,
-        .events = &bus,
+test "GET /api/items/42 returns the item ID" {
+    const allocator = std.testing.allocator;
+    const routes = korent.Routes(.{
+        korent.Include("/api", korent.Routes(.{
+            korent.Get("/items/:id", getItem),
+        })),
     });
 
-    const res = try client.request(routes, .POST, "/register", .{
-        .body = "{\"email\":\"ada@korent.dev\"}",
-        .headers = &.{.{ "content-type", "application/json" }},
-    });
-    defer res.deinit(alloc);
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+    const res = try client.request(routes, .GET, "/api/items/42", .{});
+    defer res.deinit(allocator);
 
-    bus.waitAll(); // wait for async observable listeners
-    try std.testing.expectEqual(@as(u16, 201), res.status);
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "42") != null);
 }
 ```
 
-## Testing Database Code with In-Memory SQLite
+`request` returns an owned response. Release it with `res.deinit(allocator)`. For `call`, free the returned `res.body` with the same allocator.
+
+## Test database code with in-memory SQLite
 
 ```zig
 const db = try korent.db.connect(std.testing.io, std.testing.allocator, korent.Sqlite(":memory:"));
 defer db.deinit();
 ```
 
-Run all tests with `zig build test`.
+Run `zig build test` in projects that define a `test` step, including the Korent framework repository.

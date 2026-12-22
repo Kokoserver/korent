@@ -468,16 +468,16 @@ if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
 				id: 'websockets-and-sse',
 				heading: 'WebSocket Rooms & Server-Sent Events (SSE)',
 				paragraphs: [
-					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", handler)` and manage room subscriptions with `korent.WsHub`. For unidirectional live updates (notifications, LLM streaming), use `ctx.sseStream()`, `stream.send(.{ ... })`, and `ctx.sendSse(&stream)`.'
+					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", handler)` and manage room subscriptions with `korent.WsHub`. To build a buffered SSE response, collect frames with `ctx.sseStream()` and return them with `ctx.sendSse(&stream)`.'
 				],
 				code: [
 					{
 						lang: 'zig',
-						title: 'Streaming Server-Sent Events (SSE)',
+						title: 'Build a server-sent events response',
 						code: `fn streamEvents(ctx: *korent.Context) !void {
     var stream = ctx.sseStream();
-    try stream.send(.{ .event = "status", .data = "{\"step\":\"connected\"}" });
-    try stream.send(.{ .event = "progress", .data = "{\"percent\":100}" });
+    try stream.send(.{ .event = "status", .data = "connected" });
+    try stream.send(.{ .event = "progress", .data = "100" });
     ctx.sendSse(&stream);
 }`
 					}
@@ -489,7 +489,7 @@ if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
 						['`hub.join(room, conn)` / `hub.leave(room, conn)`', 'Adds or removes a `*korent.WsConn` from a named room.'],
 						['`hub.broadcast(room, msg, exclude)`', 'Broadcasts text to every socket in `room` (optionally excluding the sender).'],
 						['`hub.roomCount(room)`', 'Returns the active connection count for `room`.'],
-						['`sse.Stream.init(alloc)` / `stream.send(.{ .id, .event, .data, .retry })` / `stream.bytes()`', 'Formats spec-compliant `text/event-stream` frames.']
+						['`sse.Stream.init(alloc)` / `stream.send(.{ .id, .event, .data, .retry_ms })` / `stream.bytes()`', 'Formats `text/event-stream` frames.']
 					]
 				}
 			},
@@ -514,7 +514,7 @@ if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
 }
 
 fn livekitWebhook(ctx: *korent.Context) !void {
-    const event = try ctx.verifyLivekitWebhook();
+    const event = ctx.verifyLivekitWebhook() catch return ctx.unauthorized("Invalid LiveKit webhook");
     std.log.info("LiveKit event: {s}", .{event.event});
     try ctx.ok(.{ .ok = true });
 }`
@@ -534,8 +534,8 @@ fn livekitWebhook(ctx: *korent.Context) !void {
 				id: 'handler-http',
 				heading: 'Outbound Requests Inside Handlers',
 				paragraphs: [
-					'`ctx.http()` allocates response data in the request arena. On `main`, it also reuses the application’s outbound connections by default. Set `.keep_alive = false` for a one-shot request.',
-					'To use connection pooling in standalone code on `main`, own a `korent.http.Pool` and pass it to `korent.http.Client.initPooled(&pool, request_allocator)`. Call `pool.deinit()` after all borrowers finish.'
+					'`ctx.http()` allocates response data in the request arena and reuses outbound connections when the application pool is available. Set `.keep_alive = false` for a one-shot request.',
+					'To use connection pooling in standalone code, own a `korent.http.Pool` and pass it to `korent.http.Client.initPooled(&pool, request_allocator)`. Call `pool.deinit()` after all borrowers finish.'
 				],
 				code: [
 					{
@@ -568,7 +568,7 @@ fn fetchWeather(ctx: *korent.Context) !WeatherOut {
 					{
 						lang: 'zig',
 						title: 'Form POST with Basic Auth in a background worker',
-						code: `var client = korent.http.Client.init(io, allocator);
+						code: `const client = korent.http.Client.init(io, allocator);
 var res = try client.post("https://api.stripe.com/v1/customers", .{
     .basic_auth = .{ .username = stripe_secret_key, .password = "" },
     .form = &.{
@@ -618,14 +618,15 @@ korent dev --ts ../web/src/lib/api.ts --valibot ../web/src/lib/schemas.ts`
 					{
 						lang: 'ts',
 						title: 'Using the generated client with HttpOnly cookies',
-						code: `import { createClient } from '$lib/api';
+						code: `import { createApiClient } from '$lib/api';
 
-export const api = createClient({
+export const api = createApiClient({
   baseUrl: import.meta.env.VITE_API_URL,
   credentials: 'include', // Sends HttpOnly korent_session cookie automatically
 });
 
-const post = await api.getPost({ id: '550e8400-e29b-41d4-a716-446655440000' });`
+// Generated for a route registered as GET /posts/:id.
+const post = await api.getPostsById({ id: '550e8400-e29b-41d4-a716-446655440000' });`
 					}
 				]
 			},
@@ -640,7 +641,7 @@ const post = await api.getPost({ id: '550e8400-e29b-41d4-a716-446655440000' });`
 						lang: 'zig',
 						title: 'Mount API routes alongside static assets and a built SPA',
 						code: `.routes = korent.Routes(.{
-    korent.Include("/api/v1", api_routes.routes()),
+    korent.Include("/api/v1", api_routes.routes),
     korent.Static("/assets", "public/assets"),
     korent.StaticSpa("web/build"),
 }),`

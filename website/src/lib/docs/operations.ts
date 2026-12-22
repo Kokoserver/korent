@@ -6,7 +6,7 @@ export const operationsDocs: DocPage[] = [
 		title: 'Testing & Benchmarks',
 		group: 'Operations',
 		description:
-			'Test single routes or full route trees in memory with `korent.TestClient`, inspect response headers and status codes without binding a TCP socket, and benchmark hot paths with `zig build bench`.',
+			'Exercise routes with `korent.TestClient` and inspect responses without opening a TCP socket.',
 		sections: [
 			{
 				id: 'test-client',
@@ -17,39 +17,28 @@ export const operationsDocs: DocPage[] = [
 				code: [
 					{
 						lang: 'zig',
-						title: 'Test a full route tree with TestClient.request',
+						title: 'Test a route group and a typed path parameter',
 						code: `const std = @import("std");
 const korent = @import("korent");
 
-test "POST /api/items validates input and returns 201" {
+fn getItem(ctx: *korent.Context, id: u64) !void {
+    try ctx.ok(.{ .id = id });
+}
+
+test "GET /api/items/42 returns the item ID" {
+    const allocator = std.testing.allocator;
     const routes = korent.Routes(.{
         korent.Include("/api", korent.Routes(.{
-            korent.Post("/items", createItem),
+            korent.Get("/items/:id", getItem),
         })),
     });
 
-    var client = korent.TestClient.init(std.testing.allocator, .{
-        .io = std.testing.io,
-        .allocator = std.testing.allocator,
-        .routes = routes,
-    });
+    var client = korent.TestClient.init(allocator, .{ .io = std.testing.io });
+    const res = try client.request(routes, .GET, "/api/items/42", .{});
+    defer res.deinit(allocator);
 
-    // Valid JSON payload -> 201 Created
-    const res = try client.request(routes, .POST, "/api/items", .{
-        .body = "{\"name\":\"Mechanical Keyboard\",\"price\":149}",
-    });
-    defer res.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(u16, 201), res.status);
-    try std.testing.expect(std.mem.indexOf(u8, res.body, "Mechanical Keyboard") != null);
-
-    // Invalid JSON payload -> 422 Unprocessable Entity
-    const bad = try client.request(routes, .POST, "/api/items", .{
-        .body = "{\"name\":\"\",\"price\":-5}",
-    });
-    defer bad.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(u16, 422), bad.status);
+    try std.testing.expectEqual(@as(u16, 200), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "42") != null);
 }`
 					}
 				],
@@ -67,7 +56,7 @@ test "POST /api/items validates input and returns 201" {
 					{
 						kind: 'tip',
 						title: 'Running micro-benchmarks',
-						body: 'Run `zig build bench -Doptimize=ReleaseFast` to benchmark UUID parsing/formatting, HS256 JWT signing/verification, `MemoryCache`, `Query(T)` SQL building, Kora rendering, and static MIME lookup.'
+						body: 'From a checkout of the Korent framework, run `zig build bench -Doptimize=ReleaseFast` to run its microbenchmarks.'
 					}
 				]
 			}
@@ -78,19 +67,19 @@ test "POST /api/items validates input and returns 201" {
 		title: 'Deployment & Observability',
 		group: 'Operations',
 		description:
-			'Compile a single static Linux binary, package a tiny Docker image, enable structured JSON logs and Prometheus `/metrics`, and configure health probes and graceful shutdown.',
+			'Build a Linux executable, package it for Docker, and configure logging, metrics, and health probes.',
 		sections: [
 			{
 				id: 'release-and-docker',
 				heading: 'Single-Binary Release & Docker',
 				paragraphs: [
-					'Because Korent compiles to native machine code with Zig, your production artifact is a single self-contained binary with zero runtime dependencies. Use a minimal `alpine` or `distroless` container image.'
+					'Build a static Linux executable with the musl target. Include any runtime assets your app reads from disk, such as templates and public files. Configure the database, Redis, or other services the app uses.'
 				],
 				code: [
 					{
 						lang: 'bash',
 						title: 'Cross-compile a static Linux release binary',
-						code: `zig build -Doptimize=ReleaseFast -Dtarget=x86_64-linux-musl`
+						code: `zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl`
 					},
 					{
 						lang: 'docker',
@@ -98,7 +87,7 @@ test "POST /api/items validates input and returns 201" {
 						code: `FROM alpine:3.21 AS runtime
 WORKDIR /app
 COPY zig-out/bin/my-api /app/my-api
-COPY templates /app/templates
+# Copy templates or static files here if your app reads them at runtime.
 ENV PORT=8080 BIND_ALL=true DEBUG=false
 EXPOSE 8080
 ENTRYPOINT ["/app/my-api"]
@@ -109,7 +98,7 @@ CMD ["serve"]`
 					{
 						kind: 'warning',
 						title: 'Production checklist',
-						body: 'Set `.bind_all = true` (so containers accept external traffic), `.debug = false` (enables HSTS, marks auth cookies `Secure`, hides internal error names), and use a 32+ byte `JWT_SECRET`.'
+						body: 'Set `.bind_all = true` in the application configuration so the server accepts traffic from outside the container. If your app reads `BIND_ALL` or `DEBUG`, set those environment variables in the deployment environment.'
 					}
 				]
 			},
@@ -117,7 +106,7 @@ CMD ["serve"]`
 				id: 'observability',
 				heading: 'Structured JSON Logging, Prometheus Metrics & Probes',
 				paragraphs: [
-					'Switch Zig standard logging to `korent.jsonLogFn` for structured JSON logs compatible with Datadog, Loki, and CloudWatch. Enable lock-free atomic Prometheus metrics by setting `Config.metrics_path = "/metrics"`. Korent also serves built-in `/health` (liveness) and `/ready` (Postgres `SELECT 1` + Redis `PING` readiness probe) endpoints.'
+					'Set `korent.jsonLogFn` for structured JSON logs and `Config.metrics_path = "/metrics"` for Prometheus metrics. The built-in `/health` endpoint reports liveness. The `/ready` endpoint checks the configured database and Redis and returns `503` when a check fails.'
 				],
 				code: [
 					{
@@ -161,9 +150,9 @@ korent_http_requests_in_flight 4`
 			},
 			{
 				id: 'one-click-deploy',
-				heading: 'One-Command Deploy Generator (`korent deploy`)',
+				heading: 'Generate deployment configuration',
 				paragraphs: [
-					'Run `korent deploy <fly|railway|vps>` (or `zig build run -- deploy <fly|railway|vps>`) to automatically generate a Zig 0.17.0 multi-stage `Dockerfile` and ready-to-deploy platform files for Fly.io, Railway, or a self-hosted VPS with Postgres, Redis, background workers, and Caddy auto-HTTPS.'
+					'Run `korent deploy <fly|railway|vps>` from your application directory to generate a multi-stage Dockerfile and platform configuration. Set `--bin` to your executable name. Review the generated configuration and supply your app’s runtime settings before deploying.'
 				],
 				code: [
 					{

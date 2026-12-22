@@ -33,8 +33,8 @@ const get_url = try store.presignGet(ctx.arena, "avatars/u1.png", 300);
 const cdn_url = try store.publicUrl(ctx.arena, "avatars/u1.png");
 ```
 
-## Streaming Multipart Uploads & Chunked Downloads
+## Multipart uploads and chunked downloads
 
-- **Small forms**: `var form = try ctx.multipart();` parses fields and uploaded files into `ctx.arena`.
-- **Large file uploads (streaming)**: `try ctx.multipartStream(.{}, onPart);` streams multipart parts incrementally without buffering the full upload in RAM.
-- **Large file downloads (streaming)**: `try ctx.sendFileStream("./uploads/archive.zip", "application/zip");` streams files in chunks.
+- Use `try ctx.multipart()` to parse fields and files from the request body.
+- Use `try ctx.saveMultipartTo("./uploads", .{})` to write file parts to disk incrementally. The server has already buffered the HTTP request body when this helper runs. For direct-to-storage uploads, use a presigned PUT URL.
+- Use `try ctx.streamFile("./uploads/archive.zip")` to send a file in chunks with MIME type detection. Use `streamDownload` to send it as an attachment.

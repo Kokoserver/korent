@@ -1,12 +1,30 @@
 # Structuring a Large Korent Project
 
-When you run `korent new my-app`, Korent scaffolds a feature-based modular architecture inspired by Ravyn & Django so teams can scale cleanly across multiple business domains and API versions. (Use `korent new my-app --simple` when you only want a single-file starter.)
+The modular starter organizes code by domain and mounts versioned routes from a central route tree. Its project structure draws on patterns from Ravyn and Django. [Ravyn documentation](https://www.ravyn.dev/)
+
+## Run the modular starter
+
+With Zig, the Korent CLI, and Docker Compose installed, run the following commands.
+
+```sh
+korent new my-app
+cd my-app
+korent install
+docker compose up -d postgres
+zig build run -- migrate
+zig build run -- serve
+```
+
+The starter reads database settings from `.env`. Wait for PostgreSQL to accept connections before running migrations. Use the [simple starter](quickstart.md#create-and-run-a-project) if you want a first project without a database.
+
+The scaffold includes an example in `tests/api_test.zig`. The generated build defines the `run` step. Running project tests through `korent test` requires a `test` step in your project's `build.zig`.
 
 ## Generated Modular Layout (`korent new my-app`)
 
 ```text
 my-app/
 ├── build.zig
+├── build.zig.zon
 ├── docker-compose.yml
 ├── .env / .env.example / .gitignore
 ├── src/
@@ -50,5 +68,5 @@ my-app/
        korent.Include("/api/v1/billing", billing.v1_routes).name("billing").tag("Billing"),
    });
    ```
-3. **Decouple cross-domain side effects with Observables**: Instead of importing `billing` inside `accounts`, emit `account.registered` from `accounts/v1/urls.zig` (`.emit("account.registered")`) and listen in `billing/listeners.zig`.
-4. **Add API v2 cleanly**: Create `src/apps/accounts/v2/` without touching `v1/`, and mount it under `/api/v2/accounts` in `src/urls.zig`.
+3. Emit `account.registered` from `accounts/v1/urls.zig` with `.emit("account.registered")` and register a listener from `billing/listeners.zig`. See [Observables](observables.md) for listener registration.
+4. Add `src/apps/accounts/v2/` and mount its routes under `/api/v2/accounts` in `src/urls.zig`.
