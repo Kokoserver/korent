@@ -13,7 +13,8 @@ pub const DevOptions = struct {
     poll_ms: i64 = 500,
 };
 
-const fp_cache_path = ".zig-cache/korent-dev.fp";
+const fp_cache_path = ".zig-cache/korent-dev-content.fp";
+const FingerprintMode = enum { metadata, content };
 
 /// Computes an order-independent, deterministic fingerprint over all `.zig` files
 /// in `watch_dir`, plus `build.zig`, `build.zig.zon`, and `.env`.
@@ -23,19 +24,22 @@ pub fn fingerprintWorkspace(io: std.Io, allocator: std.mem.Allocator, watch_dir:
 
 /// Computes a fingerprint over build-affecting files (`build.zig`, `build.zig.zon`, and `watch_dir/**/*.zig`).
 pub fn fingerprintBuildInputs(io: std.Io, allocator: std.mem.Allocator, watch_dir: []const u8) !u64 {
-    var acc: u64 = 0;
+    return fingerprintInputs(io, allocator, watch_dir, .content);
+}
+
+fn fingerprintInputs(io: std.Io, allocator: std.mem.Allocator, watch_dir: []const u8, mode: FingerprintMode) !u64 {
+    var root_fp: u64 = 0;
     const cwd = std.Io.Dir.cwd();
 
-    // Hash root build files if present
     for ([_][]const u8{ "build.zig", "build.zig.zon" }) |root_file| {
-        if (cwd.statFile(io, root_file, .{})) |st| {
-            acc ^= hashFileStat(root_file, st.size, st.mtime.nanoseconds);
-        } else |_| {}
+        root_fp ^= fingerprintFile(io, allocator, cwd, root_file, mode) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
     }
 
-    // Walk watch_dir recursively for .zig files
     var dir = cwd.openDir(io, watch_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return acc,
+        error.FileNotFound => return root_fp,
         else => return err,
     };
     defer dir.close(io);
@@ -43,14 +47,34 @@ pub fn fingerprintBuildInputs(io: std.Io, allocator: std.mem.Allocator, watch_di
     var walker = try dir.walk(allocator);
     defer walker.deinit();
 
+    var source_fp: u64 = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.path, ".zig")) continue;
-        const st = dir.statFile(io, entry.path, .{}) catch continue;
-        acc ^= hashFileStat(entry.path, st.size, st.mtime.nanoseconds);
+        source_fp ^= try fingerprintFile(io, allocator, dir, entry.path, mode);
     }
 
-    return acc;
+    return root_fp ^ std.math.rotl(u64, source_fp, 1);
+}
+
+fn fingerprintFile(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    dir: std.Io.Dir,
+    path: []const u8,
+    mode: FingerprintMode,
+) !u64 {
+    switch (mode) {
+        .metadata => {
+            const st = try dir.statFile(io, path, .{});
+            return hashFileStat(path, st.size, st.mtime.nanoseconds);
+        },
+        .content => {
+            const bytes = try dir.readFileAlloc(io, path, allocator, .unlimited);
+            defer allocator.free(bytes);
+            return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, path), bytes);
+        },
+    }
 }
 
 fn fingerprintEnv(io: std.Io) u64 {
@@ -151,6 +175,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
         std.debug.print("[korent dev] Auto-generating Valibot schemas -> {s}\n", .{vb_path});
     }
 
+    var last_metadata_fp = try fingerprintInputs(io, allocator, opts.watch_dir, .metadata);
     var last_build_fp = try fingerprintBuildInputs(io, allocator, opts.watch_dir);
     var last_env_fp = fingerprintEnv(io);
 
@@ -178,7 +203,13 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, opts: DevOptions) !void {
     while (true) {
         io.sleep(std.Io.Duration.fromMilliseconds(opts.poll_ms), .awake) catch break;
 
-        const next_build_fp = fingerprintBuildInputs(io, allocator, opts.watch_dir) catch continue;
+        // Poll metadata cheaply, then confirm a save actually changed the build inputs.
+        const next_metadata_fp = fingerprintInputs(io, allocator, opts.watch_dir, .metadata) catch continue;
+        const next_build_fp = if (next_metadata_fp != last_metadata_fp)
+            fingerprintBuildInputs(io, allocator, opts.watch_dir) catch continue
+        else
+            last_build_fp;
+        last_metadata_fp = next_metadata_fp;
         const next_env_fp = fingerprintEnv(io);
         if (next_build_fp == last_build_fp and next_env_fp == last_env_fp) continue;
 
