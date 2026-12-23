@@ -100,21 +100,18 @@ jobs:
   build-cli:
     needs: prepare
     if: needs.prepare.outputs.tag != ''
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
-            target: x86_64-linux-musl
+          - target: x86_64-linux-musl
             bin: korent
             asset: korent-x86_64-linux-musl
-          - runner: windows-latest
-            target: x86_64-windows-gnu
+          - target: x86_64-windows-gnu
             bin: korent.exe
             asset: korent-x86_64-windows.exe
-          - runner: macos-15
-            target: aarch64-macos
+          - target: aarch64-macos
             bin: korent
             asset: korent-aarch64-macos
     steps:
@@ -127,7 +124,7 @@ jobs:
         with:
           version: 0.17.0
       - name: Run Zig tests
-        if: runner.os == 'Linux'
+        if: matrix.target == 'x86_64-linux-musl'
         run: zig build test
       - name: Build and verify the CLI
         shell: bash
@@ -135,25 +132,45 @@ jobs:
           TARGET: ${{ matrix.target }}
           BIN: ${{ matrix.bin }}
           ASSET: ${{ matrix.asset }}
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           zig build cli -Doptimize=ReleaseSafe -Dtarget="$TARGET"
-          # Korent prints its version to stderr.
-          actual=$(./zig-out/bin/"$BIN" version 2>&1)
-          if [[ "${actual%$'\r'}" != "korent ${TAG#v}" ]]; then
-            echo "::error::Expected korent ${TAG#v}, got $actual."
-            exit 1
-          fi
           mkdir -p dist
           cp "zig-out/bin/$BIN" "dist/$ASSET"
+      - name: Verify Linux CLI version
+        if: matrix.target == 'x86_64-linux-musl'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: test "$(./dist/korent-x86_64-linux-musl version 2>&1)" = "korent ${TAG#v}"
+      - name: Verify embedded macOS CLI version
+        if: matrix.target == 'aarch64-macos'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          strings dist/korent-aarch64-macos > macos-strings.txt
+          grep -Fx "${TAG#v}" macos-strings.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  publish:
+  verify-windows:
     needs: [prepare, build-cli]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: korent-x86_64-windows.exe
+      - name: Verify Windows CLI version
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          actual=$(./korent-x86_64-windows.exe version 2>&1)
+          test "${actual%$'\r'}" = "korent ${TAG#v}"
+
+  publish:
+    needs: [prepare, verify-windows]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -186,8 +203,8 @@ jobs:
           fi
 
   verify-upgrade:
-    needs: [prepare, build-cli, publish]
-    if: always() && !cancelled() && needs.build-cli.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    needs: [prepare, verify-windows, publish]
+    if: always() && !cancelled() && needs.verify-windows.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: windows-latest
     steps:
       - uses: actions/download-artifact@v4

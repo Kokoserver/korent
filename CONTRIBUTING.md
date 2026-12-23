@@ -74,6 +74,6 @@ Korent targets low-latency, low-allocation hot paths:
 
 ## Releases
 
-Pushes to `main` that change `src/`, `build.zig`, or `build.zig.zon` trigger a patch release. The workflow updates the manifest, quickstart pin, and changelog in a release commit. It tests the code and checks the version reported by each platform's CLI before publishing.
+Pushes to `main` that change `src/`, `build.zig`, or `build.zig.zon` trigger a patch release. The workflow updates the manifest, quickstart pin, and changelog in a release commit. It tests the code and checks all three binaries against the release tag before publishing. The Windows and Linux checks run the CLI, and the macOS check reads the embedded version.
 
 Use **Release CLI Binaries → Run workflow** to verify the latest release without publishing. Clear **Build and verify the latest release without publishing** to retry a pending release. For a major or minor release, update the version files and push the release commit and its matching tag together.
