@@ -4,8 +4,9 @@ $Repo = "Kokoserver/korent"
 $Version = if ($env:KORENT_VERSION) { $env:KORENT_VERSION } else { "latest" }
 $InstallDir = if ($env:KORENT_INSTALL_DIR) { $env:KORENT_INSTALL_DIR } else { Join-Path $HOME ".korent\bin" }
 $Asset = "korent-x86_64-windows.exe"
+$UseLatest = $Version -eq "latest"
 
-if ($Version -eq "latest") {
+if ($UseLatest) {
     # Resolve the tag first so a stale latest-download redirect cannot select an older binary.
     $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
     $Version = $Release.tag_name
@@ -17,8 +18,16 @@ $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $Dest = Join-Path $InstallDir "korent.exe"
-$Tmp = "$Dest.tmp.$PID"
+$Tmp = "$Dest.tmp.$PID.exe"
 $Old = "$Dest.old.$PID.$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+
+function Get-KorentVersion($Executable) {
+    $Output = (cmd /d /c "`"$Executable`" version 2>&1" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $Output -notmatch '^korent (\S+)$') {
+        throw "Could not read the Korent version from $Executable."
+    }
+    return $Matches[1]
+}
 
 # Clean up any previously renamed binaries that are no longer running.
 Get-ChildItem -Path $InstallDir -Filter "korent.exe.old*" -ErrorAction SilentlyContinue | ForEach-Object {
@@ -28,7 +37,21 @@ Get-ChildItem -Path $InstallDir -Filter "korent.exe.old*" -ErrorAction SilentlyC
 Write-Host "Downloading korent ($Version) from $Url..."
 try {
     Invoke-WebRequest -Uri $Url -OutFile $Tmp -UseBasicParsing
+    $ExpectedVersion = $Version -creplace '^v', ''
+    $DownloadedVersion = Get-KorentVersion $Tmp
+    if ($DownloadedVersion -cne $ExpectedVersion) {
+        throw "Downloaded Korent $DownloadedVersion but expected $ExpectedVersion."
+    }
     if (Test-Path $Dest) {
+        if ($UseLatest) {
+            $InstalledVersion = $null
+            try { $InstalledVersion = Get-KorentVersion $Dest } catch {}
+            if ($InstalledVersion -match '^\d+\.\d+\.\d+$' -and
+                $DownloadedVersion -match '^\d+\.\d+\.\d+$' -and
+                [version]$DownloadedVersion -lt [version]$InstalledVersion) {
+                throw "GitHub returned Korent $DownloadedVersion, older than the installed $InstalledVersion."
+            }
+        }
         try {
             Move-Item -Force -Path $Tmp -Destination $Dest
         } catch {

@@ -71,3 +71,9 @@ Korent targets low-latency, low-allocation hot paths:
    zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
    ```
 4. Use clear, small commits (`feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`, `docs: ...`, `test: ...`).
+
+## Releases
+
+Pushes to `main` that change `src/`, `build.zig`, or `build.zig.zon` trigger a patch release. The workflow updates the manifest, quickstart pin, and changelog in a release commit. It tests the code and checks the version reported by each platform's CLI before publishing.
+
+Use **Release CLI Binaries → Run workflow** to verify the latest release without publishing. Clear **Build and verify the latest release without publishing** to retry a pending release. For a major or minor release, update the version files and push the release commit and its matching tag together.

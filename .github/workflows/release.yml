@@ -2,59 +2,227 @@ name: Release CLI Binaries
 
 on:
   push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'build.zig'
+      - 'build.zig.zon'
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Build and verify the latest release without publishing
+        type: boolean
+        default: true
+
+concurrency:
+  group: korent-release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-cli:
+  prepare:
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+      - name: Select release commit
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          publish=true
+
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            # Exercise the repository's current workflow against the published release.
+            tag="$latest"
+            sha=$(git rev-parse "$tag^{commit}")
+            publish=false
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            sha=$(git rev-parse "$tag^{commit}")
+            if [[ "$tag" != "$latest" && "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -1)" != "$tag" ]]; then
+              echo "::error::Cannot publish $tag after $latest."
+              exit 1
+            fi
+          else
+            if git diff --quiet "$latest" HEAD -- src build.zig build.zig.zon; then
+              echo "No releasable changes since $latest."
+              exit 0
+            fi
+            manifest_tag="v$(sed -n 's/^ *\.version = "\([^"]*\)",$/\1/p' build.zig.zon)"
+            if [[ "$manifest_tag" != "$latest" ]] && git merge-base --is-ancestor "$manifest_tag" HEAD 2>/dev/null; then
+              tag="$manifest_tag"
+              sha=$(git rev-parse "$tag^{commit}")
+            else
+              tag=$(python3 .github/scripts/prepare-release.py "$latest")
+              git add -- build.zig.zon docs/quickstart.md CHANGELOG.md
+              if ! git diff --cached --quiet; then
+                git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+                  commit -m "chore(release): $tag"
+                git push origin HEAD:main
+              fi
+              sha=$(git rev-parse HEAD)
+            fi
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable version tag, got $tag."
+            exit 1
+          fi
+          version=$(git show "$sha:build.zig.zon" | sed -n 's/^ *\.version = "\([^"]*\)",$/\1/p')
+          if [[ "v$version" != "$tag" ]]; then
+            echo "::error::Manifest version $version does not match $tag."
+            exit 1
+          fi
+          if git rev-parse --verify --quiet "$tag^{commit}" > /dev/null && [[ "$(git rev-parse "$tag^{commit}")" != "$sha" ]]; then
+            echo "::error::$tag already refers to a different commit."
+            exit 1
+          fi
+
+          printf 'tag=%s\nsha=%s\npublish=%s\n' "$tag" "$sha" "$publish" >> "$GITHUB_OUTPUT"
+
+  build-cli:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-linux-musl
+          - runner: ubuntu-latest
+            target: x86_64-linux-musl
             bin: korent
             asset: korent-x86_64-linux-musl
-          - target: x86_64-windows-gnu
+          - runner: windows-latest
+            target: x86_64-windows-gnu
             bin: korent.exe
             asset: korent-x86_64-windows.exe
-          - target: aarch64-macos
+          - runner: macos-15
+            target: aarch64-macos
             bin: korent
             asset: korent-aarch64-macos
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
       - name: Install Zig 0.17.0
         uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
-
-      - name: Build korent CLI (${{ matrix.target }})
+      - name: Run Zig tests
+        if: runner.os == 'Linux'
+        run: zig build test
+      - name: Build and verify the CLI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
+          ASSET: ${{ matrix.asset }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          zig build cli -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}
+          zig build cli -Doptimize=ReleaseSafe -Dtarget="$TARGET"
+          # Korent prints its version to stderr.
+          actual=$(./zig-out/bin/"$BIN" version 2>&1)
+          if [[ "${actual%$'\r'}" != "korent ${TAG#v}" ]]; then
+            echo "::error::Expected korent ${TAG#v}, got $actual."
+            exit 1
+          fi
           mkdir -p dist
-          cp zig-out/bin/${{ matrix.bin }} dist/${{ matrix.asset }}
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+          cp "zig-out/bin/$BIN" "dist/$ASSET"
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
+          if-no-files-found: error
 
-  release:
-    needs: build-cli
+  publish:
+    needs: [prepare, build-cli]
+    if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Resume an interrupted upload while the release is still a draft.
+            if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]; then
+              gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            fi
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" --title "$TAG" --generate-notes --latest
+          fi
+          published_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [[ "$published_sha" != "$SHA" ]]; then
+            echo "::error::The release tag points to $published_sha instead of $SHA."
+            exit 1
+          fi
+
+  verify-upgrade:
+    needs: [prepare, build-cli, publish]
+    if: always() && !cancelled() && needs.build-cli.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          generate_release_notes: true
-          files: dist/*
+          name: korent-x86_64-windows.exe
+      - name: Exercise the public Windows updater
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          KORENT_INSTALL_DIR: ${{ runner.temp }}\korent-upgrade-test
+        shell: powershell
+        run: |
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+              & '.\korent-x86_64-windows.exe' upgrade
+              $upgradeExit = $LASTEXITCODE
+              $installed = Join-Path $env:KORENT_INSTALL_DIR 'korent.exe'
+              if ($upgradeExit -eq 0 -and (Test-Path -LiteralPath $installed)) {
+                  $version = (cmd /d /c "`"$installed`" version 2>&1" | Out-String).Trim()
+                  if ($LASTEXITCODE -eq 0 -and $version -eq "korent $($env:TAG.Substring(1))") {
+                      Write-Host "Verified public upgrade to $version"
+                      exit 0
+                  }
+                  Write-Host "Public upgrade installed $version (expected $env:TAG)"
+              }
+              if ($attempt -lt 6) { Start-Sleep -Seconds 15 }
+          }
+          throw "Public Windows upgrade did not install $env:TAG."
+
+  deploy-docs:
+    needs: [publish, verify-upgrade]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Deploy the updated changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
