@@ -12,7 +12,7 @@ export const dataAuthDocs: DocPage[] = [
 				id: 'supported-databases',
 				heading: 'Supported Databases (PostgreSQL, SQLite, MySQL & Custom Drivers)',
 				paragraphs: [
-					'Korent\'s ORM is **not tied to PostgreSQL**. `Model(T)`, `Query(T)`, `autoMigration`, `Blueprint`, and transactions all run through the unified `korent.Db` interface, adapting SQL dialect and parameter placeholders automatically.',
+					'Korent supports PostgreSQL, SQLite, and MySQL through the unified `korent.Db` interface. `Model(T)`, `Query(T)`, `autoMigration`, and `Blueprint` generate SQL for the configured backend. Transactions use the same interface.',
 					'Switch backends by changing a single config line (or `DATABASE_URL` scheme), or plug in any other database engine by implementing the `korent.Db` vtable.'
 				],
 				table: {
