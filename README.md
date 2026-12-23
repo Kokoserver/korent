@@ -42,9 +42,11 @@ Prebuilt CLI binaries are available for x86-64 Linux, x86-64 Windows, and Apple 
 ## Examples and contribution
 
 - [Minimal example](examples/minimal/main.zig) demonstrates typed requests, lifecycle hooks, and templates.
-- [Blog API](examples/blog-api/) demonstrates an application with PostgreSQL, Redis, and S3-compatible storage.
+- [Blog API](examples/blog-api/) uses PostgreSQL, Redis, and local storage by default. Its [Compose file](examples/blog-api/docker-compose.yml) includes SeaweedFS for trying S3 storage with the settings in [.env.example](examples/blog-api/.env.example).
 - [Contributing](CONTRIBUTING.md) explains the repository layout and how to run tests.
 - [Documentation index](docs/README.md) lists the framework guides.
+
+To run the Blog API from the repository root, start its services with `docker compose -f examples/blog-api/docker-compose.yml up -d`, then run `zig build run-blog -- migrate` and `zig build run-blog -- serve`. Set `TEMPLATES_DIR=examples/blog-api/templates` when using template routes from the root. To try S3 uploads, set `S3_ENDPOINT`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` as shown in the example environment file.
 
 ## Acknowledgments
 

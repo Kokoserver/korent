@@ -25,7 +25,13 @@ test "GET /api/items/42 returns the item ID" {
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u16, 200), res.status);
-    try std.testing.expect(std.mem.indexOf(u8, res.body, "42") != null);
+    const parsed = try std.json.parseFromSlice(struct { id: u64 }, allocator, res.body, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(u64, 42), parsed.value.id);
+
+    const invalid = try client.request(routes, .GET, "/api/items/nope", .{});
+    defer invalid.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 400), invalid.status);
 }
 ```
 
@@ -39,3 +45,5 @@ defer db.deinit();
 ```
 
 Run `zig build test` in projects that define a `test` step, including the Korent framework repository.
+
+Use a running server to check real connections, proxy headers, and dependencies such as PostgreSQL and Redis. See the [live integration jobs](../.github/workflows/ci.yml).

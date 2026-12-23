@@ -2,6 +2,8 @@
 
 Start with the [quickstart](quickstart.md) to run a local API, then use the guides below as you add features.
 
+The website has worked examples for [path parameters](https://kokoserver.github.io/korent/docs/path-parameters), [query parameters](https://kokoserver.github.io/korent/docs/query-parameters), [forms and uploads](https://kokoserver.github.io/korent/docs/forms-and-files), and a [model fields reference](https://kokoserver.github.io/korent/docs/orm/fields).
+
 ## Get started
 
 - [Quickstart](quickstart.md) covers installation, scaffolding, and adding Korent to an existing Zig project.

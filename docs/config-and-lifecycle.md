@@ -29,6 +29,8 @@ pub fn main(init: std.process.Init) !void {
 
 Use `korent.Env.loadFiles(init, &.{ "../../.env", ".env" })` in monorepos to layer fallback `.env` files.
 
+For example, put shared values in `../../.env` and service overrides in `.env`. A variable supplied by the operating system takes precedence over either file. The [website lifecycle example](https://kokoserver.github.io/korent/docs/configuration#lifecycle) shows how to attach shared state. Shutdown hooks run in reverse order.
+
 ## `Config` Overview
 
 All subsystems on `korent.Config` are opt-in:

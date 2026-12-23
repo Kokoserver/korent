@@ -443,7 +443,8 @@ pub fn scaffoldAppWithTemplateInDir(
     io.random(&secret_bytes);
     const jwt_secret = std.fmt.bytesToHex(secret_bytes, .lower);
 
-    const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ project_name, project_name });
+    const test_step = if (template == .full) templates.full_build_test else "";
+    const build_zig = try std.fmt.allocPrint(allocator, templates.build_zig_fmt, .{ project_name, project_name, test_step });
     defer allocator.free(build_zig);
 
     const zon_pkg_name = try toZonPackageName(allocator, project_name);

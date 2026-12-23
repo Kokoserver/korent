@@ -3,9 +3,9 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { asset, resolve } from '$app/paths';
-	import { docs } from '$lib/docs';
-	import { stripInlineMarkdown } from '$lib/format';
-	import Icon from '$lib/components/Icon.svelte';
+	import { docs } from '#lib/docs/index.js';
+	import { stripInlineMarkdown } from '#lib/format.js';
+	import Icon from '#lib/components/Icon.svelte';
 
 	const korentVersion = __KORENT_VERSION__;
 	let { children } = $props();
@@ -14,7 +14,7 @@
 	let navMenuOpen = $state(false);
 	let query = $state('');
 	let dark = $state(false);
-	let searchInputEl = $state<HTMLInputElement | null>(null);
+	let searchDialog = $state<HTMLDialogElement | null>(null);
 
 	$effect(() => {
 		dark = document.documentElement.classList.contains('dark');
@@ -26,10 +26,15 @@
 	});
 
 	$effect(() => {
-		if (searchOpen && searchInputEl) {
-			searchInputEl.focus();
+		if (searchOpen && searchDialog && !searchDialog.open) {
+			searchDialog.showModal();
 		}
 	});
+
+	function closeSearch() {
+		searchDialog?.close();
+		searchOpen = false;
+	}
 
 	function toggleTheme() {
 		dark = !dark;
@@ -75,15 +80,16 @@
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
 			navMenuOpen = false;
-			searchOpen = !searchOpen;
+			if (searchOpen) closeSearch();
+			else searchOpen = true;
 		} else if (e.key === 'Escape') {
-			if (searchOpen) searchOpen = false;
+			if (searchOpen) closeSearch();
 			if (navMenuOpen) navMenuOpen = false;
 		}
 	}
 
 	function jumpTo(slug: string, hash: string) {
-		searchOpen = false;
+		closeSearch();
 		query = '';
 		goto(`${resolve('/docs/[...slug]', { slug })}${hash}`);
 	}
@@ -178,35 +184,46 @@
 </footer>
 
 {#if searchOpen}
-	<div
-		class="modal-backdrop"
-		role="button"
-		tabindex="0"
-		onclick={() => (searchOpen = false)}
-		onkeydown={(e) => e.key === 'Escape' && (searchOpen = false)}
+	<dialog
+		bind:this={searchDialog}
+		class="modal-box"
+		aria-label="Search documentation"
+		onclose={() => (searchOpen = false)}
+		oncancel={(event) => {
+			event.preventDefault();
+			closeSearch();
+		}}
+		onkeydown={(event) => {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				event.stopPropagation();
+				closeSearch();
+			}
+		}}
+		onclick={(event) => {
+			if (event.target === searchDialog) closeSearch();
+		}}
 	>
-		<div class="modal-box" role="dialog" tabindex="-1" aria-label="Search documentation" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-			<input
-				bind:this={searchInputEl}
-				class="search-input"
-				type="search"
-				placeholder="Search Korent docs (e.g. JWT, ORM, ArrayField, SSE)..."
-				bind:value={query}
-			/>
-			<div class="search-results">
-				{#if results.length === 0}
-					<p class="empty-search">No matching documentation sections.</p>
-				{:else}
-					{#each results as r}
-						<button class="result-item" onclick={() => jumpTo(r.slug, r.hash)}>
-							<span class="result-title">{stripInlineMarkdown(r.title)}</span>
-							<span class="result-sub">{stripInlineMarkdown(r.sub)}</span>
-						</button>
-					{/each}
-				{/if}
-			</div>
+		<input
+			class="search-input"
+			type="search"
+			aria-label="Search query"
+			placeholder="Search by topic or API name"
+			bind:value={query}
+		/>
+		<div class="search-results">
+			{#if results.length === 0}
+				<p class="empty-search">No matching documentation sections.</p>
+			{:else}
+				{#each results as r}
+					<button class="result-item" onclick={() => jumpTo(r.slug, r.hash)}>
+						<span class="result-title">{stripInlineMarkdown(r.title)}</span>
+						<span class="result-sub">{stripInlineMarkdown(r.sub)}</span>
+					</button>
+				{/each}
+			{/if}
 		</div>
-	</div>
+	</dialog>
 {/if}
 
 <style>
@@ -344,18 +361,14 @@
 		display: none;
 	}
 
-	.modal-backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 80;
+	.modal-box::backdrop {
 		background: rgba(0, 0, 0, 0.55);
-		display: grid;
-		place-items: start center;
-		padding: max(1rem, 10vh) 0.75rem 1rem;
 	}
 
 	.modal-box {
-		width: min(580px, 100%);
+		width: min(580px, calc(100% - 1.5rem));
+		margin: max(1rem, 10vh) auto auto;
+		padding: 0;
 		background: var(--bg);
 		border: 1px solid var(--border-strong);
 		border-radius: 10px;

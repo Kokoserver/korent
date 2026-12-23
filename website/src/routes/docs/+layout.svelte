@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { docs, navGroups, type NavGroup } from '$lib/docs';
-	import Icon from '$lib/components/Icon.svelte';
+	import { docs, navGroups, type NavGroup } from '#lib/docs/index.js';
+	import Icon from '#lib/components/Icon.svelte';
 
 	let { children } = $props();
 	let mobileOpen = $state(false);
@@ -100,6 +100,7 @@
 									href={resolve('/docs/[...slug]', { slug: item.slug })}
 									class="sidebar-link"
 									class:active={page.url.pathname.endsWith(`/docs/${item.slug}`)}
+									aria-current={page.url.pathname.endsWith(`/docs/${item.slug}`) ? 'page' : undefined}
 									onclick={() => (mobileOpen = false)}
 								>
 									{item.title}
@@ -111,6 +112,7 @@
 												href={resolve('/docs/[...slug]', { slug: sub.slug })}
 												class="sidebar-link sub-link"
 												class:active={page.url.pathname.endsWith(`/docs/${sub.slug}`)}
+												aria-current={page.url.pathname.endsWith(`/docs/${sub.slug}`) ? 'page' : undefined}
 												onclick={() => (mobileOpen = false)}
 											>
 												{sub.title}

@@ -206,7 +206,7 @@ curl http://127.0.0.1:8080/`
 					{
 						kind: 'check',
 						title: 'Next steps',
-						body: 'Read [Core Concepts](/docs/core-concepts) for request handling and memory ownership, or [Configuration and Lifecycle](/docs/configuration) to configure application services.'
+						body: 'Read [Core Concepts](/docs/core-concepts) for request handling and memory ownership. To start with PostgreSQL, follow the [modular starter guide](https://github.com/Kokoserver/korent/blob/main/docs/project-structure.md). See the [CLI reference](https://github.com/Kokoserver/korent/blob/main/docs/cli.md) for commands and uninstall instructions.'
 					}
 				]
 			}
@@ -251,7 +251,7 @@ curl http://127.0.0.1:8080/`
 					{
 						title: 'Compression & Observables',
 						detail:
-							'If enabled, Korent compresses text/JSON/HTML responses with `zstd`, `gzip`, or `deflate` and emits any route events declared with `.emit("...")` when the status is below `400`.'
+							'A route with `.emit("...")` publishes its response body when the status is below `400`. The server then applies response compression if configured.'
 					}
 				]
 			},
@@ -266,7 +266,7 @@ curl http://127.0.0.1:8080/`
 					{
 						kind: 'tip',
 						title: 'No manual cleanup for request data',
-						body: 'Allocating with `ctx.arena` inside a handler will not leak memory. The entire request arena is reclaimed in one fast reset after the response finishes.'
+						body: 'Korent reclaims the request arena after the response. If a string must outlive the handler, copy it into memory owned by the work that uses it. For example, use `try app.allocator.dupe(u8, input.name)` and free the copy when that work finishes.'
 					}
 				]
 			},

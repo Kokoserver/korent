@@ -93,7 +93,8 @@ fn printUsage() void {
         \\  korent help                           Show this help message
         \\
         \\App binaries compiled with Korent also support:
-        \\  serve | worker | migrate | migrate:rollback | make:migration | routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev
+        \\  serve | worker | migrate | migrate:rollback | make:migration | seed [name] | db:reset [--seed]
+        \\  routes | gen:ts [out.ts] | gen:valibot [out.ts] | dev
         \\
     , .{version});
 }

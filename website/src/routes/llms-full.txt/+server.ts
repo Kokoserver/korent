@@ -1,4 +1,4 @@
-import { createLlmsFullText } from '$lib/llms';
+import { createLlmsFullText } from '#lib/llms.js';
 
 export const prerender = true;
 

@@ -5,6 +5,8 @@ description: Build, debug, and deploy web APIs and full-stack apps with Korent, 
 
 # Korent (Zig 0.17.0 Web Framework)
 
+The [repository guide index](https://github.com/Kokoserver/korent/blob/main/docs/README.md) includes the CLI reference, the modular starter, and the LiveKit walkthrough.
+
 Use this skill when writing or modifying applications built with **Korent** (`https://github.com/Kokoserver/korent`).
 
 ## Critical Zig 0.17.0 & Korent Rules

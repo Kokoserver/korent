@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import CodeBlock from '$lib/components/CodeBlock.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import { formatInline, stripInlineMarkdown } from '$lib/format';
-	import { siteUrl } from '$lib/llms';
-	import type { CalloutKind } from '$lib/docs/types';
+	import CodeBlock from '#lib/components/CodeBlock.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import { formatInline, stripInlineMarkdown } from '#lib/format.js';
+	import { siteUrl } from '#lib/llms.js';
+	import type { CalloutKind } from '#lib/docs/types.js';
 
 	let { data } = $props();
 	let activeSectionId = $state('');

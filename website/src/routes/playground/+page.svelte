@@ -4,8 +4,8 @@
 	import Prism from 'prismjs';
 	import 'prismjs/components/prism-markup';
 	import 'prismjs/components/prism-zig';
-	import CodeBlock from '$lib/components/CodeBlock.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	import CodeBlock from '#lib/components/CodeBlock.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 	import {
 		PRESETS,
 		evaluateKoraTemplate,
@@ -17,7 +17,7 @@
 		type Dialect,
 		type OutputTab,
 		type PresetKey
-	} from '$lib/playground';
+	} from '#lib/playground.js';
 
 	let activePreset = $state<PresetKey>('rest');
 	let sourceCode = $state(PRESETS[0].code);
@@ -179,7 +179,7 @@
 	<title>Interactive Playground · Korent</title>
 	<meta
 		name="description"
-		content="Interactive Korent workbench: edit Zig routes, models, Kora templates, and cron schedules with live HTTP validation, multi-DB SQL DDL, TypeScript/Valibot/OpenAPI codegen, and pipeline traces."
+		content="Explore how Korent routes, models, templates, and cron schedules behave in a browser simulation."
 	/>
 </svelte:head>
 
@@ -189,8 +189,9 @@
 			<p class="eyebrow">Interactive Workbench</p>
 			<h1>Korent Playground</h1>
 			<p class="subtitle">
-				Edit real Korent Zig structs, models, Kora templates, and cron jobs to inspect live HTTP validation,
-				middleware traces, multi-DB SQL DDL, and OpenAPI / TypeScript / Valibot codegen instantly.
+				Edit the examples to see how Korent handles requests, builds SQL, renders templates, and schedules jobs.
+				The browser simulates the output. To run Zig locally, follow the
+				<a href={resolve('/docs/[...slug]', { slug: 'quickstart' })}>Quickstart</a>.
 			</p>
 		</div>
 

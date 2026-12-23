@@ -41,7 +41,13 @@ if not changelog_text.startswith(header):
     sys.exit("Expected a Changelog heading.")
 
 date = datetime.now(UTC).date().isoformat()
-entry = f"## {next_tag} - {date}\n\n" + "".join(f"- {subject}\n" for subject in subjects) + "\n"
+unreleased = re.match(r"## Unreleased\n\n(.*?)(?=^## |\Z)", changelog_text.removeprefix(header), re.M | re.S)
+notes = unreleased[1].strip() if unreleased else ""
+if unreleased:
+    changelog_text = header + changelog_text[len(header) + unreleased.end():]
+if not notes:
+    notes = "\n".join(f"- {subject}" for subject in subjects)
+entry = f"## {next_tag} - {date}\n\n{notes}\n\n"
 previous_entry = re.compile(rf"^## {re.escape(next_tag)} - [^\n]+\n\n.*?(?=^## |\Z)", re.M | re.S)
 if previous_entry.search(changelog_text):
     updated_changelog = previous_entry.sub(lambda _: entry, changelog_text, count=1)

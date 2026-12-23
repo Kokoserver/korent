@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
-import { docs, getDocBySlug } from '$lib/docs';
-import { renderDocMarkdown } from '$lib/llms';
+import { docs, getDocBySlug } from '#lib/docs/index.js';
+import { renderDocMarkdown } from '#lib/llms.js';
 import type { EntryGenerator, PageLoad } from './$types';
 
 export const entries: EntryGenerator = () => {

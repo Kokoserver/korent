@@ -7,16 +7,21 @@ Make outbound HTTP/HTTPS calls to third-party APIs (Stripe, GitHub, Resend, Slac
 ```zig
 const ApiRes = struct { id: []const u8, status: []const u8 };
 
-fn createCharge(ctx: *korent.Context, api_token: []const u8) !ApiRes {
+const ApiSettings = struct { token: []const u8 };
+
+fn createCharge(ctx: *korent.Context) !ApiRes {
+    const settings = ctx.appState(ApiSettings) orelse return error.MissingApiSettings;
     const client = ctx.http()
         .withBaseUrl("https://api.example.com/v1")
-        .withBearer(api_token);
+        .withBearer(settings.token);
 
     const res = try client.postJson("/charges", .{ .amount = 2000, .currency = "usd" }, .{});
     if (!res.isOk()) return error.UpstreamFailed;
     return try res.json(ApiRes, ctx.arena);
 }
 ```
+
+Load the token at startup and attach the settings with `app.setState(ApiSettings, settings)`. This handler can then be mounted with `korent.Post("/charges", createCharge)`. The app owns the settings and the request arena owns the response. Use `.max_body_bytes` to reject oversized responses after download. It does not cap memory during the transfer.
 
 ## Standalone Usage & Options
 

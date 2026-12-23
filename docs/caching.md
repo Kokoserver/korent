@@ -28,4 +28,6 @@ try cache.del(ctx.arena, "homepage:status");
 const stats = try cache.getOrSet(Stats, ctx.arena, "stats:v1", 120, ctx, fetchStats);
 ```
 
-`get` returns `null` on a cache miss. For structured data, use `setJson` and `getJson`, or pass a loader to `getOrSet`. The loader runs only on a cache miss.
+`get` returns `null` on a cache miss. For structured data, use `setJson` and `getJson`, or pass a loader to `getOrSet`. Each concurrent miss can run its own loader. After changing the data behind `stats:v1`, delete that key so the next read reloads it. A TTL of zero leaves an entry without a time based expiry, although the bounded memory cache can still evict it.
+
+Memory cache entries are local to each process. Redis shares those entries across processes and cache operations can return connection errors. Choose Redis for sessions that need to follow a user across replicas. See [sessions](sessions.md).

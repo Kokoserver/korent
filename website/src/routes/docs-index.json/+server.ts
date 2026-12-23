@@ -1,4 +1,4 @@
-import { createDocsJsonIndex } from '$lib/llms';
+import { createDocsJsonIndex } from '#lib/llms.js';
 
 export const prerender = true;
 

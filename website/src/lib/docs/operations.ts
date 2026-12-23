@@ -38,7 +38,13 @@ test "GET /api/items/42 returns the item ID" {
     defer res.deinit(allocator);
 
     try std.testing.expectEqual(@as(u16, 200), res.status);
-    try std.testing.expect(std.mem.indexOf(u8, res.body, "42") != null);
+    const parsed = try std.json.parseFromSlice(struct { id: u64 }, allocator, res.body, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(u64, 42), parsed.value.id);
+
+    const invalid = try client.request(routes, .GET, "/api/items/nope", .{});
+    defer invalid.deinit(allocator);
+    try std.testing.expectEqual(@as(u16, 400), invalid.status);
 }`
 					}
 				],
@@ -86,6 +92,7 @@ test "GET /api/items/42 returns the item ID" {
 						title: 'Minimal runtime Dockerfile',
 						code: `FROM alpine:3.21 AS runtime
 WORKDIR /app
+RUN apk add --no-cache ca-certificates
 COPY zig-out/bin/my-api /app/my-api
 # Copy templates or static files here if your app reads them at runtime.
 ENV PORT=8080 BIND_ALL=true DEBUG=false
@@ -173,19 +180,18 @@ korent deploy vps --domain api.example.com --bin my-api`
 				id: 'http2-reverse-proxy',
 				heading: 'HTTP/2 & TLS Reverse-Proxy Guides (Caddy, Nginx, Traefik)',
 				paragraphs: [
-					'In production, terminate TLS 1.3 and HTTP/2 (or HTTP/3) at Caddy, Nginx, or Traefik in front of Korent (`127.0.0.1:8080`). Disable response buffering for Server-Sent Events (`SSE`) and streaming downloads, and forward WebSocket `Upgrade` headers.'
+					'Use Caddy, Nginx, or Traefik to handle HTTPS in front of Korent. Configure the proxy to forward WebSocket upgrades and flush streaming responses. The Traefik labels below assume an existing TLS entrypoint and certificate resolver. To use HTTP/3 with Traefik, [enable it on the entrypoint](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#http3) and expose UDP as well as TCP.'
 				],
 				code: [
 					{
 						lang: 'nginx',
 						title: 'Caddyfile: Automatic HTTPS, HTTP/2 & HTTP/3',
 						code: `api.example.com {
-    encode zstd br gzip
+    encode zstd gzip
 
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1
         header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-Proto {scheme}
     }
 }`
 					},

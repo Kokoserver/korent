@@ -432,8 +432,8 @@ if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
 				callouts: [
 					{
 						kind: 'tip',
-						title: 'Multi-Replica Production Deployments',
-						body: 'Run a single worker instance for cron schedules (e.g. `deploy/korent-worker.service`). If you scale multiple worker containers horizontally, run schedules on one dedicated scheduler process or guard handlers with a Redis lock so a cron tick never runs twice.'
+						title: 'Run schedules in one worker',
+						body: 'Each process remembers its last run in memory. A restart clears that state and Korent skips missed minutes. Make your handlers safe to repeat. When you restrict both day fields, both must match. Redis removes a job when a worker takes it, so a crash before the worker records a retry can lose the job.'
 					}
 				]
 			},
@@ -462,13 +462,14 @@ if (cron.nextRunAfter(now.toTimestamp())) |next_unix| {
 		title: 'Realtime (WebSockets, SSE & Calls)',
 		group: 'Batteries Included',
 		description:
-			'Build live chat rooms with `korent.Ws` and `WsHub`, stream AI tokens or notifications via Server-Sent Events (`korent.sse`), and add WebRTC audio/video calls with LiveKit.',
+			'Use `korent.Ws` and `WsHub` for chat rooms, format a buffered SSE response, or add audio and video calls with LiveKit.',
 		sections: [
 			{
 				id: 'websockets-and-sse',
 				heading: 'WebSocket Rooms & Server-Sent Events (SSE)',
 				paragraphs: [
-					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", handler)` and manage room subscriptions with `korent.WsHub`. To build a buffered SSE response, collect frames with `ctx.sseStream()` and return them with `ctx.sendSse(&stream)`.'
+					'Mount WebSocket endpoints with `korent.Ws("/ws/chat", handler)` and manage room subscriptions with `korent.WsHub`. For SSE, collect frames with `ctx.sseStream()` and send them together with `ctx.sendSse(&stream)`.',
+					'See the [calls guide](https://github.com/Kokoserver/korent/blob/main/docs/calls-guide.md) for room access, recording and disconnect examples.'
 				],
 				code: [
 					{

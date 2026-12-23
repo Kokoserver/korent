@@ -11,6 +11,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
+        .bind_all = env.getBool("BIND_ALL", false),
         .cors = korent.Cors(.{}),
         .docs = korent.Docs(.{ .title = "My Korent API" }),
         .routes = korent.Routes(.{

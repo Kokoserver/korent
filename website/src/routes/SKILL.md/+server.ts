@@ -1,4 +1,4 @@
-import { createSkillMarkdown } from '$lib/llms';
+import { createSkillMarkdown } from '#lib/llms.js';
 
 export const prerender = true;
 

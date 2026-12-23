@@ -49,15 +49,13 @@ Automatically parses RFC 9110 `Accept-Encoding` quality values (`q`), selects th
 ## Writing Custom Middleware
 
 ```zig
-fn requireApiKey(ctx: *korent.Context) anyerror!bool {
-    const key = ctx.header("x-api-key") orelse {
-        try ctx.unauthorized("Missing API key");
-        return false;
-    };
-    if (!std.mem.eql(u8, key, "secret")) {
-        try ctx.forbidden("Invalid API key");
+fn requireApiUser(ctx: *korent.Context) anyerror!bool {
+    if (ctx.user(User) == null) {
+        try ctx.unauthorized("Sign in first");
         return false;
     }
     return true;
 }
 ```
+
+Replace `User` with your model and register `korent.loadUser(User)` before this middleware. For proxy IP handling and Redis failure behavior, see [routing and middleware](routing.md#middleware).

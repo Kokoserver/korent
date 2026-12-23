@@ -1,6 +1,6 @@
 # Request & Struct Validation (`src/validation/fields.zig`)
 
-Korent validates request payloads at comptime-generated boundaries (`korent.Body(T)`, `korent.Form(T)`, `korent.QueryParams(T)`) and automatically returns `422 Unprocessable Entity` with structured per-field errors.
+Korent parses and validates inputs before calling your handler. A malformed JSON body or an invalid typed query value can return `400 Bad Request`. A parsed payload that fails your validation rules returns `422 Unprocessable Entity` with errors for the affected fields. See the [cross field example](https://kokoserver.github.io/korent/docs/request-body#nested-and-cross-field).
 
 ## Built-in Validation Fields
 

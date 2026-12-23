@@ -28,4 +28,5 @@ pub fn build(b: *std.Build) void {{
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     b.step("run", "Run {s}").dependOn(&run_cmd.step);
+{s}
 }}

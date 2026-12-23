@@ -328,6 +328,7 @@ pub fn main(init: std.process.Init) !void {
 
     blog_services.webhook_url = env.get("POST_WEBHOOK_URL", "");
     const app_origin = env.get("APP_ORIGIN", "http://localhost:5173");
+    const s3_endpoint = env.get("S3_ENDPOINT", "");
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
@@ -367,7 +368,13 @@ pub fn main(init: std.process.Init) !void {
         .cache = korent.RedisCacheWith(.{
             .url = env.get("CACHE_REDIS_URL", "redis://127.0.0.1:6379/1"),
         }),
-        .storage = korent.LocalStorage(.{
+        .storage = if (s3_endpoint.len != 0) korent.S3(.{
+            .endpoint = s3_endpoint,
+            .bucket = env.get("S3_BUCKET", "korent-blog"),
+            .region = env.get("S3_REGION", "us-east-1"),
+            .access_key = try env.require("S3_ACCESS_KEY"),
+            .secret_key = try env.require("S3_SECRET_KEY"),
+        }) else korent.LocalStorage(.{
             .dir = env.get("UPLOAD_DIR", "./uploads"),
         }),
         .templates = korent.Templates(.{

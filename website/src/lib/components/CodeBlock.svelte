@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Prism from 'prismjs';
-	import Icon from '$lib/components/Icon.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 	import 'prismjs/components/prism-bash';
 	import 'prismjs/components/prism-docker';
 	import 'prismjs/components/prism-http';

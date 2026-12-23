@@ -13,7 +13,7 @@ var app = korent.Korent(.{
         .api_secret = try env.require("LIVEKIT_API_SECRET"),
     }),
     .routes = korent.Routes(.{
-        korent.Post("/api/calls/:room/token", joinCall),
+        korent.Post("/api/calls/:room/token", joinCall).returns(RoomAccess),
         korent.Post("/api/calls/:room/record/start", startRecording),
         korent.Post("/api/calls/record/:egress_id/stop", stopRecording),
         korent.Post("/api/webhooks/livekit", livekitWebhook),
@@ -27,6 +27,8 @@ defer app.deinit();
 The routes in this guide are application examples. Supply your own room membership and recording authorization checks before issuing tokens or changing recording state.
 
 ```zig
+const RoomAccess = struct { token: []const u8, url: []const u8 };
+
 fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(User)) !void {
     if (!try canJoinRoom(ctx, user.sub, room)) return ctx.forbidden("Room access denied");
     const token = try ctx.livekitToken(.{
@@ -38,7 +40,7 @@ fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(Use
         .can_screen_share = true, // set false to restrict to camera + mic
         .ttl_seconds = 600,
     });
-    try ctx.ok(.{ .token = token, .url = ctx.livekit.?.url });
+    try ctx.ok(RoomAccess{ .token = token, .url = ctx.livekit.?.url });
 }
 ```
 
@@ -46,7 +48,9 @@ fn joinCall(ctx: *korent.Context, room: []const u8, user: korent.CurrentUser(Use
 
 After authenticating a WebSocket connection, assign it to a personal room based on the authenticated user ID. When a caller invites another user, broadcast an incoming-call event to the recipient's room with `hub.broadcast(recipient_room, message, null)`. Both participants can request their own room token after the recipient accepts.
 
-## 4. Recording (Egress) & Webhook Verification
+## 4. Start and stop a recording
+
+Implement `saveRecordingRoom` and `findRecordingRoom` in your application. Store each LiveKit egress ID with its room so the stop handler can check access to the actual recording.
 
 ```zig
 fn startRecording(ctx: *korent.Context, room: []const u8, user: korent.AuthUser) !void {
@@ -57,6 +61,16 @@ fn startRecording(ctx: *korent.Context, room: []const u8, user: korent.AuthUser)
         .layout = "grid",
         .filepath = "recordings/{room_name}-{time}.mp4",
     });
+    if (info.egressId) |id| try saveRecordingRoom(ctx, id, room);
+    try ctx.ok(info);
+}
+
+fn stopRecording(ctx: *korent.Context, egress_id: []const u8, user: korent.AuthUser) !void {
+    const room = (try findRecordingRoom(ctx, egress_id)) orelse
+        return ctx.notFound("Recording not found");
+    if (!try canRecordRoom(ctx, user.sub, room)) return ctx.forbidden("Recording access denied");
+    const lk = ctx.livekit orelse return ctx.serverError("LiveKit not configured");
+    const info = try korent.livekit.stopRecording(ctx.arena, ctx.io, lk, egress_id);
     try ctx.ok(info);
 }
 
@@ -69,13 +83,20 @@ fn livekitWebhook(ctx: *korent.Context) !void {
 
 ## 5. SvelteKit / Frontend (`livekit-client`)
 
+Run `zig build run -- gen:ts frontend/src/lib/api.ts` from your backend project after mounting the routes. The example below calls the API from the browser on the same origin. See [frontend integration](frontend-guide.md) for development proxies and cookies.
+
 ```ts
 import { Room } from 'livekit-client';
+import { createApiClient } from '$lib/api';
 
+const api = createApiClient({ baseUrl: window.location.origin });
 const { token, url } = await api.postApiCallsByRoomToken({ room: 'team-standup' });
 const room = new Room();
 await room.connect(url, token);
 await room.localParticipant.enableCameraAndMicrophone();
 // Screen share:
 await room.localParticipant.setScreenShareEnabled(true);
+
+// Call this when the user leaves or the component is destroyed.
+await room.disconnect();
 ```

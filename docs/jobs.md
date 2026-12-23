@@ -90,7 +90,7 @@ zig build run -- worker
 
 ### 5-Field UTC Cron Syntax
 
-Korent uses standard 5-field UTC cron expressions:
+A cron expression has five fields and runs in UTC. When you restrict both day fields, Korent requires both to match. For example, `0 9 1 * 1` runs at 09:00 when the first of the month is also a Monday.
 
 ```text
 ┌───────────── minute (0 - 59)
@@ -149,4 +149,6 @@ In unit tests, you can invoke `korent.jobs.tickSchedules(...)` with an explicit 
 
 ### Production Scaling Tip
 
-Run a **single** worker/scheduler instance for cron jobs (e.g. via `deploy/korent-worker.service`). If you scale multiple worker replicas horizontally, guard idempotent cron handlers with a short Redis lock (`rc.setEx` / `SET lock:cleanup 1 NX EX 55`) or run cron schedules on one dedicated scheduler container.
+Run schedules in one dedicated worker process. Each process tracks the UTC minute it last ran in memory. A restart resets that tracking, and Korent does not replay missed minutes. Make scheduled handlers safe to run again.
+
+Redis removes a job from the queue when a worker takes it. Handler errors can trigger retries. A worker crash before it records a retry can lose the job.

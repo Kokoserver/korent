@@ -105,7 +105,7 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 					{
 						kind: 'warning',
 						title: 'Route order matters',
-						body: 'Define static paths like `korent.Get("/users/me", currentUser)` **before** parameterized paths like `korent.Get("/users/:id", getUser)` so `/users/me` is not matched as `:id = "me"`.'
+						body: 'Put `korent.Get("/users/me", currentUser)` before `korent.Get("/users/:id", getUser)` in the route list. Request `/users/me` to exercise the fixed path and `/users/42` to exercise the parameter.'
 					}
 				]
 			}
@@ -174,7 +174,7 @@ GET /items?skip=40&limit=10&q=keyboard&active_only=false HTTP/1.1
 					},
 					{
 						title: 'Required query parameters',
-						detail: 'Omit the default value (e.g. `org_id: korent.Uuid`) and Korent automatically returns `400 Bad Request` if the parameter is missing.'
+						detail: 'Declare a field without a default, such as `org_id: korent.Uuid`, to require it. Omitting it returns `400` with `{"detail":"Missing required query parameter"}`. A malformed UUID returns `400` with `{"detail":"Invalid query parameter"}`.'
 					}
 				]
 			},
@@ -454,7 +454,7 @@ const result = await response.json();`
 					{
 						kind: 'tip',
 						title: 'Direct-to-S3 browser uploads',
-						body: 'For large videos or archives, skip proxying bytes through your API server and issue a presigned upload URL with `store.presignPutWithContentType(...)`. See [File Storage](/docs/storage).'
+						body: 'Set `Config.max_body_size` for the whole request and `.max_file_bytes` for each file. For large videos or archives, issue a presigned upload URL with `store.presignPutWithContentType(...)`. See [File Storage](/docs/storage).'
 					}
 				]
 			},
@@ -926,7 +926,7 @@ var app = korent.Korent(.{
 					{
 						kind: 'technical',
 						title: 'Rate Limit Fallback & Middleware Helpers',
-						body: '`korent.RateLimit` uses Redis for distributed fixed-window counters when `Config.redis` is configured, and automatically falls back to `korent.MemoryRateLimiter` (`max_memory_keys = 8192`) on single-node deployments. Low-level helpers `korent.csrfProtect(origins)`, `korent.middleware.resolveClientIp`, `isSafeRequestId`, and `originMatchesHost` are also exported for custom middleware.'
+						body: 'Without Redis, Korent tracks limits in memory for each process. Once Redis is configured, a Redis error returns `503`. Set `.trust_proxy = true` only when the app is reachable exclusively through a trusted proxy that strips or overwrites client forwarding headers.'
 					}
 				]
 			},

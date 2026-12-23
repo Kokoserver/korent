@@ -34,11 +34,25 @@ Calling `ctx.session()` populates `ctx.csrf_token`. Render a hidden input with `
 ```html
 <form method="POST" action="/settings">
   {! csrf_field() !}
+  <label>Display name <input name="display_name" required></label>
   <button type="submit">Save</button>
 </form>
 ```
 
 ```zig
-const sess = try ctx.session();
-if (!sess.verifyCsrf(submitted_token)) return ctx.forbidden("Invalid CSRF token");
+const SettingsForm = struct {
+    _csrf: []const u8,
+    display_name: []const u8,
+};
+
+fn saveSettings(ctx: *korent.Context, form: korent.Form(SettingsForm)) !void {
+    const sess = try ctx.session();
+    const user_id = sess.user_id orelse return ctx.unauthorized("Sign in first");
+    const input = form.unwrap();
+    if (!sess.verifyCsrf(input._csrf)) return ctx.forbidden("Invalid CSRF token");
+    try updateDisplayName(ctx, user_id, input.display_name);
+    ctx.redirectSeeOther("/settings");
+}
 ```
+
+Implement `updateDisplayName` in your account service. See [middleware and security](middleware-and-security.md#security-headers--csrf) for the separate Origin and Referer checks.

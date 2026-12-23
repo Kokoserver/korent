@@ -1,6 +1,6 @@
 <script lang="ts">
-	import CodeBlock from '$lib/components/CodeBlock.svelte';
-	import Icon, { type IconName } from '$lib/components/Icon.svelte';
+	import CodeBlock from '#lib/components/CodeBlock.svelte';
+	import Icon, { type IconName } from '#lib/components/Icon.svelte';
 
 	const waysToContribute: { icon: IconName; title: string; body: string }[] = [
 		{
@@ -56,7 +56,10 @@ zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl
 zig build bench -Doptimize=ReleaseFast
 
 # 4. If you edited website/, verify typecheck and static build
-cd website && npm run check && npm run build`;
+cd website
+pnpm install --frozen-lockfile
+pnpm check
+pnpm build`;
 </script>
 
 <svelte:head>

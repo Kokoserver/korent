@@ -1,5 +1,7 @@
 # Authentication & Security
 
+Start with the [authentication configuration](https://kokoserver.github.io/korent/docs/auth#auth-config). That guide also covers [OAuth and Google sign in](https://kokoserver.github.io/korent/docs/auth#oauth2-pkce).
+
 ## Password Hashing (Argon2id)
 
 ```zig
@@ -37,3 +39,5 @@ fn createPost(ctx: *korent.Context, access: korent.RequirePermission("posts:writ
 - Add `admin: korent.RequireRole("admin")` to enforce role membership (`403` on mismatch).
 - Add `access: korent.RequirePermission("posts:write")` to enforce a specific JWT permission (`403` if absent).
 - When Redis is configured, use `ctx.revokeToken(jti, ttl_seconds)` to revoke an access token that has a `jti` claim. Check the optional claim before calling, and keep the revocation entry for at least the token's remaining lifetime. For browser logout, clear the auth cookies with `ctx.clearAuthCookies()`.
+
+Access token revocation and clearing browser cookies are separate from the refresh policy. If your app must end a session across devices or apply changed permissions on refresh, check the current account and refresh session before issuing new credentials. See [browser login and refresh](frontend-guide.md#handle-login-refresh-and-logout).

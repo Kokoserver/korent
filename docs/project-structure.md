@@ -17,7 +17,7 @@ zig build run -- serve
 
 The starter reads database settings from `.env`. Wait for PostgreSQL to accept connections before running migrations. Use the [simple starter](quickstart.md#create-and-run-a-project) if you want a first project without a database.
 
-The scaffold includes an example in `tests/api_test.zig`. The generated build defines the `run` step. Running project tests through `korent test` requires a `test` step in your project's `build.zig`.
+Run `zig build run -- routes` to see the mounted routes. The starter includes `GET /`, `POST /api/v1/accounts/register`, and `GET /api/v1/accounts/:user_id`. Run `korent test` to exercise the health route in `tests/api_test.zig`. This test runs in memory without PostgreSQL.
 
 ## Generated Modular Layout (`korent new my-app`)
 

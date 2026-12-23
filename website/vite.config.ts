@@ -25,9 +25,6 @@ export default defineConfig(({ mode }) => {
 					precompress: false,
 					strict: true
 				}),
-				alias: {
-					$lib: 'src/lib'
-				},
 				paths: {
 					base: (env.BASE_PATH || '') as '' | `/${string}`
 				}

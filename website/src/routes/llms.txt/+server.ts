@@ -1,4 +1,4 @@
-import { createLlmsIndex } from '$lib/llms';
+import { createLlmsIndex } from '#lib/llms.js';
 
 export const prerender = true;
 

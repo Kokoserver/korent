@@ -47,6 +47,8 @@ In a second terminal, request the starter endpoint.
 curl http://127.0.0.1:8080/
 ```
 
+In Windows PowerShell, use `curl.exe http://127.0.0.1:8080/` or open the URL in your browser.
+
 ```json
 {"message":"Hello from Korent!"}
 ```
@@ -61,7 +63,7 @@ Use `korent dev` for automatic rebuilds and restarts during development. See the
 
 ## Add Korent to an existing Zig project
 
-From a project with a `build.zig.zon`, fetch a compatible release tag. This example pins Korent v0.16.14 for Zig 0.17.0.
+From a project with a `build.zig.zon`, fetch a release that matches your Zig version. This example pins v0.16.14 for Zig 0.17.0. See the [website quickstart](https://kokoserver.github.io/korent/docs/quickstart#existing-project) for the tag used by the current website build.
 
 ```sh
 zig fetch --save "git+https://github.com/Kokoserver/korent#v0.16.14"

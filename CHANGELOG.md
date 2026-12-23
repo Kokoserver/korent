@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The root Docker example accepts connections on its published port. The Blog API example offers SeaweedFS for local S3 testing.
+- New modular projects can run their included API test with `korent test`.
+- The docs export keeps working links and table columns under the GitHub Pages base path.
+
 ## v0.16.14 - 2026-12-23
 
 ### Fixed
@@ -41,7 +49,7 @@
 ## v0.16.10 - 2026-12-21
 
 ### Added
-- **Instant `korent dev` startup & clean reloads**: `korent dev` now caches the workspace build fingerprint in `.zig-cache/korent-dev.fp` and launches the compiled binary in `zig-out/bin/` directly—skipping `zig build` completely on unchanged restarts (~20ms startup) and cleanly terminating the server process on reload without Windows `AccessDenied` locks. `.env` edits also restart immediately without recompiling.
+- `korent dev` caches the build fingerprint and launches the compiled binary from `zig-out/bin/`. When build inputs match, it skips `zig build`. It also closes the old server before restarting and applies `.env` edits without recompiling.
 
 ## v0.16.9 - 2026-12-21
 

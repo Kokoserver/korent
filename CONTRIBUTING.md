@@ -72,6 +72,17 @@ Korent targets low-latency, low-allocation hot paths:
    ```
 4. Use clear, small commits (`feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`, `docs: ...`, `test: ...`).
 
+## Documentation
+
+Edit the website guides in `website/src/lib/docs` and the repository guides in `docs`. When both cover the same feature, link to the longer example instead of copying it. The website uses the repository skill and generates the downloadable guide Markdown from the web content.
+
+```sh
+cd website
+pnpm install --frozen-lockfile
+pnpm check
+pnpm build
+```
+
 ## Releases
 
 Pushes to `main` that change `src/`, `build.zig`, or `build.zig.zon` trigger a patch release. The workflow updates the manifest, quickstart pin, and changelog in a release commit. It tests the code and checks all three binaries against the release tag before publishing. The Windows and Linux checks run the CLI, and the macOS check reads the embedded version.

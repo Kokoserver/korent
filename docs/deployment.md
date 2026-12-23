@@ -91,17 +91,16 @@ Korent serves HTTP/1.1 with keep-alive, WebSockets, and server-sent events. To s
 
 ### Caddy (Recommended: Automatic HTTPS, HTTP/2 & HTTP/3)
 
-Caddy enables HTTP/2, HTTP/3, TLS 1.3, and WebSocket upgrades automatically. If you want Caddy to also compress with Brotli/zstd/gzip, keep `encode zstd br gzip` (or let Korent's built-in `zstd`/`gzip`/`deflate` middleware handle it):
+Stock Caddy can compress responses with Zstandard and gzip. This example also forwards WebSockets and flushes streaming responses. [Caddy compression options](https://caddyserver.com/docs/caddyfile/directives/encode)
 
 ```caddyfile
 api.example.com {
-    encode zstd br gzip
+    encode zstd gzip
 
     reverse_proxy 127.0.0.1:8080 {
         # Flush SSE / streaming responses immediately
         flush_interval -1
         header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-Proto {scheme}
     }
 }
 ```
@@ -134,7 +133,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # WebSocket upgrades + HTTP/1.1 keep-alive
@@ -156,7 +155,7 @@ map $http_upgrade $connection_upgrade {
 
 ### Traefik (Docker Labels with HTTP/2 & Let's Encrypt)
 
-Traefik automatically serves HTTP/2 and HTTP/3 to clients while proxying over HTTP/1.1 to the Korent container:
+These labels assume Traefik already has a TLS entrypoint named `websecure` and a certificate resolver named `letsencrypt`. To serve HTTP/3, enable it on the entrypoint and expose its UDP port as well as TCP. [Traefik entrypoint configuration](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#http3)
 
 ```yaml
 services:

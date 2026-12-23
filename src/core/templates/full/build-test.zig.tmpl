@@ -1,0 +1,20 @@
+
+    const health = b.createModule(.{
+        .root_source_file = b.path("src/apps/health/routes.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "korent", .module = korent_dep.module("korent") }},
+    });
+    const api_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/api_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "korent", .module = korent_dep.module("korent") },
+                .{ .name = "health", .module = health },
+            },
+        }),
+    });
+    const run_tests = b.addRunArtifact(api_tests);
+    b.step("test", "Run API tests").dependOn(&run_tests.step);

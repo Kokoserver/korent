@@ -38,4 +38,6 @@ Set `.port` to override the default. TLS validates the relay certificate against
 
 `send` blocks until submission completes or returns an error. If any recipient is rejected, the client closes the transaction before sending the message body. `error.SmtpTemporaryFailure` and `error.SmtpPermanentFailure` represent relay replies in the 4xx and 5xx ranges. `error.SmtpDeliveryUnknown` means the client could not confirm the outcome after attempting to end the message data. Retrying that outcome may send a duplicate.
 
+Set `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM` in your environment for the example above. For a local relay without authentication, omit `.credentials` and configure `.security = .plaintext` and the relay port. When you want the HTTP request to return before delivery, call the mailer from a [background worker](jobs.md).
+
 Protocol references. [SMTP](https://www.rfc-editor.org/rfc/rfc5321), [STARTTLS](https://www.rfc-editor.org/rfc/rfc3207), [SMTP AUTH](https://www.rfc-editor.org/rfc/rfc4954).

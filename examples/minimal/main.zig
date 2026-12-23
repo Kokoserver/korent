@@ -154,6 +154,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app = korent.Korent(.{
         .port = env.getInt(u16, "PORT", 8080),
+        .bind_all = env.getBool("BIND_ALL", false),
         .debug = env.getBool("DEBUG", true),
         .max_body_size = 2 * 1024 * 1024,
         .request_timeout_seconds = 15,

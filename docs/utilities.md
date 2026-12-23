@@ -24,3 +24,5 @@ Enable lock-free Prometheus exposition at `/metrics`:
 ```
 
 Tracks total requests, in-flight requests, response counts by status class, and cumulative request duration in milliseconds.
+
+See [example Prometheus output](https://kokoserver.github.io/korent/docs/deployment#observability). Date parsing returns an error for invalid input. Helpers such as `truncate(alloc, input, len)` return an allocated string, so use the request arena or free the result with the allocator you passed.

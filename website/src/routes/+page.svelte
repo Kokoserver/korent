@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import CodeBlock from '$lib/components/CodeBlock.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	import CodeBlock from '#lib/components/CodeBlock.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	const installCmd = `zig fetch --save "git+https://github.com/Kokoserver/korent#v${__KORENT_VERSION__}"`;
 	let copied = $state(false);

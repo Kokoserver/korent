@@ -120,3 +120,5 @@ defer session.release();
 _ = try session.db.exec("SELECT pg_advisory_lock($1)", &.{ korent.DbValue.from(@as(i64, 9001)) });
 defer _ = session.db.exec("SELECT pg_advisory_unlock($1)", &.{ korent.DbValue.from(@as(i64, 9001)) }) catch {};
 ```
+
+Use the request arena for values you only need in the handler. Outside a handler, a temporary arena can own the rows, their column buffers, and any strings decoded by `row.get`. Copy strings you need later before deinitializing the arena. A pinned connection has a separate lifetime. Release it with `session.release()` once the session work is complete.

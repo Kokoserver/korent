@@ -26,6 +26,7 @@ pub const full_accounts_listeners_zig = @embedFile("templates/full/apps/accounts
 pub const full_accounts_v1_handlers_zig = @embedFile("templates/full/apps/accounts/v1/handlers.zig.tmpl");
 pub const full_accounts_v1_urls_zig = @embedFile("templates/full/apps/accounts/v1/urls.zig.tmpl");
 pub const full_test_zig = @embedFile("templates/full/tests/api_test.zig.tmpl");
+pub const full_build_test = @embedFile("templates/full/build-test.zig.tmpl");
 
 // Laravel-style Blueprint migrations (`korent make:migration <name>`)
 pub const migration_create_fmt = @embedFile("templates/migrations/create.zig.tmpl");

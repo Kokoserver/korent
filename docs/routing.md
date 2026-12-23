@@ -35,4 +35,6 @@ Call `.unwrap()` on a body, form, XML body, or query extractor to access plain Z
 - Return `true` to continue, or `false` after writing a response.
 - For cookie-authenticated requests that change application state, configure CSRF protection for the application or attach the appropriate middleware to the routes.
 - JWT secrets must contain at least 32 bytes; generate a random secret and set `JWT_SECRET` rather than using a source-code fallback.
-- Configured Redis rate limiting fails closed with `503` if Redis is unavailable. It keys by the socket peer IP (not `X-Forwarded-For`); behind a proxy, requests share the proxy's bucket.
+- Configured Redis rate limiting returns `503` when Redis is unavailable. By default it uses the socket peer IP, so clients behind one proxy share that proxy's bucket. Enable `.trust_proxy = true` only when the app receives traffic exclusively from a trusted proxy that strips or overwrites incoming forwarding headers.
+
+See [named and inherited parameters](https://kokoserver.github.io/korent/docs/path-parameters#named-and-inherited) for route prefixes and [deployment](deployment.md) for reverse proxy setup.

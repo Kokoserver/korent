@@ -38,3 +38,19 @@ const cdn_url = try store.publicUrl(ctx.arena, "avatars/u1.png");
 - Use `try ctx.multipart()` to parse fields and files from the request body.
 - Use `try ctx.saveMultipartTo("./uploads", .{})` to write file parts to disk incrementally. The server has already buffered the HTTP request body when this helper runs. For direct-to-storage uploads, use a presigned PUT URL.
 - Use `try ctx.streamFile("./uploads/archive.zip")` to send a file in chunks with MIME type detection. Use `streamDownload` to send it as an attachment.
+
+## Upload directly from a browser
+
+Both backends support server side reads and writes. Use the S3 backend for signed browser uploads and downloads. Authorize the user before issuing a URL, choose the object key on the server, and return the expected content type with the URL. Set the bucket CORS policy to allow your frontend origin, `PUT`, and the headers the browser sends.
+
+```ts
+const { url, contentType } = await getUploadUrl(file.type);
+const response = await fetch(url, {
+  method: 'PUT',
+  headers: { 'Content-Type': contentType },
+  body: file,
+});
+if (!response.ok) throw new Error('Upload failed');
+```
+
+`getUploadUrl` is your application endpoint. After upload, confirm the object and its size before marking it ready in your app. For uploads sent through Korent, set `Config.max_body_size` for the whole request and set a separate file limit in `saveMultipartTo` when appropriate.

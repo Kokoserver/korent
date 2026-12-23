@@ -56,12 +56,16 @@ const app = korent.Korent(.{
         .allow_credentials = true,
     }),
     .middleware = &.{
-        korent.csrfProtect(&.{ "http://localhost:5173", "https://app.example.com" }),
         korent.loadUser(User),
     },
+    .csrf = korent.Csrf(.{}),
     .routes = korent.Routes(.{
         korent.Include("/api", korent.Routes(.{
-            korent.Post("/login", login),
+            korent.Include("/auth", korent.Routes(.{
+                korent.Post("/login", login),
+                korent.Post("/refresh", refresh),
+                korent.Post("/logout", logout),
+            })),
             korent.Get("/me", me).returns(User),
         })),
         // Single-binary SPA hosting (optional): serves Vite `dist/` with index.html fallback
@@ -72,11 +76,13 @@ const app = korent.Korent(.{
 
 ## Handle login, refresh, and logout
 
-If your application mounts its auth routes under `/api/auth`, configure the generated client using the same paths. The handlers below assume `verifyCredentials` is your application's credential check and `LoginReq` is your validated login payload.
+The examples use `/api/auth/login`, `/api/auth/refresh`, and `/api/auth/logout`. The handlers assume `verifyCredentials` is your credential check and `LoginReq` is your validated login payload. If you use permission claims, reload them when refreshing or use the permission aware cookie helpers with a consistent policy.
+
+For a same origin deployment, use a relative API URL. For different origins on the same site, use explicit CORS origins and `credentials: 'include'`. Different sites usually require HTTPS with `.cookie_same_site = .none` and `.cookie_secure = true` in the auth configuration. Browser restrictions on third party cookies can still affect that setup.
 
 ```zig
 fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
-    const user = try verifyCredentials(ctx, body.data);
+    const user = try verifyCredentials(ctx, body.unwrap());
     _ = try ctx.setAuthCookie(user.id_str, user.role);    // korent_session (1h)
     _ = try ctx.setRefreshCookie(user.id_str, user.role); // korent_refresh (7d)
     try ctx.ok(.{ .id = user.id_str, .role = user.role });
@@ -99,7 +105,8 @@ Frontend (opt-in silent refresh with single-flight deduplication):
 
 ```ts
 const api = createApiClient({
-  baseUrl: window.location.origin,
+  baseUrl: window.location.origin, // Use the API origin when it is served separately.
+  credentials: 'include',
   refreshPath: '/api/auth/refresh',
   onAuthFailure: () => { window.location.href = '/login'; },
 });

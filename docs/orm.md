@@ -70,7 +70,7 @@ const post_with_author = try Relations.Model(Post).load(User, ctx.db, post);
 const users = try korent.Model(User).all(ctx.db);
 const users_with_posts = try Relations.Model(User).loadMany(Post, ctx.db, users);
 
-// Paginated query
+// Paginated query using PostgreSQL placeholder syntax
 const query = try korent.Query(Post).fromDatabase(ctx.db);
 const page = try query
     .orderBy(.title, .asc)
@@ -92,3 +92,5 @@ if (first.next_cursor) |cursor| {
 ```
 
 Keep the filters, cursor column, and sort direction consistent across pages. An increasing ID can also be used with `.desc` to show the newest IDs first.
+
+See the [model fields reference](https://kokoserver.github.io/korent/docs/orm/fields) for field options and [raw SQL](raw-sql.md) for backend specific statements.

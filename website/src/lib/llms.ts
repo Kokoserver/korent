@@ -1,5 +1,6 @@
-import { docs, type DocPage } from '$lib/docs';
-import { stripInlineMarkdown } from '$lib/format';
+import { docs, type DocPage } from '#lib/docs/index.js';
+import { stripInlineMarkdown } from '#lib/format.js';
+import repositorySkill from '../../../skills/korent/SKILL.md?raw';
 
 export const siteUrl = 'https://kokoserver.github.io/korent';
 export const repositoryUrl = 'https://github.com/Kokoserver/korent';
@@ -7,6 +8,16 @@ export const repositoryUrl = 'https://github.com/Kokoserver/korent';
 function codeFence(code: string): string {
 	const longestRun = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
 	return '`'.repeat(Math.max(3, longestRun + 1));
+}
+
+function portableLinks(prose: string): string {
+	return prose.replace(/`[^`]*`|\]\(\/docs\/([^)]+)\)/g, (match, path?: string) =>
+		path ? `](${siteUrl}/docs/${path})` : match
+	);
+}
+
+function markdownTableRow(cells: string[]): string {
+	return `| ${cells.map((cell) => portableLinks(cell).replace(/(?<!\\)\|/g, '\\|')).join(' | ')} |`;
 }
 
 /**
@@ -28,24 +39,24 @@ export function renderDocMarkdown(doc: DocPage): string {
 		output.push(`## ${section.heading}`, '');
 
 		for (const paragraph of section.paragraphs ?? []) {
-			output.push(paragraph, '');
+			output.push(portableLinks(paragraph), '');
 		}
 
 		for (const [idx, step] of (section.steps ?? []).entries()) {
-			output.push(`${idx + 1}. **${step.title}**: ${step.detail}`);
+			output.push(portableLinks(`${idx + 1}. **${step.title}**. ${step.detail}`));
 		}
 		if (section.steps?.length) output.push('');
 
 		for (const bullet of section.bullets ?? []) {
-			output.push(`- ${bullet}`);
+			output.push(portableLinks(`- ${bullet}`));
 		}
 		if (section.bullets?.length) output.push('');
 
 		if (section.table) {
-			output.push(`| ${section.table.headers.join(' | ')} |`);
+			output.push(markdownTableRow(section.table.headers));
 			output.push(`| ${section.table.headers.map(() => '---').join(' | ')} |`);
 			for (const row of section.table.rows) {
-				output.push(`| ${row.join(' | ')} |`);
+				output.push(markdownTableRow(row));
 			}
 			output.push('');
 		}
@@ -58,14 +69,18 @@ export function renderDocMarkdown(doc: DocPage): string {
 
 		for (const callout of section.callouts ?? []) {
 			const label = callout.title ?? callout.kind.toUpperCase();
-			output.push(`> **${label}**: ${callout.body}`, '');
+			output.push(portableLinks(`> **${label}**. ${callout.body}`), '');
 		}
 
 		for (const detail of section.details ?? []) {
-			output.push(`> **${detail.summary}**: ${detail.body}`, '');
+			output.push(portableLinks(`> **${detail.summary}**. ${detail.body}`), '');
+			if (detail.code) {
+				const fence = codeFence(detail.code.code);
+				output.push(`${fence}${detail.code.lang}`, detail.code.code, fence, '');
+			}
 		}
 
-		if (section.note) output.push(`> Note: ${section.note}`, '');
+		if (section.note) output.push(portableLinks(`> ${section.note}`), '');
 	}
 
 	return `${output.join('\n').trimEnd()}\n`;
@@ -97,6 +112,7 @@ export function createLlmsIndex(): string {
 		'',
 		`- [GitHub repository](${repositoryUrl})`,
 		`- [README](${repositoryUrl}/blob/main/README.md)`,
+		`- [Repository guides](${repositoryUrl}/blob/main/docs/README.md), including the modular starter, CLI reference, raw SQL, sessions, and the LiveKit walkthrough.`,
 		''
 	].join('\n');
 }
@@ -172,31 +188,15 @@ export function createDocsJsonIndex() {
 
 export function createSkillMarkdown(): string {
 	const docList = docs.map(
-		(doc) => `- **${doc.title}**: ${siteUrl}/docs/${doc.slug}.md`
+		(doc) => `- [${doc.title}](${siteUrl}/docs/${doc.slug}.md)`
 	);
 
 	return [
-		'---',
-		'name: korent',
-		'description: Build, debug, and deploy web APIs and full-stack apps with Korent, the batteries-included compile-time-typed web framework for Zig 0.17.0.',
-		'---',
+		repositorySkill.trimEnd(),
 		'',
-		'# Korent (Zig 0.17.0 Web Framework)',
-		'',
-		'Use this skill when writing or modifying applications built with **Korent** (`github.com/Kokoserver/korent`).',
-		'',
-		'## Critical Zig 0.17.0 & Korent Rules',
-		'',
-		...criticalRules,
-		'',
-		'## Per-Page Markdown Documentation',
-		'',
-		'Fetch only the specific `.md` guide you need (much smaller than scraping HTML):',
+		'## Website guide list',
 		'',
 		...docList,
-		'',
-		`- **Full single-file bundle**: ${siteUrl}/llms-full.txt`,
-		`- **Structured JSON index**: ${siteUrl}/docs-index.json`,
 		''
 	].join('\n');
 }

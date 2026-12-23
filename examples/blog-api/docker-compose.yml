@@ -15,18 +15,17 @@ services:
     ports:
       - "6379:6379"
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
     environment:
-      MINIO_ROOT_USER: korent
-      MINIO_ROOT_PASSWORD: korentsecret
+      AWS_ACCESS_KEY_ID: korent
+      AWS_SECRET_ACCESS_KEY: korentsecret
+      S3_BUCKET: korent-blog
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:8333:8333"
     volumes:
-      - miniodata:/data
+      - seaweeddata:/data
 
 volumes:
   pgdata:
-  miniodata:
+  seaweeddata:

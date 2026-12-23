@@ -224,7 +224,7 @@ const posts_with_authors = try Registry.Model(Post).loadMany(User, ctx.db, posts
 						['`.orderBy(.col, .asc | .desc)`', '`ORDER BY col ASC|DESC`'],
 						['`.limit(n)` / `.offset(n)`', '`LIMIT n` / `OFFSET n`'],
 						['`.all()` / `.first()` / `.countFiltered()`', 'Executes chained `.where*()` / `.whereJson*()` filters'],
-						['`.page(page, per_page)`', 'Fluent 1-indexed pagination using chained `.where*()` filters — returns `korent.Page(OutT)` (`items`, `total`, `page`, `per_page`, `total_pages`) with no raw SQL'],
+						['`.page(page, per_page)`', 'Uses chained `.where*()` filters. Page numbers start at 1 and the result includes items and totals.'],
 						['`.paginateAfter(column, direction, cursor, per_page)`', 'Keyset cursor pagination using chained `.where*()` filters in a single query (`items`, `next_cursor`)'],
 						['`.update(patch)` / `.delete()`', 'Fluent bulk `UPDATE` / `DELETE` using chained `.where*()` filters (no raw SQL)'],
 						['`.fetch(where_sql, args)` / `.paginate(where_sql, ...)` / `.updateWhere(...)` / `.deleteWhere(...)`', 'Raw parameterized `WHERE` escape hatches for complex `OR` / subquery predicates']
@@ -311,7 +311,7 @@ const removed_rows = try q
 				id: 'migrations-and-transactions',
 				heading: 'Migrations (`autoMigration` & `Blueprint`) & Transactions',
 				paragraphs: [
-					'Korent tracks applied migrations in `_korent_migrations` inside a transaction and pins a dedicated PostgreSQL session connection to hold a `pg_advisory_lock` for the entire migration run so concurrent deploys never race. Use `korent.autoMigration(version, name, .{ ModelA, ModelB })` to sync models automatically, or scaffold Laravel-style Blueprint migration files with `korent make:migration create_posts_table` / `korent make:migration add_bio_to_users_table` (also supports `--create <table>`, `--table <table>`, and `--dir <path>`).',
+					'Korent records applied migrations in `_korent_migrations`. On PostgreSQL it also holds `pg_advisory_lock` on a dedicated connection to serialize migration runs. Use `korent.autoMigration(version, name, .{ ModelA, ModelB })` to sync models, or use `korent make:migration create_posts_table` to start a Blueprint migration.',
 					'Wrap multi-statement writes in `korent.transaction(db, state, callback)` for automatic commit on success and automatic rollback on any error.'
 				],
 				code: [
@@ -472,7 +472,7 @@ const updated = try db.exec(
 		title: 'Model Fields Reference',
 		group: 'Data & Authentication',
 		description:
-			'Complete reference for every declarative `korent.models` field type—including `ChoiceField`, `DecimalField`, `FloatField`, `SlugField`, `UrlField`, `PhoneField`, `DateField`, `JsonField`, integer shorthands, `ForeignKey`, and imperative `Blueprint` columns.',
+			'Choose a model field by its Zig type, validation rules, and SQL column type. The guide also covers columns declared with `Blueprint`.',
 		sections: [
 			{
 				id: 'overview',
@@ -557,7 +557,7 @@ pub const Article = struct {
 						['`m.EmailField(opts)`', '`VARCHAR(255)`', 'Validates `local@domain.tld` (max 254 bytes), OpenAPI `format: "email"`; `.unique`, `.index`'],
 						['`m.SlugField(opts)`', '`VARCHAR(max_len)` (default `100`)', 'Lowercase `a-z`, `0-9`, `-` (no leading/trailing hyphen); `.min_len`, `.max_len`, `.primary_key`, `.unique`, `.index`, `.default`'],
 						['`m.UrlField(opts)`', '`VARCHAR(max_len)` (default `2048`)', 'Requires `http://` or `https://` + valid host, OpenAPI `format: "uri"`; `.max_len`, `.unique`, `.index`, `.default`'],
-						['`m.PhoneField(opts)`', '`VARCHAR(20)`', '7–15 digits with optional leading `+`, spaces, `-`, `()`; `.unique`, `.index`, `.default`']
+						['`m.PhoneField(opts)`', '`VARCHAR(20)`', 'Accepts 7 to 15 digits with an optional leading `+`, spaces, hyphens, and parentheses. Supports `.unique`, `.index`, and `.default`.']
 					]
 				},
 				code: [
@@ -856,24 +856,31 @@ fn logout(ctx: *korent.Context, user: korent.AuthUser) !void {
 				id: 'oauth2-pkce',
 				heading: 'OAuth2 / OIDC PKCE (Google, GitHub & Custom)',
 				paragraphs: [
-					'`korent.oauth2` implements S256 PKCE out of the box with presets for `oauth2.google` and `oauth2.github`, plus custom OIDC providers.'
+					'Korent builds the authorization URL and exchanges the code. This example then fetches the account subject from Google UserInfo over HTTPS. Register the exact callback URL and supply the Google credentials from your app configuration. Implement `findOrCreateGoogleUser` in your account service. Use the Google subject to find the account and get its role from your own database. If your app uses ID tokens, see the [Google ID token validation guide](https://developers.google.com/identity/openid-connect/openid-connect#validatinganidtoken).'
 				],
 				code: [
 					{
 						lang: 'zig',
 						title: 'Start Google login and exchange the callback code',
 						code: `const oauth2 = korent.oauth2;
+const CallbackQuery = struct {
+    state: []const u8,
+    code: ?[]const u8 = null,
+};
+const GoogleProfile = struct { sub: []const u8 };
+const callback_url = "https://api.example.com/auth/google/callback";
+const callback_path = "/auth/google/callback";
 
 fn googleStart(ctx: *korent.Context) !void {
     const pkce = oauth2.generatePkce(ctx.io);
     const state = oauth2.generateState(ctx.io);
 
-    try ctx.setCookie("oauth_state", &state, .{ .path = "/", .max_age = 600, .http_only = true });
-    try ctx.setCookie("oauth_verifier", &pkce.verifier, .{ .path = "/", .max_age = 600, .http_only = true });
+    try ctx.setCookie("oauth_state", &state, .{ .path = callback_path, .max_age = 600, .secure = true });
+    try ctx.setCookie("oauth_verifier", &pkce.verifier, .{ .path = callback_path, .max_age = 600, .secure = true });
 
     const url = try oauth2.authorizationUrl(ctx.arena, oauth2.google, .{
         .client_id = google_client_id,
-        .redirect_uri = "https://api.example.com/auth/google/callback",
+        .redirect_uri = callback_url,
         .state = &state,
         .code_challenge = &pkce.challenge,
     });
@@ -883,19 +890,29 @@ fn googleStart(ctx: *korent.Context) !void {
 fn googleCallback(ctx: *korent.Context, q: korent.QueryParams(CallbackQuery)) !void {
     const expected_state = ctx.cookie("oauth_state") orelse return ctx.badRequest("Missing state");
     const verifier = ctx.cookie("oauth_verifier") orelse return ctx.badRequest("Missing verifier");
-    if (!std.mem.eql(u8, expected_state, q.value.state)) {
+    const input = q.unwrap();
+    if (!std.mem.eql(u8, expected_state, input.state)) {
         return ctx.unauthorized("Invalid OAuth state");
     }
+    try ctx.clearCookieOpts("oauth_state", .{ .path = callback_path, .secure = true });
+    try ctx.clearCookieOpts("oauth_verifier", .{ .path = callback_path, .secure = true });
+    const code = input.code orelse return ctx.badRequest("Google did not return a code");
 
     const token_res = try oauth2.exchangeCode(ctx.arena, ctx.io, oauth2.google, .{
         .client_id = google_client_id,
         .client_secret = google_client_secret,
-        .redirect_uri = "https://api.example.com/auth/google/callback",
-        .code = q.value.code,
+        .redirect_uri = callback_url,
+        .code = code,
         .code_verifier = verifier,
     });
-    // Upsert user using token_res.access_token / token_res.id_token, then setAuthCookies(...)
-    _ = token_res;
+    const google = ctx.http().withBearer(token_res.access_token);
+    const response = try google.get(oauth2.google.userinfo_url.?, .{});
+    if (!response.isOk()) return ctx.unauthorized("Could not verify the Google account");
+    const profile = try response.json(GoogleProfile, ctx.arena);
+    if (profile.sub.len == 0) return ctx.unauthorized("Missing Google account subject");
+
+    const user = try findOrCreateGoogleUser(ctx, profile.sub);
+    _ = try ctx.setAuthCookies(user.id, user.role);
     ctx.redirectSeeOther("/dashboard");
 }`
 					}

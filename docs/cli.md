@@ -26,6 +26,8 @@ curl -fsSL https://kokoserver.github.io/korent/uninstall.sh | sh
 irm https://kokoserver.github.io/korent/uninstall.ps1 | iex
 ```
 
+Run `korent help` to see flags such as `--dir`, `--app`, `--bin`, `--domain`, and `--region`. The app generator writes to `src/apps` by default. The deployment generator writes to the project root, unless you pass `--dir`. Review generated deployment files before running them.
+
 ## Application commands
 
 | Command | Purpose |

@@ -2,6 +2,8 @@
 
 Observables decouple event producers (route handlers, services, lifecycle hooks) from independent consumers (welcome emails, audit logs, role assignment, analytics, webhooks, cache invalidation).
 
+Listeners run in the application process. Treat the event payload as scoped to the listener and copy any values you retain. Use a [queued job](jobs.md) when work needs its own retry policy or must survive an application restart.
+
 ## Route Emitters & Listeners
 
 Attach `.emit("event_name")` (alias `.send("event_name")`) or `.emitMany(&.{ ... })` to any route to automatically broadcast events whenever the route succeeds (`res.status < 400`), passing the response body as `event.payload`.
@@ -19,11 +21,12 @@ fn register(ctx: *korent.Context, body: korent.Body(RegisterInput)) !void {
 
 fn sendWelcomeEmail(event: korent.Event) anyerror!void {
     const data = try event.json(RegisterRes);
-    std.log.info("Sending welcome email to {s}", .{data.email});
+    _ = data;
+    std.log.info("Welcome email event received", .{});
 }
 
 fn auditUserEvent(event: korent.Event) anyerror!void {
-    std.log.info("[audit] {s}: {s}", .{ event.name, event.payload });
+    std.log.info("Observed {s}", .{event.name});
 }
 
 pub fn main(init: std.process.Init) !void {

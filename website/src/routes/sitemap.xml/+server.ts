@@ -1,4 +1,4 @@
-import { createSitemapXml } from '$lib/llms';
+import { createSitemapXml } from '#lib/llms.js';
 
 export const prerender = true;
 

@@ -1,6 +1,6 @@
 const std = @import("std");
 const korent = @import("korent");
-const health = @import("../src/apps/health/routes.zig");
+const health = @import("health");
 
 test "GET / returns 200 ok" {
     const allocator = std.testing.allocator;
