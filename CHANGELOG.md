@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.16.14 - 2026-12-23
+
+### Fixed
+
+- Generated app services declare the ORM output types returned by list and lookup queries.
+
+### Changed
+
+- Generated create and registration handlers unwrap validated request bodies before passing plain Zig values to their services.
+
 ## v0.16.13 - 2026-12-22
 
 ### Documentation
