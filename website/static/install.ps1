@@ -6,10 +6,14 @@ $InstallDir = if ($env:KORENT_INSTALL_DIR) { $env:KORENT_INSTALL_DIR } else { Jo
 $Asset = "korent-x86_64-windows.exe"
 
 if ($Version -eq "latest") {
-    $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
-} else {
-    $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+    # Resolve the tag first so a stale latest-download redirect cannot select an older binary.
+    $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
+    $Version = $Release.tag_name
+    if (-not $Version) {
+        throw "GitHub did not return a release tag for $Repo."
+    }
 }
+$Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $Dest = Join-Path $InstallDir "korent.exe"
