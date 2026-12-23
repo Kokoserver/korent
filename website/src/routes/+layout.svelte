@@ -7,7 +7,6 @@
 	import { stripInlineMarkdown } from '#lib/format.js';
 	import Icon from '#lib/components/Icon.svelte';
 
-	const korentVersion = __KORENT_VERSION__;
 	let { children } = $props();
 
 	let searchOpen = $state(false);
@@ -103,7 +102,6 @@
 			<a href={resolve('/')} class="brand">
 				<img src={asset('logo.svg')} alt="" class="brand-logo" width="26" height="26" />
 				<span class="brand-name">Korent</span>
-				<span class="version-pill">v{korentVersion}</span>
 			</a>
 			<nav class="nav-links">
 				<a href={resolve('/docs/[...slug]', { slug: 'quickstart' })} class:active={page.url.pathname.includes('/docs')}>Docs</a>
@@ -270,16 +268,6 @@
 		height: 26px;
 		display: block;
 		flex-shrink: 0;
-	}
-
-	.version-pill {
-		font-size: 0.72rem;
-		font-weight: 600;
-		font-family: var(--font-mono);
-		padding: 0.1rem 0.45rem;
-		border-radius: 999px;
-		background: var(--accent-soft);
-		color: var(--accent-text);
 	}
 
 	.nav-links {
@@ -528,9 +516,4 @@
 		}
 	}
 
-	@media (max-width: 380px) {
-		.version-pill {
-			display: none;
-		}
-	}
 </style>
