@@ -1143,17 +1143,17 @@ pub fn scaffoldAppModule(
         \\const {s} = @import("models.zig").{s};
         \\const schemas = @import("schemas.zig");
         \\
-        \\pub fn list(ctx: *korent.Context) ![]{s} {{
+        \\pub fn list(ctx: *korent.Context) ![]korent.Model({s}).Output {{
         \\    return korent.Model({s}).all(ctx.db);
         \\}}
         \\
-        \\pub fn create(ctx: *korent.Context, input: schemas.Create{s}Req) !{s} {{
+        \\pub fn create(ctx: *korent.Context, input: korent.Unwrapped(schemas.Create{s}Req)) !{s} {{
         \\    return korent.Model({s}).create(ctx.db, .{{
-        \\        .name = input.name.value,
+        \\        .name = input.name,
         \\    }});
         \\}}
         \\
-        \\pub fn findById(ctx: *korent.Context, id: korent.Uuid) !?{s} {{
+        \\pub fn findById(ctx: *korent.Context, id: korent.Uuid) !?korent.Model({s}).Output {{
         \\    return korent.Model({s}).findById(ctx.db, id);
         \\}}
         \\
@@ -1189,7 +1189,8 @@ pub fn scaffoldAppModule(
         \\}}
         \\
         \\pub fn create(ctx: *korent.Context, body: korent.Body(schemas.Create{s}Req)) !void {{
-        \\    const item = try service.create(ctx, body.data);
+        \\    const input = body.unwrap();
+        \\    const item = try service.create(ctx, input);
         \\    try ctx.created(item);
         \\}}
         \\

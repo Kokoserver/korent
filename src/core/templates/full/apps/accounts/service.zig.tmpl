@@ -6,14 +6,14 @@ pub fn hashPassword(ctx: *korent.Context, plain: []const u8) ![]u8 {
     return korent.password.hash(ctx.arena, ctx.io, plain);
 }
 
-pub fn registerAccount(ctx: *korent.Context, input: schemas.RegisterReq) !?User {
-    if (try korent.Model(User).findBy(ctx.db, .email, input.email.value)) |_| {
+pub fn registerAccount(ctx: *korent.Context, input: korent.Unwrapped(schemas.RegisterReq)) !?User {
+    if (try korent.Model(User).findBy(ctx.db, .email, input.email)) |_| {
         return null;
     }
-    const hash = try hashPassword(ctx, input.password.value);
+    const hash = try hashPassword(ctx, input.password);
     return try korent.Model(User).create(ctx.db, .{
-        .username = input.username.value,
-        .email = input.email.value,
+        .username = input.username,
+        .email = input.email,
         .password_hash = hash,
     });
 }
