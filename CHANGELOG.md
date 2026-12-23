@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- Removed the version badge from the site navigation.
+- Clarified how the ORM supports PostgreSQL, SQLite, and MySQL.
+
 ## v0.16.15 - 2026-12-23
 
 ### Fixed
