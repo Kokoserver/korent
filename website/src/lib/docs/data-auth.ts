@@ -890,13 +890,12 @@ fn googleStart(ctx: *korent.Context) !void {
 fn googleCallback(ctx: *korent.Context, q: korent.QueryParams(CallbackQuery)) !void {
     const expected_state = ctx.cookie("oauth_state") orelse return ctx.badRequest("Missing state");
     const verifier = ctx.cookie("oauth_verifier") orelse return ctx.badRequest("Missing verifier");
-    const input = q.unwrap();
-    if (!std.mem.eql(u8, expected_state, input.state)) {
+    if (!std.mem.eql(u8, expected_state, q.data.state)) {
         return ctx.unauthorized("Invalid OAuth state");
     }
     try ctx.clearCookieOpts("oauth_state", .{ .path = callback_path, .secure = true });
     try ctx.clearCookieOpts("oauth_verifier", .{ .path = callback_path, .secure = true });
-    const code = input.code orelse return ctx.badRequest("Google did not return a code");
+    const code = q.data.code orelse return ctx.badRequest("Google did not return a code");
 
     const token_res = try oauth2.exchangeCode(ctx.arena, ctx.io, oauth2.google, .{
         .client_id = google_client_id,

@@ -18,7 +18,7 @@ Korent parses and validates inputs before calling your handler. A malformed JSON
 
 ## Unwrap validated input
 
-Call `body.unwrap()` in a handler to read validated fields as plain Zig values. For example, `StringField` becomes `[]const u8`, a bounded `IntField` becomes its configured integer type, and an optional string field becomes `?[]const u8`.
+`Body(T)`, `Form(T)`, `QueryParams(T)`, and `XmlBody(T)` automatically unwrap validated fields onto `.data` as plain Zig values. For example, `StringField` becomes `[]const u8`, a bounded `IntField` becomes its configured integer type, and an optional string field becomes `?[]const u8`.
 
 ```zig
 const v = korent.validation;
@@ -32,11 +32,8 @@ const CreateArticle = struct {
 };
 
 fn createArticle(ctx: *korent.Context, body: korent.Body(CreateArticle)) !void {
-    const input = body.unwrap();
-    try ctx.created(.{ .title = input.title, .rating = input.rating });
+    try ctx.created(.{ .title = body.data.title, .rating = body.data.rating });
 }
 ```
 
-`Form(T)`, `QueryParams(T)`, and `XmlBody(T)` expose the same method. Korent validates the request before calling your handler. Unwrapping then converts the values without allocating. Any slices from the request still have request scope.
-
-Use `korent.unwrap(value)` for a standalone field or struct. Use `korent.Unwrapped(T)` when a function needs to name the resulting type.
+Korent validates the request before calling your handler, then unwraps `.data` without allocating (slices from the request remain valid for the current request). Use `.raw` if you ever need the original wrapped struct, `.unwrap()` as an alias for `.data`, `korent.unwrap(value)` for a standalone field or struct, and `korent.Unwrapped(T)` when naming the unwrapped type in a service signature.

@@ -82,7 +82,7 @@ For a same origin deployment, use a relative API URL. For different origins on t
 
 ```zig
 fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !void {
-    const user = try verifyCredentials(ctx, body.unwrap());
+    const user = try verifyCredentials(ctx, body.data);
     _ = try ctx.setAuthCookie(user.id_str, user.role);    // korent_session (1h)
     _ = try ctx.setRefreshCookie(user.id_str, user.role); // korent_refresh (7d)
     try ctx.ok(.{ .id = user.id_str, .role = user.role });

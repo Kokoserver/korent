@@ -117,18 +117,18 @@ const PostCreatedJob = struct {
 // ============================================================================
 
 fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result(AuthResponse) {
-    if (try korent.Model(User).findBy(ctx.db, .email, body.data.email.value)) |_| {
+    if (try korent.Model(User).findBy(ctx.db, .email, body.data.email)) |_| {
         return .conflict("Email already registered");
     }
 
-    const hash = try korent.password.hash(ctx.arena, ctx.io, body.data.password.value);
+    const hash = try korent.password.hash(ctx.arena, ctx.io, body.data.password);
     const id = korent.Uuid.v4(ctx.io);
 
     // Omitted DB-defaulted fields (`is_active`, `created_at`) are filled automatically by Postgres.
     const user = try korent.Model(User).create(ctx.db, .{
         .id = id,
-        .username = body.data.username.value,
-        .email = body.data.email.value,
+        .username = body.data.username,
+        .email = body.data.email,
         .password_hash = hash,
     });
 
@@ -152,11 +152,11 @@ fn register(ctx: *korent.Context, body: korent.Body(RegisterReq)) !korent.Result
 }
 
 fn login(ctx: *korent.Context, body: korent.Body(LoginReq)) !korent.Result(AuthResponse) {
-    const user = (try korent.Model(User).includeAll().findBy(ctx.db, .email, body.data.email.value)) orelse {
+    const user = (try korent.Model(User).includeAll().findBy(ctx.db, .email, body.data.email)) orelse {
         return .unauthorized("Invalid credentials");
     };
 
-    if (!korent.password.verify(ctx.arena, ctx.io, user.password_hash.value, body.data.password.value)) {
+    if (!korent.password.verify(ctx.arena, ctx.io, user.password_hash.value, body.data.password)) {
         return .unauthorized("Invalid credentials");
     }
 
@@ -212,9 +212,9 @@ fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(Cre
     const post = try korent.Model(Post).create(ctx.db, .{
         .id = korent.Uuid.v4(ctx.io),
         .user_id = author_id,
-        .title = body.data.title.value,
-        .slug = body.data.slug.value,
-        .body = body.data.body.value,
+        .title = body.data.title,
+        .slug = body.data.slug,
+        .body = body.data.body,
         .published = body.data.published,
     });
 
@@ -249,8 +249,8 @@ fn createPost(ctx: *korent.Context, user: korent.AuthUser, body: korent.Body(Cre
 
 fn updatePost(ctx: *korent.Context, _: korent.AuthUser, post_id: korent.Uuid, body: korent.Body(UpdatePostReq)) !korent.Result(Post) {
     const updated = (try korent.Model(Post).update(ctx.db, post_id, .{
-        .title = body.data.title.value,
-        .body = body.data.body.value,
+        .title = body.data.title,
+        .body = body.data.body,
     })) orelse return .notFound("Post not found");
 
     return .ok(updated);

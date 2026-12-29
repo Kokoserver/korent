@@ -16,7 +16,7 @@ const RegisterRes = struct { registered: bool, email: []const u8 };
 const RegisterInput = struct { email: korent.validation.EmailField };
 
 fn register(ctx: *korent.Context, body: korent.Body(RegisterInput)) !void {
-    try ctx.created(RegisterRes{ .registered = true, .email = body.data.email.value });
+    try ctx.created(RegisterRes{ .registered = true, .email = body.data.email });
 }
 
 fn sendWelcomeEmail(event: korent.Event) anyerror!void {

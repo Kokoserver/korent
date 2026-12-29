@@ -116,9 +116,9 @@ fn getUser(ctx: *korent.Context, user_id: korent.Uuid) !void {
 
 fn createUser(body: korent.Body(CreateUser)) !korent.Created(UserSummary) {
     return .{ .data = .{
-        .username = body.data.username.value,
-        .email = body.data.email.value,
-        .city = body.data.address.city.value,
+        .username = body.data.username,
+        .email = body.data.email,
+        .city = body.data.address.city,
     } };
 }
 

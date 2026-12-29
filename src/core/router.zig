@@ -146,12 +146,14 @@ pub fn Body(comptime T: type) type {
     return struct {
         pub const is_body_extractor = true;
         pub const Inner = T;
-        data: T,
+        /// Automatically unwrapped request data (plain Zig types: `[]const u8`, `i64`, `bool`, `?T`, etc.).
+        data: validation.Unwrapped(T),
+        /// Original validated struct `T` with field wrappers intact.
+        raw: T,
 
-        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types
-        /// (`[]const u8`, `i64`, `bool`, `?T`, etc.) with zero heap allocation.
+        /// Returns `self.data` (kept for compatibility with `body.unwrap()`).
         pub fn unwrap(self: @This()) validation.Unwrapped(T) {
-            return validation.unwrap(self.data);
+            return self.data;
         }
     };
 }
@@ -163,11 +165,14 @@ pub fn XmlBody(comptime T: type) type {
     return struct {
         pub const is_xml_body_extractor = true;
         pub const Inner = T;
-        data: T,
+        /// Automatically unwrapped request data (plain Zig types).
+        data: validation.Unwrapped(T),
+        /// Original validated struct `T` with field wrappers intact.
+        raw: T,
 
-        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        /// Returns `self.data` (kept for compatibility with `body.unwrap()`).
         pub fn unwrap(self: @This()) validation.Unwrapped(T) {
-            return validation.unwrap(self.data);
+            return self.data;
         }
     };
 }
@@ -179,11 +184,14 @@ pub fn Form(comptime T: type) type {
     return struct {
         pub const is_form_extractor = true;
         pub const Inner = T;
-        data: T,
+        /// Automatically unwrapped form data (plain Zig types).
+        data: validation.Unwrapped(T),
+        /// Original validated struct `T` with field wrappers intact.
+        raw: T,
 
-        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        /// Returns `self.data` (kept for compatibility with `form.unwrap()`).
         pub fn unwrap(self: @This()) validation.Unwrapped(T) {
-            return validation.unwrap(self.data);
+            return self.data;
         }
     };
 }
@@ -215,11 +223,14 @@ pub fn QueryParams(comptime T: type) type {
     return struct {
         pub const is_query_extractor = true;
         pub const Inner = T;
-        data: T,
+        /// Automatically unwrapped query data (plain Zig types).
+        data: validation.Unwrapped(T),
+        /// Original validated struct `T` with field wrappers intact.
+        raw: T,
 
-        /// Returns a plain struct with all validated/model field wrappers unwrapped to raw Zig types.
+        /// Returns `self.data` (kept for compatibility with `q.unwrap()`).
         pub fn unwrap(self: @This()) validation.Unwrapped(T) {
-            return validation.unwrap(self.data);
+            return self.data;
         }
     };
 }
@@ -842,7 +853,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     if (errors.items.len > 0) {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
-                    args[i] = .{ .data = parsed };
+                    args[i] = .{ .data = validation.unwrap(parsed), .raw = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_body_extractor")) {
                     const is_xml_ct = if (req.header("content-type")) |ct|
                         (std.mem.indexOf(u8, ct, "application/xml") != null or std.mem.indexOf(u8, ct, "text/xml") != null)
@@ -871,7 +882,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     if (errors.items.len > 0) {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
-                    args[i] = .{ .data = parsed };
+                    args[i] = .{ .data = validation.unwrap(parsed), .raw = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_xml_body_extractor")) {
                     const raw_body = req.body() orelse {
                         return ctx.status(400, .{ .detail = "Request body is required" });
@@ -889,7 +900,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     if (errors.items.len > 0) {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
-                    args[i] = .{ .data = parsed };
+                    args[i] = .{ .data = validation.unwrap(parsed), .raw = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_form_extractor")) {
                     const raw_body = req.body() orelse "";
                     const parsed = parseFormStruct(ParamT.Inner, req.arena, raw_body) catch |err| {
@@ -903,7 +914,7 @@ fn wrap(comptime pattern: []const u8, comptime handler: anytype) ActionFn {
                     if (errors.items.len > 0) {
                         return ctx.status(422, .{ .detail = "Validation failed", .errors = errors.items });
                     }
-                    args[i] = .{ .data = parsed };
+                    args[i] = .{ .data = validation.unwrap(parsed), .raw = parsed };
                 } else if (@typeInfo(ParamT) == .@"struct" and @hasDecl(ParamT, "is_named_param_extractor")) {
                     const raw = req.param(ParamT.name) orelse {
                         return ctx.status(400, .{ .detail = "Missing path parameter: " ++ ParamT.name });

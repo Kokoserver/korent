@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.17 - 2026-12-29
+
+### Changed
+- **Automatic unwrapping on request extractors (`body.data`)**: `Body(T)`, `XmlBody(T)`, `Form(T)`, and `QueryParams(T)` now automatically unwrap validated fields onto `.data` as plain Zig types (`[]const u8`, `i64`, `bool`, `?T`, etc.) with zero heap allocation, keeping the original wrapped struct on `.raw` and `.unwrap()` as a compatible alias.
+- **Templates, examples & docs**: Updated `korent new` / `make:app` templates, examples (`minimal`, `blog-api`), markdown docs, and website docs to read plain fields directly from `.data`.
+
 ## v0.16.16 - 2026-12-23
 
 ### Documentation

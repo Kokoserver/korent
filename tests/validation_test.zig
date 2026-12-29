@@ -242,20 +242,22 @@ test "validation.unwrap and Body/Form/QueryParams .unwrap() strip field wrappers
     };
 
     const uid = korent.Uuid.v4(std.testing.io);
+    const raw_user = CreateUser{
+        .username = .{ .value = "ada" },
+        .email = .{ .value = "ada@example.com" },
+        .age = .{ .value = 30 },
+        .bio = .{ .value = "Zig dev" },
+        .role = .{ .value = "admin" },
+        .address = .{ .city = .{ .value = "Lagos" } },
+        .id = uid,
+    };
     const body = korent.Body(CreateUser){
-        .data = .{
-            .username = .{ .value = "ada" },
-            .email = .{ .value = "ada@example.com" },
-            .age = .{ .value = 30 },
-            .bio = .{ .value = "Zig dev" },
-            .role = .{ .value = "admin" },
-            .address = .{ .city = .{ .value = "Lagos" } },
-            .id = uid,
-        },
+        .data = korent.unwrap(raw_user),
+        .raw = raw_user,
     };
 
-    const data = body.unwrap();
-    // Plain Zig types — no `.value` needed!
+    const data = body.data;
+    // Plain Zig types directly from body.data — no `.value` or `.unwrap()` needed!
     const username: []const u8 = data.username;
     const email: []const u8 = data.email;
     const age: u8 = data.age;
@@ -270,17 +272,21 @@ test "validation.unwrap and Body/Form/QueryParams .unwrap() strip field wrappers
     try std.testing.expectEqualStrings("admin", role);
     try std.testing.expectEqualStrings("Lagos", city);
     try std.testing.expectEqualSlices(u8, &uid.bytes, &data.id.bytes);
+    try std.testing.expectEqualStrings("ada", body.unwrap().username);
+    try std.testing.expectEqualStrings("ada", body.raw.username.value);
 
     // Works on Form, QueryParams, XmlBody, and standalone korent.unwrap() too
     const SearchQuery = struct {
         q: ?v.StringField(.{}) = null,
         limit: v.IntField(.{ .min = 1, .max = 100, .type = u16 }),
     };
+    const raw_q = SearchQuery{ .q = null, .limit = .{ .value = 25 } };
     const qp = korent.QueryParams(SearchQuery){
-        .data = .{ .q = null, .limit = .{ .value = 25 } },
+        .data = korent.unwrap(raw_q),
+        .raw = raw_q,
     };
-    const unwrapped_q = qp.unwrap();
+    const unwrapped_q = qp.data;
     try std.testing.expect(unwrapped_q.q == null);
     try std.testing.expectEqual(@as(u16, 25), unwrapped_q.limit);
-    try std.testing.expectEqualStrings("ada", korent.unwrap(body.data.username));
+    try std.testing.expectEqualStrings("ada", korent.unwrap(body.raw.username));
 }

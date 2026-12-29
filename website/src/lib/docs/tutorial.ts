@@ -123,7 +123,7 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 				heading: 'Declare Typed Query Parameters',
 				paragraphs: [
 					'Wrap a Zig struct in `korent.QueryParams(T)` in your handler signature. Fields with Zig defaults are optional in the URL. An omitted `?T` field defaults to `null`. A non-optional field without a default is required.',
-					'Call `query.unwrap()` to read validator-backed fields as plain Zig values. Fields that already use plain types retain those types.'
+					'Korent automatically unwraps validator-backed fields onto `query.data` as plain Zig values. Fields that already use plain types retain those types.'
 				],
 				code: [
 					{
@@ -137,12 +137,11 @@ korent.Include("/api/v1/tenants/:tenant_slug", .{
 };
 
 fn listItems(ctx: *korent.Context, query: korent.QueryParams(ListItemsQuery)) !void {
-    const params = query.unwrap();
     try ctx.ok(.{
-        .skip = params.skip,
-        .limit = params.limit,
-        .q = params.q,
-        .active_only = params.active_only,
+        .skip = query.data.skip,
+        .limit = query.data.limit,
+        .q = query.data.q,
+        .active_only = query.data.active_only,
     });
 }
 
@@ -227,7 +226,7 @@ fn searchProjectItems(
 				id: 'body-extractor',
 				heading: 'Declare a JSON Request Body',
 				paragraphs: [
-					'When a client sends JSON in a `POST`, `PUT`, or `PATCH` request, declare a Zig struct and wrap it in `korent.Body(T)`. Korent parses and validates the payload before calling your handler. Call `body.unwrap()` to read the validated fields as plain Zig values.'
+					'When a client sends JSON in a `POST`, `PUT`, or `PATCH` request, declare a Zig struct and wrap it in `korent.Body(T)`. Korent parses, validates, and automatically unwraps the payload onto `body.data` as plain Zig values before calling your handler.'
 				],
 				code: [
 					{
@@ -243,11 +242,10 @@ const CreateUserInput = struct {
 };
 
 fn createUser(ctx: *korent.Context, body: korent.Body(CreateUserInput)) !void {
-    const input = body.unwrap();
     try ctx.created(.{
-        .username = input.username,
-        .email = input.email,
-        .age = input.age,
+        .username = body.data.username,
+        .email = body.data.email,
+        .age = body.data.age,
     });
 }
 
@@ -257,11 +255,11 @@ korent.Post("/users", createUser)`
 			},
 			{
 				id: 'unwrap-validated-input',
-				heading: 'Unwrap validated input',
+				heading: 'Automatic Unwrapping (`body.data`)',
 				paragraphs: [
-					'Unwrapping preserves field names and converts field wrappers in nested structs and optionals. In the example above, `input.email` is a `[]const u8`, `input.age` is an `i64`, and `input.website` is a `?[]const u8`.',
-					'`Body(T)`, `Form(T)`, `QueryParams(T)`, and `XmlBody(T)` all expose `.unwrap()`. The conversion allocates no heap memory. Request-backed slices remain valid for the current request.',
-					'Use `korent.unwrap(value)` with a single field or a struct. When naming the converted type in a signature, use `korent.Unwrapped(T)`.'
+					'Unwrapping preserves field names and converts field wrappers in nested structs and optionals automatically. In the example above, `body.data.email` is a `[]const u8`, `body.data.age` is an `i64`, and `body.data.website` is a `?[]const u8`.',
+					'`Body(T)`, `Form(T)`, `QueryParams(T)`, and `XmlBody(T)` all unwrap onto `.data` with zero heap allocation (and keep the original wrapped struct on `.raw`, with `.unwrap()` as an alias for `.data`). Request-backed slices remain valid for the current request.',
+					'Use `korent.unwrap(value)` with a standalone field or struct, and `korent.Unwrapped(T)` when naming the unwrapped type in a service function signature.'
 				]
 			},
 			{
@@ -360,7 +358,7 @@ const RegisterInput = struct {
 				id: 'form-extractor',
 				heading: 'URL-Encoded Form Data (`korent.Form(T)`)',
 				paragraphs: [
-					'Use `korent.Form(T)` for `application/x-www-form-urlencoded` requests from an HTML form or an API client. Korent decodes and validates the fields before calling your handler. Call `form.unwrap()` to access the values directly.'
+					'Use `korent.Form(T)` for `application/x-www-form-urlencoded` requests from an HTML form or an API client. Korent decodes, validates, and automatically unwraps the fields onto `form.data` before calling your handler.'
 				],
 				code: [
 					{
@@ -374,8 +372,7 @@ const LoginForm = struct {
 };
 
 fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
-    const input = form.unwrap();
-    try authenticate(ctx, input.email, input.password);
+    try authenticate(ctx, form.data.email, form.data.password);
     try ctx.flash("success", "Welcome back!");
     ctx.redirectSeeOther("/dashboard");
 }`
@@ -388,8 +385,7 @@ fn handleLogin(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
 };
 
 fn contact(ctx: *korent.Context, form: korent.Form(ContactForm)) !void {
-    const input = form.unwrap();
-    try ctx.ok(.{ .email = input.email });
+    try ctx.ok(.{ .email = form.data.email });
 }`
 					},
 					{

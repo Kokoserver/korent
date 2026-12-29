@@ -775,7 +775,7 @@ const RegisterRes = struct {
 
 fn register(ctx: *korent.Context, body: korent.Body(RegisterInput)) !void {
     // Create user in DB...
-    try ctx.created(RegisterRes{ .registered = true, .email = body.data.email.value });
+    try ctx.created(RegisterRes{ .registered = true, .email = body.data.email });
 }
 
 // Listener 1: runs asynchronously in a background thread

@@ -1190,8 +1190,7 @@ pub fn scaffoldAppModule(
         \\}}
         \\
         \\pub fn create(ctx: *korent.Context, body: korent.Body(schemas.Create{s}Req)) !void {{
-        \\    const input = body.unwrap();
-        \\    const item = try service.create(ctx, input);
+        \\    const item = try service.create(ctx, body.data);
         \\    try ctx.created(item);
         \\}}
         \\

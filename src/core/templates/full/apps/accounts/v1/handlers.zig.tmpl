@@ -4,8 +4,7 @@ const schemas = @import("../schemas.zig");
 const service = @import("../service.zig");
 
 pub fn register(ctx: *korent.Context, body: korent.Body(schemas.RegisterReq)) !void {
-    const input = body.unwrap();
-    const user = (try service.registerAccount(ctx, input)) orelse {
+    const user = (try service.registerAccount(ctx, body.data)) orelse {
         return ctx.conflict("Email already registered");
     };
     try ctx.created(user);

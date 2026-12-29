@@ -48,9 +48,8 @@ const SettingsForm = struct {
 fn saveSettings(ctx: *korent.Context, form: korent.Form(SettingsForm)) !void {
     const sess = try ctx.session();
     const user_id = sess.user_id orelse return ctx.unauthorized("Sign in first");
-    const input = form.unwrap();
-    if (!sess.verifyCsrf(input._csrf)) return ctx.forbidden("Invalid CSRF token");
-    try updateDisplayName(ctx, user_id, input.display_name);
+    if (!sess.verifyCsrf(form.data._csrf)) return ctx.forbidden("Invalid CSRF token");
+    try updateDisplayName(ctx, user_id, form.data.display_name);
     ctx.redirectSeeOther("/settings");
 }
 ```

@@ -26,7 +26,7 @@ Declare extractors as handler parameters. Korent derives route metadata at compi
 - `korent.QueryParams(T)`: typed URL query string with defaults and `?T` optionals.
 - `korent.AuthUser`, `korent.RequireRole("admin")` & `korent.RequirePermission("posts:write")`: JWT authentication and role/permission checks (`401`/`403`) with optional Redis revocation checks.
 
-Call `.unwrap()` on a body, form, XML body, or query extractor to access plain Zig values such as `input.email`. See [Unwrap validated input](validation.md#unwrap-validated-input).
+`Body(T)`, `Form(T)`, `XmlBody(T)`, and `QueryParams(T)` unwrap validated fields automatically onto `.data` (such as `body.data.email`), with `.raw` holding the original wrapped struct. See [Unwrapped validated input](validation.md#unwrap-validated-input).
 
 ## Middleware
 

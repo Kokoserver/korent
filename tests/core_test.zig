@@ -763,9 +763,9 @@ test "Form(T) extractor decodes URL-encoded bodies and runs validation" {
     const H = struct {
         fn submit(ctx: *korent.Context, form: korent.Form(LoginForm)) !void {
             try ctx.ok(.{
-                .email = form.data.email.value,
-                .note = form.data.note.value,
-                .remember = form.data.remember.value,
+                .email = form.data.email,
+                .note = form.data.note,
+                .remember = form.data.remember,
             });
         }
     };
@@ -1366,7 +1366,7 @@ test "Form extractor decodes percent-encoded strings, validated fields, duplicat
     const S = struct {
         fn submit(ctx: *korent.Context, form: korent.Form(FormDto)) !void {
             try ctx.ok(.{
-                .email = form.data.email.value,
+                .email = form.data.email,
                 .age = form.data.age,
                 .remember = form.data.remember,
                 .note = form.data.note orelse "",
@@ -2235,14 +2235,14 @@ test "xml.parse, korent.XmlBody(T), auto-XML Body(T), and ctx.parseXml(T)" {
     const H = struct {
         fn viaXmlBody(ctx: *korent.Context, body: korent.XmlBody(SimpleInput)) !void {
             try ctx.xmlStatus(201, "user", .{
-                .username = body.data.username.value,
-                .email = body.data.email.value,
+                .username = body.data.username,
+                .email = body.data.email,
             });
         }
         fn viaAutoBody(ctx: *korent.Context, body: korent.Body(SimpleInput)) !void {
             try ctx.negotiate("user", .{
-                .username = body.data.username.value,
-                .email = body.data.email.value,
+                .username = body.data.username,
+                .email = body.data.email,
             });
         }
     };
